@@ -1,0 +1,464 @@
+//! Turning a stored request into one ready to send.
+//!
+//! [`prepare`] fills in variables, applies headers from the collection and
+//! folders, encodes the body, and adds authentication. It also collects the
+//! secret values that ended up in the request, so they can be hidden in
+//! anything shown or saved, including encoded forms such as Basic auth.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
+use crate::collection::{Collection, Folder};
+use crate::http::HttpRequest;
+use crate::model::{ApiKeyPlacement, Auth, Body, FormPart, KeyValue, PartValue, Request};
+use crate::vars::{Issue, Resolved, Variables};
+
+/// A request ready to send, and what was noticed while preparing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    pub request: HttpRequest,
+    /// Variables that were missing or unavailable, each listed once. The
+    /// request can still be sent; their placeholders stay as written.
+    pub issues: Vec<Issue>,
+    /// Secret values in the request, in every form they appear in.
+    pub secrets: Vec<String>,
+}
+
+/// Why a request can't be prepared.
+#[derive(Debug)]
+pub enum PrepareError {
+    /// A file the body refers to can't be read. `path` is as the request
+    /// wrote it, relative to the collection folder unless absolute.
+    File { path: PathBuf, source: io::Error },
+    /// The GraphQL variables are not valid JSON.
+    GraphQlVariables(serde_json::Error),
+    /// The auth method isn't supported yet.
+    UnsupportedAuth(String),
+    /// The body type isn't supported.
+    UnsupportedBody(String),
+}
+
+impl fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PrepareError::File { path, source } => {
+                let reason = match source.kind() {
+                    io::ErrorKind::NotFound => "it doesn't exist".to_owned(),
+                    io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+                    io::ErrorKind::IsADirectory => "it is a folder".to_owned(),
+                    _ => source.to_string(),
+                };
+                write!(f, "can't read the body file `{}`: {reason}", path.display())
+            }
+            PrepareError::GraphQlVariables(err) => {
+                write!(f, "the GraphQL variables are not valid JSON: {err}")
+            }
+            PrepareError::UnsupportedAuth(mode) => {
+                write!(f, "`{mode}` auth is not supported yet")
+            }
+            PrepareError::UnsupportedBody(mode) => write!(f, "`{mode}` bodies are not supported"),
+        }
+    }
+}
+
+impl std::error::Error for PrepareError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            PrepareError::File { source, .. } => Some(source),
+            PrepareError::GraphQlVariables(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+/// Where a request lives: its collection and the folders around it, outermost first.
+#[derive(Debug, Clone, Copy)]
+pub struct Context<'a> {
+    pub collection: &'a Collection,
+    pub folders: &'a [&'a Folder],
+}
+
+/// Prepares a request for sending.
+///
+/// # Errors
+///
+/// Returns an error when a body file can't be read, the GraphQL variables
+/// aren't valid JSON, or the auth method isn't supported yet.
+pub fn prepare(
+    request: &Request,
+    context: Context<'_>,
+    vars: &Variables,
+) -> Result<Prepared, PrepareError> {
+    let mut out = Filler {
+        vars,
+        issues: Vec::new(),
+        secrets: Vec::new(),
+    };
+
+    let url = out.fill(&request.url);
+    let url = fill_path_params(&url, &request.path_params, &mut out);
+
+    let mut headers = Headers::default();
+    let layers = std::iter::once(&context.collection.defaults.headers)
+        .chain(context.folders.iter().map(|f| &f.defaults.headers))
+        .chain(std::iter::once(&request.headers));
+    for layer in layers {
+        for pair in layer.iter().filter(|p| p.enabled) {
+            let name = out.fill(&pair.name);
+            let value = out.fill(&pair.value);
+            headers.set(&name, value);
+        }
+    }
+
+    let (body, content_type) = encode_body(&request.body, &context.collection.root, &mut out)?;
+    if let Some(content_type) = content_type {
+        headers.set_default("Content-Type", content_type);
+    }
+
+    let mut url = url;
+    apply_auth(
+        effective_auth(request, context),
+        &mut headers,
+        &mut url,
+        &mut out,
+    )?;
+
+    let method = request.method.map_or("GET", |m| m.as_str());
+    Ok(Prepared {
+        request: HttpRequest {
+            method: method.to_owned(),
+            url,
+            headers: headers.0,
+            body,
+        },
+        issues: out.issues,
+        secrets: with_encoded_forms(out.secrets),
+    })
+}
+
+/// Each secret plus the forms it takes once encoded: in a URL or form
+/// (`a b` as `a+b` or `a%20b`) and inside a JSON string.
+fn with_encoded_forms(mut secrets: Vec<String>) -> Vec<String> {
+    let originals = secrets.len();
+    for i in 0..originals {
+        let secret = secrets[i].clone();
+        let form: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+        let percent = form.replace('+', "%20");
+        let json = serde_json::to_string(&secret).expect("strings always serialize");
+        let json = json[1..json.len() - 1].to_owned();
+        for variant in [form, percent, json] {
+            if !secrets.contains(&variant) {
+                secrets.push(variant);
+            }
+        }
+    }
+    secrets
+}
+
+/// The auth that applies: the request's own, or the nearest folder's, or the collection's.
+pub fn effective_auth<'a>(request: &'a Request, context: Context<'a>) -> &'a Auth {
+    if !matches!(request.auth, Auth::Inherit) {
+        return &request.auth;
+    }
+    context
+        .folders
+        .iter()
+        .rev()
+        .map(|f| &f.defaults.auth)
+        .find(|a| !matches!(a, Auth::Inherit))
+        .unwrap_or(&context.collection.defaults.auth)
+}
+
+/// Fills placeholders, gathering issues and secrets across the whole request.
+struct Filler<'a> {
+    vars: &'a Variables,
+    issues: Vec<Issue>,
+    secrets: Vec<String>,
+}
+
+impl Filler<'_> {
+    fn fill(&mut self, text: &str) -> String {
+        let Resolved {
+            text,
+            issues,
+            secrets,
+        } = self.vars.resolve(text);
+        for issue in issues {
+            if !self.issues.contains(&issue) {
+                self.issues.push(issue);
+            }
+        }
+        for secret in secrets {
+            self.add_secret(secret);
+        }
+        text
+    }
+
+    fn add_secret(&mut self, secret: String) {
+        if !secret.is_empty() && !self.secrets.contains(&secret) {
+            self.secrets.push(secret);
+        }
+    }
+}
+
+/// Headers in order, where setting a name again replaces the earlier value.
+#[derive(Default)]
+struct Headers(Vec<(String, String)>);
+
+impl Headers {
+    fn set(&mut self, name: &str, value: String) {
+        self.0.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        self.0.push((name.to_owned(), value));
+    }
+
+    fn set_default(&mut self, name: &str, value: String) {
+        if !self.0.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            self.0.push((name.to_owned(), value));
+        }
+    }
+}
+
+/// Replaces `:name` path segments with the request's path parameters.
+fn fill_path_params(url: &str, params: &[KeyValue], out: &mut Filler<'_>) -> String {
+    if params.iter().all(|p| !p.enabled) {
+        return url.to_owned();
+    }
+    let (before_query, query) = match url.find(['?', '#']) {
+        Some(i) => url.split_at(i),
+        None => (url, ""),
+    };
+    let path_start = before_query
+        .find("://")
+        .and_then(|i| before_query[i + 3..].find('/').map(|j| i + 3 + j))
+        .unwrap_or(before_query.len());
+    let (origin, path) = before_query.split_at(path_start);
+    let path: Vec<String> = path
+        .split('/')
+        .map(|segment| {
+            let Some(name) = segment.strip_prefix(':') else {
+                return segment.to_owned();
+            };
+            params
+                .iter()
+                .rev()
+                .find(|p| p.enabled && p.name == name)
+                .map_or_else(|| segment.to_owned(), |p| out.fill(&p.value))
+        })
+        .collect();
+    format!("{origin}{}{query}", path.join("/"))
+}
+
+type Encoded = (Vec<u8>, Option<String>);
+
+/// The body's bytes and its default `Content-Type`.
+fn encode_body(body: &Body, root: &Path, out: &mut Filler<'_>) -> Result<Encoded, PrepareError> {
+    let text = |out: &mut Filler<'_>, value: &str, content_type: &str| {
+        (out.fill(value).into_bytes(), Some(content_type.to_owned()))
+    };
+    Ok(match body {
+        Body::None => (Vec::new(), None),
+        Body::Json(value) => text(out, value, "application/json"),
+        Body::Text(value) => text(out, value, "text/plain"),
+        Body::Xml(value) => text(out, value, "application/xml"),
+        Body::Sparql(value) => text(out, value, "application/sparql-query"),
+        Body::Form(pairs) => {
+            let mut form = url::form_urlencoded::Serializer::new(String::new());
+            for pair in pairs.iter().filter(|p| p.enabled) {
+                form.append_pair(&out.fill(&pair.name), &out.fill(&pair.value));
+            }
+            (
+                form.finish().into_bytes(),
+                Some("application/x-www-form-urlencoded".to_owned()),
+            )
+        }
+        Body::Multipart(parts) => multipart(parts, root, out)?,
+        Body::GraphQl { query, variables } => {
+            let query = out.fill(query);
+            let variables = out.fill(variables);
+            let variables = if variables.trim().is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::from_str(&variables).map_err(PrepareError::GraphQlVariables)?
+            };
+            let body = serde_json::json!({ "query": query, "variables": variables });
+            (
+                serde_json::to_vec(&body).expect("JSON values always serialize"),
+                Some("application/json".to_owned()),
+            )
+        }
+        Body::File(files) => match files.iter().find(|f| f.enabled) {
+            None => (Vec::new(), None),
+            Some(selected) => {
+                let part = crate::collection::form_part(selected.clone());
+                let PartValue::Files(paths) = &part.value else {
+                    return Ok((Vec::new(), None));
+                };
+                let Some(path) = paths.first() else {
+                    return Ok((Vec::new(), None));
+                };
+                let (_, bytes) = read_body_file(root, path, out)?;
+                let content_type = part
+                    .content_type
+                    .map_or_else(|| "application/octet-stream".to_owned(), |t| out.fill(&t));
+                (bytes, Some(content_type))
+            }
+        },
+        Body::Unknown(mode) => return Err(PrepareError::UnsupportedBody(mode.clone())),
+    })
+}
+
+fn multipart(
+    parts: &[FormPart],
+    root: &Path,
+    out: &mut Filler<'_>,
+) -> Result<Encoded, PrepareError> {
+    let boundary = boundary();
+    let mut body = Vec::new();
+    for part in parts.iter().filter(|p| p.enabled) {
+        let name = quote(&out.fill(&part.name));
+        let content_type = part.content_type.as_ref().map(|t| out.fill(t));
+        match &part.value {
+            PartValue::Text(value) => {
+                let value = out.fill(value);
+                body.extend(
+                    format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n")
+                        .bytes(),
+                );
+                if let Some(t) = &content_type {
+                    body.extend(format!("Content-Type: {t}\r\n").bytes());
+                }
+                body.extend(b"\r\n");
+                body.extend(value.bytes());
+                body.extend(b"\r\n");
+            }
+            PartValue::Files(paths) => {
+                for path in paths {
+                    let (path, bytes) = read_body_file(root, path, out)?;
+                    let file_name = quote(
+                        &path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    );
+                    let t = content_type
+                        .clone()
+                        .unwrap_or_else(|| "application/octet-stream".to_owned());
+                    body.extend(
+                        format!(
+                            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{file_name}\"\r\nContent-Type: {t}\r\n\r\n"
+                        )
+                        .bytes(),
+                    );
+                    body.extend(bytes);
+                    body.extend(b"\r\n");
+                }
+            }
+        }
+    }
+    body.extend(format!("--{boundary}--\r\n").bytes());
+    Ok((
+        body,
+        Some(format!("multipart/form-data; boundary={boundary}")),
+    ))
+}
+
+/// A boundary that won't appear in the parts by chance.
+fn boundary() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let random = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    format!("----ButterBoundary{random:016x}")
+}
+
+/// Escapes a value for a quoted `Content-Disposition` parameter.
+fn quote(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ")
+}
+
+/// Reads a body file. Placeholders in its path are filled in, and relative
+/// paths are taken from the collection folder. Returns the full path too.
+fn read_body_file(
+    root: &Path,
+    path: &Path,
+    out: &mut Filler<'_>,
+) -> Result<(PathBuf, Vec<u8>), PrepareError> {
+    let written = PathBuf::from(out.fill(&path.to_string_lossy()));
+    let full = if written.is_absolute() {
+        written.clone()
+    } else {
+        root.join(&written)
+    };
+    match fs::read(&full) {
+        Ok(bytes) => Ok((full, bytes)),
+        Err(source) => Err(PrepareError::File {
+            path: written,
+            source,
+        }),
+    }
+}
+
+fn apply_auth(
+    auth: &Auth,
+    headers: &mut Headers,
+    url: &mut String,
+    out: &mut Filler<'_>,
+) -> Result<(), PrepareError> {
+    match auth {
+        Auth::None | Auth::Inherit => {}
+        Auth::Basic { username, password } => {
+            let before = out.secrets.len();
+            let credentials = format!("{}:{}", out.fill(username), out.fill(password));
+            let encoded = BASE64.encode(credentials);
+            if out.secrets.len() > before {
+                // The secret is hidden inside the encoded value; hide that too.
+                out.add_secret(encoded.clone());
+            }
+            headers.set("Authorization", format!("Basic {encoded}"));
+        }
+        Auth::Bearer { token } => {
+            let token = out.fill(token);
+            headers.set("Authorization", format!("Bearer {token}"));
+        }
+        Auth::ApiKey {
+            key,
+            value,
+            placement,
+        } => {
+            let key = out.fill(key);
+            let value = out.fill(value);
+            if key.is_empty() {
+                return Ok(());
+            }
+            match placement {
+                ApiKeyPlacement::Header => headers.set(&key, value),
+                ApiKeyPlacement::Query => {
+                    let pair: String = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair(&key, &value)
+                        .finish();
+                    let (base, fragment) = match url.find('#') {
+                        Some(i) => url.split_at(i),
+                        None => (url.as_str(), ""),
+                    };
+                    let separator = if base.contains('?') { "&" } else { "?" };
+                    *url = format!("{base}{separator}{pair}{fragment}");
+                }
+            }
+        }
+        Auth::Digest { .. } => return Err(PrepareError::UnsupportedAuth("digest".into())),
+        Auth::Ntlm { .. } => return Err(PrepareError::UnsupportedAuth("ntlm".into())),
+        Auth::Wsse { .. } => return Err(PrepareError::UnsupportedAuth("wsse".into())),
+        Auth::AwsV4 { .. } => return Err(PrepareError::UnsupportedAuth("awsv4".into())),
+        Auth::OAuth2 { .. } => return Err(PrepareError::UnsupportedAuth("oauth2".into())),
+        Auth::Unknown { mode, .. } => return Err(PrepareError::UnsupportedAuth(mode.clone())),
+    }
+    Ok(())
+}

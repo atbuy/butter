@@ -1,0 +1,549 @@
+//! Printing a run: readable lines, or one JSON document.
+
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use anstream::{eprintln, println};
+use butter_core::http::{ErrorKind, Exchange, Hop, format_duration};
+use butter_core::vars::mask_secrets;
+use serde_json::{Value, json};
+
+use crate::run::{Ran, RanResult, Summary};
+use crate::style::{self, BOLD, DIM, ERROR, FAIL, PASS, SLOW, TITLE, WARN};
+use crate::{Format, RunArgs};
+
+/// What hidden secrets are shown as.
+const MASK: &str = "••••••";
+/// The widest a request name is shown before being shortened.
+const MAX_NAME: usize = 40;
+/// Status text is padded to this width so timings line up.
+const STATUS_WIDTH: usize = 16;
+
+/// Prints an error about how Butter was asked to run.
+pub fn usage_error(message: &str) {
+    eprintln!("{ERROR}error:{ERROR:#} {message}");
+}
+
+/// The details printed under each request.
+#[derive(Clone, Copy)]
+struct Show {
+    body: bool,
+    raw: bool,
+    timeline: bool,
+}
+
+pub struct Reporter {
+    format: Format,
+    quiet: bool,
+    show: Show,
+    name_width: usize,
+    /// The folders of the last request printed, to print each heading once.
+    folders: Vec<String>,
+    /// More than one request: show folders and a summary.
+    many: bool,
+    // For JSON output.
+    collection: String,
+    environment: Option<String>,
+    requests: Vec<Value>,
+    broken: Vec<String>,
+}
+
+impl Reporter {
+    pub fn new(args: &RunArgs) -> Self {
+        Self {
+            format: args.output,
+            quiet: args.quiet,
+            show: Show {
+                body: args.body,
+                raw: args.raw,
+                timeline: args.timeline,
+            },
+            name_width: 0,
+            folders: Vec::new(),
+            many: false,
+            collection: String::new(),
+            environment: None,
+            requests: Vec::new(),
+            broken: Vec::new(),
+        }
+    }
+
+    fn pretty(&self) -> bool {
+        self.format == Format::Pretty && !self.quiet
+    }
+
+    pub fn start(&mut self, collection: &str, environment: Option<&str>, names: &[&str]) {
+        collection.clone_into(&mut self.collection);
+        self.environment = environment.map(str::to_owned);
+        self.many = names.len() > 1;
+        self.name_width = names
+            .iter()
+            .map(|n| n.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(MAX_NAME);
+        if !self.pretty() {
+            return;
+        }
+        let environment = environment.unwrap_or("no environment");
+        let count = match names.len() {
+            1 => String::new(),
+            n => format!(" {DIM}· {n} requests{DIM:#}"),
+        };
+        println!("{TITLE}{collection}{TITLE:#} {DIM}·{DIM:#} {environment}{count}");
+        println!();
+    }
+
+    pub fn broken(&mut self, problem: &str) {
+        self.broken.push(problem.to_owned());
+        if self.format == Format::Json {
+            return;
+        }
+        if self.quiet {
+            usage_error(problem);
+        } else {
+            println!("  {FAIL}✗{FAIL:#} {FAIL}{problem}{FAIL:#}");
+        }
+    }
+
+    pub fn request(&mut self, ran: &Ran) {
+        match self.format {
+            Format::Json => self.requests.push(self.to_json(ran)),
+            Format::Pretty => self.print(ran),
+        }
+    }
+
+    pub fn finish(&self, summary: &Summary) {
+        if self.format == Format::Json {
+            let document = json!({
+                "collection": self.collection,
+                "environment": self.environment,
+                "requests": self.requests,
+                "broken": self.broken,
+                "summary": {
+                    "passed": summary.passed,
+                    "failed": summary.failed,
+                    "skipped": summary.skipped,
+                    "broken": summary.broken,
+                    "duration_ms": millis(summary.elapsed),
+                },
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&document).expect("JSON values always serialize")
+            );
+            return;
+        }
+        if !self.pretty() || !(self.many || summary.skipped > 0 || summary.broken > 0) {
+            return;
+        }
+        let total = summary.passed + summary.failed;
+        let mut parts = vec![format!("{PASS}{} passed{PASS:#}", summary.passed)];
+        if summary.failed > 0 {
+            parts.push(format!("{FAIL}{} failed{FAIL:#}", summary.failed));
+        }
+        if summary.skipped > 0 {
+            parts.push(format!("{WARN}{} not run{WARN:#}", summary.skipped));
+        }
+        if summary.broken > 0 {
+            let files = if summary.broken == 1 { "file" } else { "files" };
+            parts.push(format!("{FAIL}{} broken {files}{FAIL:#}", summary.broken));
+        }
+        let requests = if total == 1 { "request" } else { "requests" };
+        println!();
+        println!(
+            "{BOLD}{total} {requests}{BOLD:#}: {} {DIM}· {}{DIM:#}",
+            parts.join(", "),
+            format_duration(summary.elapsed)
+        );
+    }
+
+    fn print(&mut self, ran: &Ran) {
+        let failed = ran.outcome() != crate::Outcome::Passed;
+        if self.quiet {
+            if failed {
+                usage_error(&format!("{}: {}", ran.name, failure_text(ran)));
+            }
+            self.print_details(ran, 0);
+            return;
+        }
+
+        // Folder headings, once each.
+        let depth = if self.many { ran.folders.len() } else { 0 };
+        if self.many {
+            let same = self
+                .folders
+                .iter()
+                .zip(&ran.folders)
+                .take_while(|(a, b)| a == b)
+                .count();
+            for (level, name) in ran.folders.iter().enumerate().skip(same) {
+                println!("{}{BOLD}{name}{BOLD:#}", indent(level));
+            }
+            self.folders.clone_from(&ran.folders);
+        }
+        let pad = indent(depth);
+
+        let mark = if failed {
+            format!("{FAIL}✗{FAIL:#}")
+        } else {
+            format!("{PASS}✓{PASS:#}")
+        };
+        let method_style = style::method(&ran.method);
+        let name = fit(&ran.name, self.name_width);
+        let line = format!(
+            "{pad}{mark} {method_style}{:<6}{method_style:#}  {name}",
+            ran.method
+        );
+        match &ran.result {
+            RanResult::Response(exchange) => {
+                println!("{line}  {}", self.response_columns(exchange));
+            }
+            RanResult::NotPrepared(message) => {
+                println!("{line}  {FAIL}{message}{FAIL:#}");
+                println!("{pad}    {DIM}{}{DIM:#}", ran.file.display());
+            }
+            RanResult::NotSent(err) => {
+                let message = mask_secrets(&err.message, &ran.secrets, MASK);
+                println!("{line}  {FAIL}{message}{FAIL:#}");
+                println!("{pad}    {DIM}{}{DIM:#}", ran.file.display());
+            }
+        }
+        for warning in &ran.warnings {
+            println!("{pad}    {WARN}! {warning}{WARN:#}");
+        }
+        self.print_details(ran, depth + 2);
+    }
+
+    /// `301 → 200 OK      12 ms  1.2 kB`
+    fn response_columns(&self, exchange: &Exchange) -> String {
+        let mut status = String::new();
+        let mut width = 0;
+        for hop in &exchange.hops[..exchange.hops.len() - 1] {
+            let s = style::status(hop.response.status);
+            let _ = write!(status, "{s}{}{s:#} {DIM}→{DIM:#} ", hop.response.status);
+            width += 6;
+        }
+        let last = exchange.response();
+        let s = style::status(last.status);
+        let text = if last.reason.is_empty() {
+            last.status.to_string()
+        } else {
+            format!("{} {}", last.status, last.reason)
+        };
+        width += text.chars().count();
+        let _ = write!(status, "{s}{text}{s:#}");
+        let padding = " ".repeat(STATUS_WIDTH.saturating_sub(width));
+
+        let time = exchange.total_time();
+        let time_style = if time >= Duration::from_secs(1) {
+            SLOW
+        } else {
+            DIM
+        };
+        let _ = self;
+        format!(
+            "{status}{padding}  {time_style}{:>7}{time_style:#}  {DIM}{:>8}{DIM:#}",
+            format_duration(time),
+            format_size(last.body.len())
+        )
+    }
+
+    /// The body, raw messages and timeline, when asked for.
+    fn print_details(&self, ran: &Ran, depth: usize) {
+        let hops: &[Hop] = match &ran.result {
+            RanResult::Response(exchange) => &exchange.hops,
+            RanResult::NotSent(err) => &err.hops,
+            RanResult::NotPrepared(_) => &[],
+        };
+        let mask = |text: &str| mask_secrets(text, &ran.secrets, MASK);
+        if self.show.timeline && !self.quiet {
+            for (i, hop) in hops.iter().enumerate() {
+                print_hop(i + 1, hop, &indent(depth), &mask);
+            }
+        }
+        if self.show.raw {
+            for hop in hops {
+                let note = if hop.raw.exact {
+                    String::new()
+                } else {
+                    format!(
+                        " {DIM}({}, rebuilt from frames){DIM:#}",
+                        hop.response.version
+                    )
+                };
+                println!();
+                println!("{DIM}Request{DIM:#}{note}");
+                println!("{}", mask(&printable(&hop.raw.request)));
+                println!("{DIM}Response{DIM:#}{note}");
+                println!("{}", mask(&printable(&hop.raw.response)));
+                if hop.raw.truncated {
+                    println!("{DIM}[cut off]{DIM:#}");
+                }
+            }
+        }
+        if self.show.body {
+            if let RanResult::Response(exchange) = &ran.result {
+                let body = pretty_body(exchange);
+                if !self.quiet {
+                    println!();
+                }
+                if body.ends_with('\n') {
+                    print!("{}", mask(&body));
+                } else {
+                    println!("{}", mask(&body));
+                }
+                if !self.quiet && self.many {
+                    println!();
+                }
+            }
+        }
+    }
+
+    fn to_json(&self, ran: &Ran) -> Value {
+        let mask = |text: &str| mask_secrets(text, &ran.secrets, MASK);
+        let hops: &[Hop] = match &ran.result {
+            RanResult::Response(exchange) => &exchange.hops,
+            RanResult::NotSent(err) => &err.hops,
+            RanResult::NotPrepared(_) => &[],
+        };
+        let error = match &ran.result {
+            RanResult::Response(_) => Value::Null,
+            RanResult::NotPrepared(message) => json!({"kind": "prepare", "message": message}),
+            RanResult::NotSent(err) => {
+                json!({"kind": kind_name(err.kind), "message": mask(&err.message)})
+            }
+        };
+        let response = match &ran.result {
+            RanResult::Response(exchange) => {
+                let r = exchange.response();
+                let mut value = json!({
+                    "status": r.status,
+                    "reason": r.reason,
+                    "version": r.version,
+                    "headers": pairs(&r.headers, &mask),
+                    "size": r.body.len(),
+                    "duration_ms": millis(exchange.total_time()),
+                });
+                if self.show.body {
+                    value["body"] = Value::String(mask(&String::from_utf8_lossy(&r.body)));
+                }
+                value
+            }
+            _ => Value::Null,
+        };
+        json!({
+            "name": ran.name,
+            "file": ran.file,
+            "folders": ran.folders,
+            "method": ran.method,
+            "url": ran.request.as_ref().map(|r| mask(&r.url)),
+            "passed": ran.outcome() == crate::Outcome::Passed,
+            "response": response,
+            "error": error,
+            "warnings": ran.warnings,
+            "hops": hops.iter().map(|h| self.hop_json(h, &mask)).collect::<Vec<_>>(),
+        })
+    }
+
+    fn hop_json(&self, hop: &Hop, mask: &dyn Fn(&str) -> String) -> Value {
+        let t = &hop.timing;
+        let mut value = json!({
+            "method": hop.request.method,
+            "url": mask(&hop.request.url),
+            "status": hop.response.status,
+            "location": hop.response.header("location"),
+            "version": hop.response.version,
+            "timing_ms": {
+                "dns": millis(t.dns),
+                "connect": millis(t.connect),
+                "tls": millis(t.tls),
+                "send": millis(t.send),
+                "wait": millis(t.wait),
+                "download": millis(t.download),
+                "total": millis(t.total),
+            },
+            "remote": hop.connection.remote.to_string(),
+            "tls": hop.connection.tls.as_ref().map(|tls| json!({
+                "version": tls.version,
+                "cipher": tls.cipher,
+                "alpn": tls.alpn,
+                "insecure": tls.insecure,
+            })),
+            "request_headers": pairs(&hop.request.headers, mask),
+        });
+        if self.show.raw {
+            value["raw"] = json!({
+                "request": mask(&String::from_utf8_lossy(&hop.raw.request)),
+                "response": mask(&String::from_utf8_lossy(&hop.raw.response)),
+                "exact": hop.raw.exact,
+                "truncated": hop.raw.truncated,
+            });
+        }
+        value
+    }
+}
+
+fn print_hop(number: usize, hop: &Hop, pad: &str, mask: &dyn Fn(&str) -> String) {
+    let r = &hop.response;
+    let s = style::status(r.status);
+    let location = r
+        .header("location")
+        .map(|l| format!(" {DIM}→ {}{DIM:#}", mask(l)))
+        .unwrap_or_default();
+    println!(
+        "{pad}{DIM}{number}{DIM:#} {} {}  {s}{} {}{s:#}{location}",
+        hop.request.method,
+        mask(&hop.request.url),
+        r.status,
+        r.reason
+    );
+    let t = &hop.timing;
+    let mut phases = Vec::new();
+    for (label, time) in [
+        ("dns", t.dns),
+        ("connect", t.connect),
+        ("tls", t.tls),
+        ("send", t.send),
+        ("wait", t.wait),
+        ("download", t.download),
+    ] {
+        if !time.is_zero() || matches!(label, "wait" | "download") {
+            phases.push(format!("{label} {}", format_duration(time)));
+        }
+    }
+    println!(
+        "{pad}  {DIM}{} · total {}{DIM:#}",
+        phases.join(" · "),
+        format_duration(t.total)
+    );
+    let mut connection = vec![hop.connection.remote.to_string(), r.version.clone()];
+    if let Some(tls) = &hop.connection.tls {
+        connection.push(tls.version.clone());
+        connection.push(tls.cipher.clone());
+        if tls.insecure {
+            connection.push("certificate not checked".to_owned());
+        }
+    }
+    println!("{pad}  {DIM}{}{DIM:#}", connection.join(" · "));
+}
+
+/// The reason a request failed, in a few words.
+fn failure_text(ran: &Ran) -> String {
+    match &ran.result {
+        RanResult::Response(exchange) => {
+            let r = exchange.response();
+            format!("{} {}", r.status, r.reason).trim_end().to_owned()
+        }
+        RanResult::NotPrepared(message) => message.clone(),
+        RanResult::NotSent(err) => mask_secrets(&err.message, &ran.secrets, MASK),
+    }
+}
+
+/// The body, indented when it is JSON.
+fn pretty_body(exchange: &Exchange) -> String {
+    let r = exchange.response();
+    let is_json = r.header("content-type").is_some_and(|t| t.contains("json"));
+    if is_json {
+        if let Ok(value) = serde_json::from_slice::<Value>(&r.body) {
+            return serde_json::to_string_pretty(&value).expect("JSON values always serialize");
+        }
+    }
+    printable(&r.body)
+}
+
+/// Text as it is; binary data as a short note.
+fn printable(bytes: &[u8]) -> String {
+    let (head, body) = match bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(i) => bytes.split_at(i + 4),
+        None => (&b""[..], bytes),
+    };
+    let mut text = String::from_utf8_lossy(head).into_owned();
+    if body.contains(&0) || std::str::from_utf8(body).is_err() {
+        let _ = write!(text, "[{} of binary data]", format_size(body.len()));
+    } else {
+        text.push_str(&String::from_utf8_lossy(body));
+    }
+    text
+}
+
+fn pairs(headers: &[(String, String)], mask: &dyn Fn(&str) -> String) -> Vec<Value> {
+    headers
+        .iter()
+        .map(|(n, v)| json!({"name": n, "value": mask(v)}))
+        .collect()
+}
+
+fn kind_name(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::InvalidRequest => "invalid_request",
+        ErrorKind::Dns => "dns",
+        ErrorKind::Connect => "connect",
+        ErrorKind::Tls => "tls",
+        ErrorKind::Timeout => "timeout",
+        ErrorKind::Protocol => "protocol",
+        ErrorKind::Io => "io",
+        ErrorKind::TooManyRedirects => "too_many_redirects",
+    }
+}
+
+fn millis(d: Duration) -> f64 {
+    (d.as_secs_f64() * 1_000_000.0).round() / 1000.0
+}
+
+fn indent(depth: usize) -> String {
+    " ".repeat(2 + 2 * depth)
+}
+
+/// Pads or shortens a name to `width` characters.
+fn fit(name: &str, width: usize) -> String {
+    let count = name.chars().count();
+    if count > width {
+        let kept: String = name.chars().take(width.saturating_sub(1)).collect();
+        format!("{kept}…")
+    } else {
+        format!("{name}{}", " ".repeat(width - count))
+    }
+}
+
+/// Such as `310 B`, `1.2 kB` or `3.4 MB`.
+pub fn format_size(bytes: usize) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let b = bytes as f64;
+    if bytes < 1000 {
+        format!("{bytes} B")
+    } else if bytes < 1_000_000 {
+        format!("{:.1} kB", b / 1000.0)
+    } else {
+        format!("{:.1} MB", b / 1_000_000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_read_naturally() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(999), "999 B");
+        assert_eq!(format_size(1234), "1.2 kB");
+        assert_eq!(format_size(3_400_000), "3.4 MB");
+    }
+
+    #[test]
+    fn names_fit_their_column() {
+        assert_eq!(fit("abc", 5), "abc  ");
+        assert_eq!(fit("abcdefgh", 5), "abcd…");
+        assert_eq!(fit("ünï", 3), "ünï");
+    }
+
+    #[test]
+    fn binary_bodies_become_a_note() {
+        assert_eq!(
+            printable(b"HTTP/1.1 200 OK\r\n\r\n\x00\x01\x02"),
+            "HTTP/1.1 200 OK\r\n\r\n[3 B of binary data]"
+        );
+        assert_eq!(printable(b"plain"), "plain");
+    }
+}

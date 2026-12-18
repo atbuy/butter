@@ -6,6 +6,8 @@
 //! collection.
 
 mod bru_map;
+
+pub(crate) use bru_map::form_part;
 mod request_file;
 
 use std::fmt;
@@ -150,6 +152,17 @@ fn default_ignore() -> Vec<String> {
 }
 
 impl Collection {
+    /// The collection folder holding `path`: the nearest folder, starting at
+    /// `path` itself (or its folder, for a file) and going up, that has a
+    /// config file.
+    pub fn find_root(path: &Path) -> Option<PathBuf> {
+        let start = if path.is_file() { path.parent()? } else { path };
+        start
+            .ancestors()
+            .find(|dir| dir.join(CONFIG_FILE).is_file())
+            .map(Path::to_path_buf)
+    }
+
     /// Opens the collection in `root`.
     ///
     /// # Errors

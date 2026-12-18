@@ -124,7 +124,7 @@ fn body(doc: &Document, mode: &str) -> Body {
 }
 
 /// Reads a multipart value such as `@file(a.png|b.png) @contentType(image/png)`.
-fn form_part(pair: KeyValue) -> FormPart {
+pub(crate) fn form_part(pair: KeyValue) -> FormPart {
     let mut rest = pair.value.trim();
     let mut content_type = None;
     if let Some(at) = rest.rfind("@contentType(") {

@@ -363,3 +363,23 @@ fn request_file_errors_name_the_file_and_line() {
         "{err}"
     );
 }
+
+#[test]
+fn finds_the_collection_holding_a_path() {
+    let shop =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/collections/shop");
+    for inside in [
+        "",
+        "orders",
+        "orders/fulfilment/mark-shipped.bru",
+        "health.bru",
+    ] {
+        assert_eq!(
+            Collection::find_root(&shop.join(inside)).as_deref(),
+            Some(shop.as_path()),
+            "{inside}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(Collection::find_root(dir.path()), None);
+}

@@ -5,8 +5,10 @@
 //! and the `butter` command are both built on it.
 
 pub mod bru;
+pub mod capture;
 pub mod collection;
 pub mod http;
 pub mod model;
+pub mod prepare;
 pub mod secrets;
 pub mod vars;
