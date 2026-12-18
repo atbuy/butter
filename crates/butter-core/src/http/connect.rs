@@ -1,0 +1,357 @@
+//! Looking up the host, connecting, and the TLS handshake, each timed.
+
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use url::{Host, Url};
+
+use super::{Connection, ErrorKind, HttpVersion, Options, SendError, TlsInfo, format_duration};
+
+/// A plain or TLS connection.
+pub(super) enum Stream {
+    Plain(TcpStream),
+    Tls(Box<TlsStream<TcpStream>>),
+}
+
+/// An open connection and what it took to open it.
+pub(super) struct Connected {
+    pub stream: Stream,
+    pub info: Connection,
+    pub dns: Duration,
+    pub connect: Duration,
+    pub tls: Duration,
+    /// Whether the server agreed to HTTP/2.
+    pub http2: bool,
+}
+
+pub(super) async fn open(
+    url: &Url,
+    options: &Options,
+    roots: &Arc<RootCertStore>,
+) -> Result<Connected, SendError> {
+    let host = url.host().expect("checked before connecting");
+    let port = url.port_or_known_default().unwrap_or(80);
+    let host_name = match &host {
+        Host::Domain(d) => (*d).to_owned(),
+        Host::Ipv4(ip) => ip.to_string(),
+        Host::Ipv6(ip) => ip.to_string(),
+    };
+
+    let started = Instant::now();
+    let addresses: Vec<SocketAddr> = match host {
+        Host::Ipv4(ip) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
+        Host::Ipv6(ip) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
+        Host::Domain(domain) => tokio::net::lookup_host((domain, port))
+            .await
+            .map_err(|e| {
+                SendError::new(
+                    ErrorKind::Dns,
+                    format!(
+                        "could not find the address of `{domain}`: {}",
+                        dns_reason(&e)
+                    ),
+                )
+            })?
+            .collect(),
+    };
+    if addresses.is_empty() {
+        return Err(SendError::new(
+            ErrorKind::Dns,
+            format!("`{host_name}` has no addresses"),
+        ));
+    }
+    let dns = started.elapsed();
+
+    let started = Instant::now();
+    let tcp = connect_any(&addresses, &host_name, options.connect_timeout).await?;
+    let connect = started.elapsed();
+    let _ = tcp.set_nodelay(true);
+    let remote = tcp.peer_addr().unwrap_or(addresses[0]);
+    let local = tcp
+        .local_addr()
+        .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
+
+    if url.scheme() != "https" {
+        return Ok(Connected {
+            stream: Stream::Plain(tcp),
+            info: Connection {
+                remote,
+                local,
+                tls: None,
+            },
+            dns,
+            connect,
+            tls: Duration::ZERO,
+            http2: false,
+        });
+    }
+
+    let started = Instant::now();
+    let (stream, info) = handshake(tcp, &host_name, roots, options).await?;
+    let tls = started.elapsed();
+    let alpn = info.alpn.clone();
+    Ok(Connected {
+        stream: Stream::Tls(Box::new(stream)),
+        info: Connection {
+            remote,
+            local,
+            tls: Some(info),
+        },
+        dns,
+        connect,
+        tls,
+        http2: alpn.as_deref() == Some("h2"),
+    })
+}
+
+/// The TLS handshake, and what was agreed in it.
+async fn handshake(
+    tcp: TcpStream,
+    host_name: &str,
+    roots: &Arc<RootCertStore>,
+    options: &Options,
+) -> Result<(TlsStream<TcpStream>, TlsInfo), SendError> {
+    let config = tls_config(roots, options);
+    let server_name = ServerName::try_from(host_name.to_owned()).map_err(|_| {
+        SendError::new(
+            ErrorKind::InvalidRequest,
+            format!("`{host_name}` is not a valid name for TLS"),
+        )
+    })?;
+    let stream = TlsConnector::from(Arc::new(config))
+        .connect(server_name, tcp)
+        .await
+        .map_err(|e| {
+            SendError::new(
+                ErrorKind::Tls,
+                format!(
+                    "the TLS handshake with `{host_name}` failed: {}",
+                    tls_reason(&e)
+                ),
+            )
+        })?;
+
+    let (_, session) = stream.get_ref();
+    let info = TlsInfo {
+        version: session
+            .protocol_version()
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .replace("TLSv1_", "TLSv1."),
+        cipher: session
+            .negotiated_cipher_suite()
+            .and_then(|c| c.suite().as_str())
+            .unwrap_or("unknown")
+            .to_owned(),
+        alpn: session
+            .alpn_protocol()
+            .map(|p| String::from_utf8_lossy(p).into_owned()),
+        certificates: session
+            .peer_certificates()
+            .unwrap_or_default()
+            .iter()
+            .map(|c| c.as_ref().to_vec())
+            .collect(),
+        insecure: options.insecure,
+    };
+    Ok((stream, info))
+}
+
+/// Tries each address in turn, returning the first that connects.
+async fn connect_any(
+    addresses: &[SocketAddr],
+    host: &str,
+    limit: Duration,
+) -> Result<TcpStream, SendError> {
+    let mut last = None;
+    for address in addresses {
+        match tokio::time::timeout(limit, TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(err)) => last = Some(connect_reason(&err)),
+            Err(_) => last = Some(format!("no answer within {}", format_duration(limit))),
+        }
+    }
+    let port = addresses[0].port();
+    let reason = last.unwrap_or_default();
+    let kind = if reason.starts_with("no answer") {
+        ErrorKind::Timeout
+    } else {
+        ErrorKind::Connect
+    };
+    Err(SendError::new(
+        kind,
+        format!("could not connect to `{host}` on port {port}: {reason}"),
+    ))
+}
+
+fn tls_config(roots: &Arc<RootCertStore>, options: &Options) -> ClientConfig {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("the default protocol versions are supported");
+    let mut config = if options.insecure {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
+            .with_no_client_auth()
+    } else {
+        builder
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth()
+    };
+    config.alpn_protocols = match options.version {
+        HttpVersion::Auto => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+        HttpVersion::Http1 => vec![b"http/1.1".to_vec()],
+    };
+    config
+}
+
+fn dns_reason(err: &io::Error) -> String {
+    let text = err.to_string();
+    if text.contains("not known") || text.contains("No address") || text.contains("not found") {
+        "the name doesn't exist, or no DNS server could be reached".to_owned()
+    } else {
+        text
+    }
+}
+
+fn connect_reason(err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::ConnectionRefused => {
+            "the connection was refused; is the server running?".into()
+        }
+        io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable => {
+            "the host can't be reached from this network".into()
+        }
+        _ => err.to_string(),
+    }
+}
+
+fn tls_reason(err: &io::Error) -> String {
+    let Some(inner) = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<rustls::Error>())
+    else {
+        return err.to_string();
+    };
+    match inner {
+        rustls::Error::InvalidCertificate(cert) => {
+            use rustls::CertificateError as C;
+            match cert {
+                C::UnknownIssuer => {
+                    "the certificate is not signed by a trusted authority (for a local server, skip TLS checks or add its certificate authority)".into()
+                }
+                C::Expired | C::ExpiredContext { .. } => "the certificate has expired".into(),
+                C::NotValidForName | C::NotValidForNameContext { .. } => {
+                    "the certificate is for a different host name".into()
+                }
+                C::NotValidYet | C::NotValidYetContext { .. } => {
+                    "the certificate is not valid yet; is this machine's clock right?".into()
+                }
+                C::Revoked => "the certificate has been revoked".into(),
+                other => format!("the certificate is not valid: {other:?}"),
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Accepts every certificate. Only used when the user turns TLS checks off.
+#[derive(Debug)]
+struct AcceptAny(Arc<rustls::crypto::CryptoProvider>);
+
+impl ServerCertVerifier for AcceptAny {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Stream::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Stream::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Stream::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Stream::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Stream::Plain(s) => Pin::new(s).poll_flush(cx),
+            Stream::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Stream::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Stream::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
