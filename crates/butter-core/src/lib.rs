@@ -1,0 +1,7 @@
+//! The core of Butter, a fast, Git-friendly HTTP client.
+//!
+//! This crate holds everything that isn't user interface: reading and writing
+//! collection files, sending requests, variables and secrets. The desktop app
+//! and the `butter` command are both built on it.
+
+pub mod bru;

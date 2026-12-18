@@ -1,0 +1,58 @@
+meta {
+  name: List orders
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/orders?status=open&limit={{pageSize}}
+  body: none
+  auth: inherit
+}
+
+params:query {
+  status: open
+  limit: {{pageSize}}
+  ~cursor: 
+}
+
+headers {
+  Accept: application/json
+  ~X-Trace: on
+}
+
+vars:pre-request {
+  pageSize: 20
+}
+
+vars:post-response {
+  lastOrderCount: res.body.count
+  nextCursor: res.body.next_cursor
+}
+
+assert {
+  res.status: eq 200
+  res.body.data: isArray
+}
+
+script:pre-request {
+  req.setHeader("X-Request-Id", bru.uuid());
+}
+
+script:post-response {
+  if (res.status >= 400) {
+    console.warn("List orders failed:", res.status);
+  }
+}
+
+tests {
+  test("status is 200", function () {
+    expect(res.status).to.equal(200);
+  });
+}
+
+docs {
+  Lists open orders, newest first.
+  
+  Pass the cursor from the previous page to get the next one.
+}

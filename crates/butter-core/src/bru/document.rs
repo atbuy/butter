@@ -1,0 +1,749 @@
+use std::fmt;
+
+use super::parse::{self, ParseError};
+
+/// A parsed `.bru` file that remembers its exact original text.
+///
+/// `Document::parse(s)?.to_string() == s` holds for every input that parses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    pub(super) items: Vec<Item>,
+    pub(super) newline: Newline,
+}
+
+/// The line ending a document uses. New lines are written with the same one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Newline {
+    Lf,
+    CrLf,
+}
+
+impl Newline {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Newline::Lf => "\n",
+            Newline::CrLf => "\r\n",
+        }
+    }
+}
+
+/// A top-level piece of a document: a block, or text between blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Item {
+    /// Blank lines, or lines that aren't part of any block, kept as they are.
+    Trivia(String),
+    Block(Block),
+}
+
+/// A named block such as `meta { … }`, `body:json { … }` or `vars:secret [ … ]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    pub(super) name: String,
+    /// The opening line, including its line ending.
+    pub(super) header: String,
+    pub(super) body: Body,
+    /// The closing line, including its line ending if it has one.
+    pub(super) footer: String,
+}
+
+/// The contents of a [`Block`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    /// `key: value` lines.
+    Dict(Dict),
+    /// Free text, such as a request body, a script or documentation.
+    Text(Text),
+    /// One value per line.
+    List(List),
+}
+
+/// The `key: value` lines of a dictionary block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dict {
+    pub(super) lines: Vec<DictLine>,
+    pub(super) newline: Newline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DictLine {
+    Entry(Entry),
+    /// A blank line, or a line that isn't a `key: value` pair, kept as it is.
+    Other(String),
+}
+
+/// One `key: value` pair of a dictionary block.
+///
+/// A key starting with `~` is disabled: it stays in the file but isn't used.
+/// A value can span several lines when written between `'''` markers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub(super) indent: String,
+    /// The key as written, including a leading `~` and any quotes.
+    pub(super) key_raw: String,
+    /// The `:` and the whitespace after it.
+    pub(super) sep: String,
+    /// The value as written. For a multi-line value this runs from the opening
+    /// `'''` to the closing `'''`, with the line endings in between.
+    pub(super) value_raw: String,
+    pub(super) eol: String,
+    pub(super) newline: Newline,
+    pub(super) key: String,
+    pub(super) value: String,
+    pub(super) enabled: bool,
+}
+
+/// The text of a text block, such as a JSON body or a script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text {
+    /// Raw lines, each including its line ending.
+    pub(super) lines: Vec<String>,
+    pub(super) newline: Newline,
+}
+
+/// The values of a list block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List {
+    pub(super) lines: Vec<ListLine>,
+    pub(super) newline: Newline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ListLine {
+    Item(ListItem),
+    /// A blank line, kept as it is.
+    Other(String),
+}
+
+/// One value of a list block. A value starting with `~` is disabled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListItem {
+    pub(super) indent: String,
+    /// The value as written, including a leading `~`.
+    pub(super) value_raw: String,
+    /// What follows the value on its line, such as `,`.
+    pub(super) after: String,
+    pub(super) eol: String,
+    pub(super) value: String,
+    pub(super) enabled: bool,
+}
+
+/// How block contents are indented.
+const INDENT: &str = "  ";
+pub(super) const INDENT_WIDTH: usize = INDENT.len();
+
+impl Document {
+    /// Parses the text of a `.bru` file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a block is never closed, or a multi-line value
+    /// is never ended. Lines the parser doesn't recognise are not errors: they
+    /// are kept as they are.
+    pub fn parse(text: &str) -> Result<Self, ParseError> {
+        parse::document(text)
+    }
+
+    /// An empty document that writes new lines with `\n`.
+    pub fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            newline: Newline::Lf,
+        }
+    }
+
+    /// All blocks, in file order.
+    pub fn blocks(&self) -> impl Iterator<Item = &Block> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Block(block) => Some(block),
+            Item::Trivia(_) => None,
+        })
+    }
+
+    /// All blocks, in file order, for editing.
+    pub fn blocks_mut(&mut self) -> impl Iterator<Item = &mut Block> {
+        self.items.iter_mut().filter_map(|item| match item {
+            Item::Block(block) => Some(block),
+            Item::Trivia(_) => None,
+        })
+    }
+
+    /// The first block with this name.
+    pub fn block(&self, name: &str) -> Option<&Block> {
+        self.blocks().find(|block| block.name == name)
+    }
+
+    /// The first block with this name, for editing.
+    pub fn block_mut(&mut self, name: &str) -> Option<&mut Block> {
+        self.blocks_mut().find(|block| block.name == name)
+    }
+
+    /// Adds a block at the end of the document, separated by a blank line.
+    pub fn push_block(&mut self, mut block: Block) {
+        block.set_newline(self.newline);
+        let nl = self.newline.as_str();
+        if !self.items.is_empty() {
+            self.ensure_trailing_newline();
+            let ends_blank = self.to_string().ends_with(&format!("{nl}{nl}"));
+            if !ends_blank {
+                self.items.push(Item::Trivia(nl.to_owned()));
+            }
+        }
+        self.items.push(Item::Block(block));
+    }
+
+    /// Removes the first block with this name, and the blank line after it.
+    pub fn remove_block(&mut self, name: &str) -> Option<Block> {
+        let index = self
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Block(block) if block.name == name))?;
+        let Item::Block(block) = self.items.remove(index) else {
+            unreachable!("position() matched a block");
+        };
+        if let Some(Item::Trivia(trivia)) = self.items.get_mut(index) {
+            if let Some(rest) = strip_blank_line(trivia) {
+                if rest.is_empty() {
+                    self.items.remove(index);
+                } else {
+                    *trivia = rest.to_owned();
+                }
+            }
+        } else if index > 0 && index == self.items.len() {
+            // The block was last: drop the blank line that separated it.
+            if let Some(Item::Trivia(trivia)) = self.items.get_mut(index - 1) {
+                if let Some(rest) = strip_trailing_blank_line(trivia) {
+                    if rest.is_empty() {
+                        self.items.remove(index - 1);
+                    } else {
+                        *trivia = rest.to_owned();
+                    }
+                }
+            }
+        }
+        Some(block)
+    }
+
+    fn ensure_trailing_newline(&mut self) {
+        let nl = self.newline.as_str();
+        match self.items.last_mut() {
+            Some(Item::Block(block)) if !block.footer.ends_with('\n') => block.footer.push_str(nl),
+            Some(Item::Trivia(trivia)) if !trivia.ends_with('\n') => trivia.push_str(nl),
+            _ => {}
+        }
+    }
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for Document {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for item in &self.items {
+            match item {
+                Item::Trivia(text) => f.write_str(text)?,
+                Item::Block(block) => block.fmt(f)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// If `text` starts with a line holding only whitespace, the text after it.
+fn strip_blank_line(text: &str) -> Option<&str> {
+    let end = text.find('\n')?;
+    text[..end].trim().is_empty().then(|| &text[end + 1..])
+}
+
+/// If `text` ends with a line holding only whitespace, the text before it.
+fn strip_trailing_blank_line(text: &str) -> Option<&str> {
+    let body = text.strip_suffix('\n')?;
+    let start = body.rfind('\n').map_or(0, |i| i + 1);
+    body[start..].trim().is_empty().then(|| &text[..start])
+}
+
+impl Block {
+    /// A new, empty dictionary block.
+    pub fn dict(name: &str) -> Self {
+        Self::with_body(
+            name,
+            '{',
+            Body::Dict(Dict {
+                lines: Vec::new(),
+                newline: Newline::Lf,
+            }),
+        )
+    }
+
+    /// A new text block holding `text`.
+    pub fn text(name: &str, text: &str) -> Self {
+        let mut body = Text {
+            lines: Vec::new(),
+            newline: Newline::Lf,
+        };
+        body.set(text);
+        Self::with_body(name, '{', Body::Text(body))
+    }
+
+    /// A new list block holding `values`.
+    pub fn list<'a>(name: &str, values: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut body = List {
+            lines: Vec::new(),
+            newline: Newline::Lf,
+        };
+        for value in values {
+            body.push(value);
+        }
+        Self::with_body(name, '[', Body::List(body))
+    }
+
+    fn with_body(name: &str, open: char, body: Body) -> Self {
+        let close = if open == '[' { ']' } else { '}' };
+        Self {
+            name: name.to_owned(),
+            header: format!("{name} {open}\n"),
+            body,
+            footer: format!("{close}\n"),
+        }
+    }
+
+    /// The block's name, such as `meta`, `body:json` or `vars:secret`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The block's contents.
+    pub fn body(&self) -> &Body {
+        &self.body
+    }
+
+    /// The block's contents, for editing.
+    pub fn body_mut(&mut self) -> &mut Body {
+        &mut self.body
+    }
+
+    /// The `key: value` lines, if this is a dictionary block.
+    pub fn as_dict(&self) -> Option<&Dict> {
+        match &self.body {
+            Body::Dict(dict) => Some(dict),
+            _ => None,
+        }
+    }
+
+    /// The `key: value` lines for editing, if this is a dictionary block.
+    pub fn as_dict_mut(&mut self) -> Option<&mut Dict> {
+        match &mut self.body {
+            Body::Dict(dict) => Some(dict),
+            _ => None,
+        }
+    }
+
+    /// The text, if this is a text block.
+    pub fn as_text(&self) -> Option<&Text> {
+        match &self.body {
+            Body::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The text for editing, if this is a text block.
+    pub fn as_text_mut(&mut self) -> Option<&mut Text> {
+        match &mut self.body {
+            Body::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The values, if this is a list block.
+    pub fn as_list(&self) -> Option<&List> {
+        match &self.body {
+            Body::List(list) => Some(list),
+            _ => None,
+        }
+    }
+
+    /// The values for editing, if this is a list block.
+    pub fn as_list_mut(&mut self) -> Option<&mut List> {
+        match &mut self.body {
+            Body::List(list) => Some(list),
+            _ => None,
+        }
+    }
+
+    /// Rewrites a newly built block to use `newline`. Only called on blocks
+    /// built by the constructors above, which contain plain `\n` endings.
+    fn set_newline(&mut self, newline: Newline) {
+        let fix = |s: &mut String| {
+            if newline == Newline::CrLf && !s.contains("\r\n") {
+                *s = s.replace('\n', "\r\n");
+            }
+        };
+        fix(&mut self.header);
+        fix(&mut self.footer);
+        match &mut self.body {
+            Body::Dict(dict) => {
+                if dict.newline != newline {
+                    dict.newline = newline;
+                    for line in &mut dict.lines {
+                        match line {
+                            DictLine::Entry(entry) => {
+                                entry.newline = newline;
+                                fix(&mut entry.eol);
+                                fix(&mut entry.value_raw);
+                            }
+                            DictLine::Other(text) => fix(text),
+                        }
+                    }
+                }
+            }
+            Body::Text(text) => {
+                if text.newline != newline {
+                    text.newline = newline;
+                    text.lines.iter_mut().for_each(fix);
+                }
+            }
+            Body::List(list) => {
+                if list.newline != newline {
+                    list.newline = newline;
+                    for line in &mut list.lines {
+                        match line {
+                            ListLine::Item(item) => fix(&mut item.eol),
+                            ListLine::Other(text) => fix(text),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for Block {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.header)?;
+        match &self.body {
+            Body::Dict(dict) => {
+                for line in &dict.lines {
+                    match line {
+                        DictLine::Entry(entry) => entry.fmt(f)?,
+                        DictLine::Other(text) => f.write_str(text)?,
+                    }
+                }
+            }
+            Body::Text(text) => {
+                for line in &text.lines {
+                    f.write_str(line)?;
+                }
+            }
+            Body::List(list) => {
+                for line in &list.lines {
+                    match line {
+                        ListLine::Item(item) => {
+                            f.write_str(&item.indent)?;
+                            f.write_str(&item.value_raw)?;
+                            f.write_str(&item.after)?;
+                            f.write_str(&item.eol)?;
+                        }
+                        ListLine::Other(text) => f.write_str(text)?,
+                    }
+                }
+            }
+        }
+        f.write_str(&self.footer)
+    }
+}
+
+impl Dict {
+    /// All entries in file order, enabled or not.
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.lines.iter().filter_map(|line| match line {
+            DictLine::Entry(entry) => Some(entry),
+            DictLine::Other(_) => None,
+        })
+    }
+
+    /// All entries in file order, for editing.
+    pub fn entries_mut(&mut self) -> impl Iterator<Item = &mut Entry> {
+        self.lines.iter_mut().filter_map(|line| match line {
+            DictLine::Entry(entry) => Some(entry),
+            DictLine::Other(_) => None,
+        })
+    }
+
+    /// The value of the first enabled entry with this key.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.entries()
+            .find(|entry| entry.enabled && entry.key == key)
+            .map(|entry| entry.value.as_str())
+    }
+
+    /// The first entry with this key, enabled or not.
+    pub fn entry(&self, key: &str) -> Option<&Entry> {
+        self.entries().find(|entry| entry.key == key)
+    }
+
+    /// The first entry with this key, enabled or not, for editing.
+    pub fn entry_mut(&mut self, key: &str) -> Option<&mut Entry> {
+        self.entries_mut().find(|entry| entry.key == key)
+    }
+
+    /// Sets the value of the first entry with this key, or adds the entry
+    /// at the end when there is none.
+    pub fn set(&mut self, key: &str, value: &str) {
+        if let Some(entry) = self.entry_mut(key) {
+            entry.set_value(value);
+        } else {
+            self.push(key, value);
+        }
+    }
+
+    /// Adds an entry after the last one, even if the key already exists
+    /// (headers, for example, may repeat).
+    pub fn push(&mut self, key: &str, value: &str) -> &mut Entry {
+        let indent = self
+            .entries()
+            .last()
+            .map_or_else(|| INDENT.to_owned(), |entry| entry.indent.clone());
+        let mut entry = Entry {
+            indent,
+            key_raw: String::new(),
+            sep: ": ".to_owned(),
+            value_raw: String::new(),
+            eol: self.newline.as_str().to_owned(),
+            newline: self.newline,
+            key: String::new(),
+            value: String::new(),
+            enabled: true,
+        };
+        entry.set_key(key);
+        entry.set_value(value);
+        let at = self
+            .lines
+            .iter()
+            .rposition(|line| matches!(line, DictLine::Entry(_)))
+            .map_or(0, |i| i + 1);
+        self.lines.insert(at, DictLine::Entry(entry));
+        match &mut self.lines[at] {
+            DictLine::Entry(entry) => entry,
+            DictLine::Other(_) => unreachable!("an entry was just inserted here"),
+        }
+    }
+
+    /// Removes every entry with this key and returns how many there were.
+    pub fn remove(&mut self, key: &str) -> usize {
+        let before = self.lines.len();
+        self.lines
+            .retain(|line| !matches!(line, DictLine::Entry(entry) if entry.key == key));
+        before - self.lines.len()
+    }
+}
+
+impl Entry {
+    /// The key, without a leading `~` or quotes.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The value. For a multi-line value, its lines joined with `\n`.
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// Whether the entry is used. Disabled entries are written with `~`.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Changes the key, quoting it if it contains characters that need it.
+    pub fn set_key(&mut self, key: &str) {
+        let tilde = if self.enabled { "" } else { "~" };
+        self.key_raw = format!("{tilde}{}", quote_key(key));
+        key.clone_into(&mut self.key);
+    }
+
+    /// Changes the value. A value containing line breaks is written as a
+    /// multi-line value between `'''` markers.
+    pub fn set_value(&mut self, value: &str) {
+        let nl = self.newline.as_str();
+        if value.contains('\n') {
+            let inner = format!("{}{INDENT}", self.indent);
+            let mut raw = format!("'''{nl}");
+            for line in value.split('\n') {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if !line.is_empty() {
+                    raw.push_str(&inner);
+                    raw.push_str(line);
+                }
+                raw.push_str(nl);
+            }
+            raw.push_str(&self.indent);
+            raw.push_str("'''");
+            self.value_raw = raw;
+        } else {
+            value.clone_into(&mut self.value_raw);
+        }
+        if self.sep == ":" && !value.is_empty() {
+            ": ".clone_into(&mut self.sep);
+        }
+        value.clone_into(&mut self.value);
+    }
+
+    /// Enables or disables the entry.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled != enabled {
+            self.enabled = enabled;
+            if enabled {
+                self.key_raw.remove(0);
+            } else {
+                self.key_raw.insert(0, '~');
+            }
+        }
+    }
+}
+
+impl fmt::Display for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.indent)?;
+        f.write_str(&self.key_raw)?;
+        f.write_str(&self.sep)?;
+        f.write_str(&self.value_raw)?;
+        f.write_str(&self.eol)
+    }
+}
+
+/// Quotes a key when it couldn't be read back otherwise.
+fn quote_key(key: &str) -> String {
+    let needs_quotes =
+        key.is_empty() || key.contains(':') || key.starts_with(['~', '"']) || key.trim() != key;
+    if needs_quotes {
+        format!("\"{}\"", key.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        key.to_owned()
+    }
+}
+
+impl Text {
+    /// The text, without the block's indentation, lines joined with `\n`.
+    pub fn get(&self) -> String {
+        let lines: Vec<&str> = self
+            .lines
+            .iter()
+            .map(|line| {
+                let line = line.strip_suffix('\n').unwrap_or(line);
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                line.strip_prefix(INDENT).unwrap_or(line)
+            })
+            .collect();
+        lines.join("\n")
+    }
+
+    /// Replaces the text. Lines are indented as the format requires.
+    pub fn set(&mut self, text: &str) {
+        let nl = self.newline.as_str();
+        self.lines = if text.is_empty() {
+            Vec::new()
+        } else {
+            text.split('\n')
+                .map(|line| {
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    if line.is_empty() {
+                        nl.to_owned()
+                    } else {
+                        format!("{INDENT}{line}{nl}")
+                    }
+                })
+                .collect()
+        };
+    }
+}
+
+impl List {
+    /// All values in file order, enabled or not.
+    pub fn items(&self) -> impl Iterator<Item = &ListItem> {
+        self.lines.iter().filter_map(|line| match line {
+            ListLine::Item(item) => Some(item),
+            ListLine::Other(_) => None,
+        })
+    }
+
+    /// The enabled values, in file order.
+    pub fn values(&self) -> impl Iterator<Item = &str> {
+        self.items()
+            .filter(|item| item.enabled)
+            .map(|item| item.value.as_str())
+    }
+
+    /// Whether an enabled value equal to `value` is in the list.
+    pub fn contains(&self, value: &str) -> bool {
+        self.values().any(|v| v == value)
+    }
+
+    /// Adds a value at the end, putting a comma after the previous one.
+    pub fn push(&mut self, value: &str) {
+        let indent = match self.last_item_mut() {
+            Some(last) => {
+                if !last.after.contains(',') {
+                    last.after.insert(0, ',');
+                }
+                last.indent.clone()
+            }
+            None => INDENT.to_owned(),
+        };
+        let item = ListItem {
+            indent,
+            value_raw: value.to_owned(),
+            after: String::new(),
+            eol: self.newline.as_str().to_owned(),
+            value: value.trim_start_matches('~').to_owned(),
+            enabled: !value.starts_with('~'),
+        };
+        let at = self
+            .lines
+            .iter()
+            .rposition(|line| matches!(line, ListLine::Item(_)))
+            .map_or(0, |i| i + 1);
+        self.lines.insert(at, ListLine::Item(item));
+    }
+
+    /// Removes every occurrence of `value` and returns how many there were.
+    /// The comma after the new last value is removed, unless every value in
+    /// the list had one.
+    pub fn remove(&mut self, value: &str) -> usize {
+        let removed_last_without_comma = self
+            .items()
+            .last()
+            .is_some_and(|last| last.value == value && !last.after.contains(','));
+        let before = self.lines.len();
+        self.lines
+            .retain(|line| !matches!(line, ListLine::Item(item) if item.value == value));
+        let count = before - self.lines.len();
+        if count > 0 && removed_last_without_comma {
+            if let Some(last) = self.last_item_mut() {
+                if let Some(i) = last.after.find(',') {
+                    last.after.remove(i);
+                }
+            }
+        }
+        count
+    }
+
+    fn last_item_mut(&mut self) -> Option<&mut ListItem> {
+        self.lines.iter_mut().rev().find_map(|line| match line {
+            ListLine::Item(item) => Some(item),
+            ListLine::Other(_) => None,
+        })
+    }
+}
+
+impl ListItem {
+    /// The value, without a leading `~`.
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// Whether the value is used. Disabled values are written with `~`.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+}

@@ -1,0 +1,22 @@
+meta {
+  name: Edge cases
+  seq: 1
+}
+
+headers {
+  "X-Odd: Key": value with: colons
+  "say \"hi\"": quoted
+  ~"disabled: quoted": off
+  empty:
+  spaced   :   lots of space   
+}
+
+vars:pre-request {
+  certificate: '''
+    -----BEGIN CERTIFICATE-----
+    MIIBszCCAVmgAwIBAgIUZ
+  
+    -----END CERTIFICATE-----
+  '''
+  after: still here
+}

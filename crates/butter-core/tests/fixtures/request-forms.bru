@@ -1,0 +1,26 @@
+meta {
+  name: Upload avatar
+  type: http
+  seq: 5
+}
+
+post {
+  url: https://api.example.com/users/42/avatar
+  body: multipartForm
+  auth: basic
+}
+
+auth:basic {
+  username: {{username}}
+  password: {{password}}
+}
+
+body:form-urlencoded {
+  grant_type: client_credentials
+  ~scope: read write
+}
+
+body:multipart-form {
+  file: @file(./avatar.png)
+  caption: Profile picture
+}

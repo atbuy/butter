@@ -1,0 +1,25 @@
+meta {
+  name: Create order
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/orders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+body:json {
+  {
+    "customer": "{{customerId}}",
+    "items": [
+      { "sku": "TPS-001", "qty": 3 }
+    ],
+    "note": "Rush: deliver by 9:00"
+  }
+}
