@@ -1,0 +1,32 @@
+<p align="center">
+  <img src="design/logo/logo.svg" alt="Butter logo: a melting stick of butter" width="140">
+</p>
+
+<h1 align="center">Butter</h1>
+
+<p align="center">A fast, Git-friendly HTTP client.</p>
+
+---
+
+Butter is a desktop app and command-line tool for building, sending and testing HTTP requests. It is built on a Rust core, starts quickly, and stays light on memory. Requests are stored as plain text files that you can review and commit like code, and secrets never end up in them.
+
+## Features
+
+- **Plain-text collections.** Each request is a readable file in a folder you control, so changes show up as clean diffs.
+- **Secrets stay out of Git.** Variables marked secret keep only their name in the file. The value is kept in your OS keyring or an ignored `.env` file, and Butter warns you before committing anything that looks like a token or password.
+- **Built-in Git panel.** Stage, diff, commit, pull and push without leaving the app.
+- **Import and export.** OpenAPI, cURL and HAR, and collections from other API clients, with a report of anything that couldn't be converted.
+- **See exactly what happened.** The raw request and response, every redirect hop with its status and timing, and a breakdown of DNS, connect, TLS and wait times.
+- **Authentication.** Basic, Bearer, API key, Digest, OAuth 2.0, AWS Signature v4, NTLM and client certificates, inherited from collection to folder to request.
+- **Variables and environments.** Collection, environment, folder and request variables, plus values set before a request or captured from its response.
+- **Scripts and tests.** JavaScript, or Python using whichever interpreter you choose.
+- **Keyboard first.** Configurable shortcuts, a command palette, and a choice of tabs, a preview tab, or no tabs at all.
+- **Command line.** `butter run` runs a collection and its tests, for use in CI.
+
+## Built with
+
+- [Rust](https://www.rust-lang.org/)
+
+## License
+
+Butter is released under the [MIT License](LICENSE.md).
