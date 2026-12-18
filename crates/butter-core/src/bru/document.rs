@@ -314,6 +314,13 @@ impl Block {
         &self.name
     }
 
+    /// Renames the block, keeping the rest of its opening line as it was.
+    pub fn rename(&mut self, name: &str) {
+        let rest = &self.header[self.name.len()..];
+        self.header = format!("{name}{rest}");
+        name.clone_into(&mut self.name);
+    }
+
     /// The block's contents.
     pub fn body(&self) -> &Body {
         &self.body

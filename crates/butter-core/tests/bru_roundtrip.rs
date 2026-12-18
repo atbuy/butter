@@ -5,15 +5,30 @@ use std::path::Path;
 
 use butter_core::bru::Document;
 
+/// Every `.bru` file under `dir`, skipping `node_modules`, which holds a file
+/// that is deliberately broken (the loader must never read it).
+fn bru_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).expect("fixtures directory exists") {
+        let path = entry.expect("readable directory entry").path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|n| n != "node_modules") {
+                bru_files(&path, out);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "bru") {
+            out.push(path);
+        }
+    }
+}
+
 #[test]
 fn every_fixture_round_trips_exactly() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut files = Vec::new();
+    bru_files(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"),
+        &mut files,
+    );
     let mut count = 0;
-    for entry in fs::read_dir(&dir).expect("fixtures directory exists") {
-        let path = entry.expect("readable directory entry").path();
-        if path.extension().is_none_or(|ext| ext != "bru") {
-            continue;
-        }
+    for path in files {
         let text = fs::read_to_string(&path).expect("fixture is UTF-8");
         let doc = Document::parse(&text)
             .unwrap_or_else(|err| panic!("{} failed to parse: {err}", path.display()));
