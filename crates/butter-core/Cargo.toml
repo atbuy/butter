@@ -8,8 +8,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+base64 = "0.23.1"
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+dotenvy = "0.15.7"
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+zeroize = "1.9.2"
 
 [dev-dependencies]
 proptest = "1"

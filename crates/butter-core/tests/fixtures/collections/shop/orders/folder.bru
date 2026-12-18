@@ -11,6 +11,11 @@ auth {
   mode: bearer
 }
 
+vars:pre-request {
+  pageSize: 20
+  ordersUrl: {{baseUrl}}/{{apiVersion}}/orders
+}
+
 auth:bearer {
   token: {{token}}
 }

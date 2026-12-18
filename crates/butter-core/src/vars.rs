@@ -1,0 +1,408 @@
+//! Variables and `{{name}}` placeholders.
+//!
+//! Variables come in layers. When two layers define the same name, the more
+//! specific one wins, from lowest to highest priority:
+//!
+//! 1. collection variables
+//! 2. the selected environment (including secrets)
+//! 3. folder variables, outer folders first
+//! 4. request variables
+//! 5. runtime variables, set while requests run
+//!
+//! `{{process.env.NAME}}` reads the collection's `.env` file, falling back to
+//! the environment Butter was started in.
+//!
+//! A variable's value may itself contain placeholders; they are resolved too.
+//!
+//! ```
+//! use butter_core::vars::{Layer, Source, Variables};
+//!
+//! let mut vars = Variables::new();
+//! vars.push(Layer::new(Source::Collection).with("host", "example.com"));
+//! vars.push(Layer::new(Source::Request).with("url", "https://{{host}}/users"));
+//!
+//! let resolved = vars.resolve("GET {{url}}?page={{page}}");
+//! assert_eq!(resolved.text, "GET https://example.com/users?page={{page}}");
+//! assert_eq!(resolved.missing(), ["page"]);
+//! ```
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::collection::{Collection, Folder};
+use crate::model::{Environment, KeyValue, Request};
+use crate::secrets::SecretStore;
+
+/// How deeply placeholders inside variable values are followed before giving up.
+const MAX_DEPTH: usize = 32;
+
+/// The prefix that reads from the process environment and `.env`.
+const PROCESS_ENV: &str = "process.env.";
+
+/// Where a variable comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Collection,
+    Environment(String),
+    Folder(PathBuf),
+    Request,
+    Runtime,
+    /// Values given on the command line or by the caller.
+    Override,
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Source::Collection => f.write_str("collection"),
+            Source::Environment(name) => write!(f, "environment {name}"),
+            Source::Folder(path) => write!(f, "folder {}", path.display()),
+            Source::Request => f.write_str("request"),
+            Source::Runtime => f.write_str("runtime"),
+            Source::Override => f.write_str("override"),
+        }
+    }
+}
+
+/// A variable's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value {
+    pub value: String,
+    /// Secret values are hidden wherever requests are shown.
+    pub secret: bool,
+    /// For a secret whose value isn't available on this machine: why not.
+    pub unavailable: Option<String>,
+}
+
+/// One layer of variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layer {
+    pub source: Source,
+    values: HashMap<String, Value>,
+}
+
+impl Layer {
+    pub fn new(source: Source) -> Self {
+        Self {
+            source,
+            values: HashMap::new(),
+        }
+    }
+
+    /// Adds a plain value, replacing an earlier one with the same name.
+    #[must_use]
+    pub fn with(mut self, name: &str, value: &str) -> Self {
+        self.set(name, value, false);
+        self
+    }
+
+    /// Sets a value, replacing an earlier one with the same name.
+    pub fn set(&mut self, name: &str, value: &str, secret: bool) {
+        self.values.insert(
+            name.to_owned(),
+            Value {
+                value: value.to_owned(),
+                secret,
+                unavailable: None,
+            },
+        );
+    }
+
+    /// Adds the enabled pairs, later ones replacing earlier ones.
+    pub fn extend_enabled<'a>(&mut self, pairs: impl IntoIterator<Item = &'a KeyValue>) {
+        for pair in pairs.into_iter().filter(|p| p.enabled) {
+            self.set(&pair.name, &pair.value, false);
+        }
+    }
+
+    /// The value of a variable in this layer.
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.values.get(name)
+    }
+
+    /// The number of variables in the layer.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// Something that went wrong while filling in placeholders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Issue {
+    /// No layer defines the variable. The placeholder is left as it is.
+    Missing(String),
+    /// The variable is a secret with no value on this machine.
+    SecretUnavailable { name: String, reason: String },
+    /// The variable's value refers back to itself, directly or not.
+    Cycle(String),
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Issue::Missing(name) => write!(f, "`{name}` is not defined"),
+            Issue::SecretUnavailable { name, reason } => {
+                write!(f, "secret `{name}` has no value: {reason}")
+            }
+            Issue::Cycle(name) => write!(f, "`{name}` refers to itself"),
+        }
+    }
+}
+
+/// Text with its placeholders filled in.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Resolved {
+    pub text: String,
+    /// Problems found, each listed once, in the order they were met.
+    pub issues: Vec<Issue>,
+    /// The secret values that went into `text`, so they can be hidden.
+    pub secrets: Vec<String>,
+}
+
+impl Resolved {
+    /// The names of variables that aren't defined anywhere.
+    pub fn missing(&self) -> Vec<&str> {
+        self.issues
+            .iter()
+            .filter_map(|issue| match issue {
+                Issue::Missing(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `text` with every secret value replaced by `mask`.
+    pub fn masked(&self, mask: &str) -> String {
+        mask_secrets(&self.text, &self.secrets, mask)
+    }
+}
+
+/// Replaces every occurrence of the given secret values with `mask`, longest
+/// first, so a secret that contains another is hidden whole.
+pub fn mask_secrets(text: &str, secrets: &[String], mask: &str) -> String {
+    let mut secrets: Vec<&String> = secrets.iter().filter(|s| !s.is_empty()).collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut out = text.to_owned();
+    for secret in secrets {
+        out = out.replace(secret.as_str(), mask);
+    }
+    out
+}
+
+/// The variables in scope for a request.
+#[derive(Debug, Clone, Default)]
+pub struct Variables {
+    /// Lowest priority first.
+    layers: Vec<Layer>,
+    process_env: HashMap<String, String>,
+}
+
+impl Variables {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a layer that takes priority over the ones before it.
+    pub fn push(&mut self, layer: Layer) {
+        self.layers.push(layer);
+    }
+
+    /// The layers, lowest priority first.
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    /// The layer with this source, if there is one, for editing.
+    pub fn layer_mut(&mut self, source: &Source) -> Option<&mut Layer> {
+        self.layers.iter_mut().find(|l| &l.source == source)
+    }
+
+    /// Sets the values `{{process.env.NAME}}` reads.
+    pub fn set_process_env(&mut self, values: HashMap<String, String>) {
+        self.process_env = values;
+    }
+
+    /// The value a name resolves to, and the layer it comes from.
+    pub fn get(&self, name: &str) -> Option<(&Value, &Source)> {
+        self.layers
+            .iter()
+            .rev()
+            .find_map(|layer| layer.get(name).map(|v| (v, &layer.source)))
+    }
+
+    /// Fills in every `{{name}}` placeholder in `text`.
+    pub fn resolve(&self, text: &str) -> Resolved {
+        let mut out = Resolved::default();
+        let mut stack = Vec::new();
+        out.text = self.expand(text, &mut stack, &mut out);
+        out
+    }
+
+    fn expand(&self, text: &str, stack: &mut Vec<String>, out: &mut Resolved) -> String {
+        let mut result = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(mut start) = rest.find("{{") {
+            // In `{{{name}}}` the placeholder starts at the last `{{`.
+            while rest[start + 2..].starts_with('{') {
+                start += 1;
+            }
+            let Some(len) = rest[start + 2..].find("}}") else {
+                break;
+            };
+            let inner = &rest[start + 2..start + 2 + len];
+            let end = start + 2 + len + 2;
+            result.push_str(&rest[..start]);
+            let name = inner.trim();
+            let placeholder = &rest[start..end];
+            match self.lookup(name, stack, out) {
+                Some(value) if is_name(name) => result.push_str(&value),
+                _ => result.push_str(placeholder),
+            }
+            rest = &rest[end..];
+        }
+        result.push_str(rest);
+        result
+    }
+
+    fn lookup(&self, name: &str, stack: &mut Vec<String>, out: &mut Resolved) -> Option<String> {
+        if !is_name(name) {
+            return None;
+        }
+        if let Some(key) = name.strip_prefix(PROCESS_ENV) {
+            let value = self.process_env.get(key).cloned();
+            if value.is_none() {
+                note(out, Issue::Missing(name.to_owned()));
+            }
+            return value;
+        }
+        let Some((value, _)) = self.get(name) else {
+            note(out, Issue::Missing(name.to_owned()));
+            return None;
+        };
+        if let Some(reason) = &value.unavailable {
+            note(
+                out,
+                Issue::SecretUnavailable {
+                    name: name.to_owned(),
+                    reason: reason.clone(),
+                },
+            );
+            return None;
+        }
+        if stack.iter().any(|n| n == name) || stack.len() >= MAX_DEPTH {
+            note(out, Issue::Cycle(name.to_owned()));
+            return None;
+        }
+        stack.push(name.to_owned());
+        let expanded = self.expand(&value.value, stack, out);
+        stack.pop();
+        if value.secret && !out.secrets.contains(&expanded) {
+            out.secrets.push(expanded.clone());
+        }
+        Some(expanded)
+    }
+
+    /// The variables for a request in a collection: collection variables,
+    /// then the environment (with secrets from `secrets`), then each folder
+    /// from the outside in, then the request's own variables.
+    pub fn for_request(
+        collection: &Collection,
+        folders: &[&Folder],
+        request: &Request,
+        environment: Option<&Environment>,
+        secrets: &dyn SecretStore,
+    ) -> Self {
+        let mut vars = Self::new();
+
+        let mut layer = Layer::new(Source::Collection);
+        layer.extend_enabled(&collection.defaults.vars_pre_request);
+        vars.push(layer);
+
+        if let Some(env) = environment {
+            vars.push(environment_layer(env, secrets));
+        }
+
+        for folder in folders {
+            let mut layer = Layer::new(Source::Folder(folder.path.clone()));
+            layer.extend_enabled(&folder.defaults.vars_pre_request);
+            vars.push(layer);
+        }
+
+        let mut layer = Layer::new(Source::Request);
+        layer.extend_enabled(&request.vars_pre_request);
+        vars.push(layer);
+        vars.push(Layer::new(Source::Runtime));
+
+        vars.set_process_env(process_env(&collection.root));
+        vars
+    }
+}
+
+/// An environment's enabled variables, with secret values looked up in `secrets`.
+pub fn environment_layer(env: &Environment, secrets: &dyn SecretStore) -> Layer {
+    let mut layer = Layer::new(Source::Environment(env.name.clone()));
+    for var in env.variables.iter().filter(|v| v.enabled) {
+        if !var.secret {
+            layer.set(&var.name, &var.value, false);
+            continue;
+        }
+        let value = match secrets.get(&env.name, &var.name) {
+            Ok(Some(value)) => Value {
+                value,
+                secret: true,
+                unavailable: None,
+            },
+            // A secret stored in the file itself is still a secret.
+            Ok(None) if !var.value.is_empty() => Value {
+                value: var.value.clone(),
+                secret: true,
+                unavailable: None,
+            },
+            Ok(None) => Value {
+                value: String::new(),
+                secret: true,
+                unavailable: Some(format!(
+                    "not set on this machine (stored in {})",
+                    secrets.describe()
+                )),
+            },
+            Err(err) => Value {
+                value: String::new(),
+                secret: true,
+                unavailable: Some(err.to_string()),
+            },
+        };
+        layer.values.insert(var.name.clone(), value);
+    }
+    layer
+}
+
+/// The collection's `.env` file on top of the process environment.
+fn process_env(root: &Path) -> HashMap<String, String> {
+    let mut values: HashMap<String, String> = std::env::vars().collect();
+    if let Ok(iter) = dotenvy::from_path_iter(root.join(".env")) {
+        for (key, value) in iter.flatten() {
+            values.insert(key, value);
+        }
+    }
+    values
+}
+
+/// Whether text between `{{` and `}}` is a variable name.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '$'))
+}
+
+fn note(out: &mut Resolved, issue: Issue) {
+    if !out.issues.contains(&issue) {
+        out.issues.push(issue);
+    }
+}

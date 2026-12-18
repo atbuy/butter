@@ -7,3 +7,5 @@
 pub mod bru;
 pub mod collection;
 pub mod model;
+pub mod secrets;
+pub mod vars;

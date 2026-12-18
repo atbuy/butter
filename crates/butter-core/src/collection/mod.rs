@@ -19,6 +19,7 @@ pub use request_file::{FileError, RequestFile};
 
 use crate::bru::Document;
 use crate::model::{Defaults, Environment, Request};
+use crate::secrets::LOCAL_DIR;
 
 /// The file that marks a folder as a `.bru` collection.
 pub const CONFIG_FILE: &str = "bruno.json";
@@ -28,8 +29,6 @@ const COLLECTION_FILE: &str = "collection.bru";
 const FOLDER_FILE: &str = "folder.bru";
 /// The folder that holds environments.
 const ENVIRONMENTS_DIR: &str = "environments";
-/// Butter's per-machine settings, never part of the collection.
-const LOCAL_DIR: &str = ".butter";
 
 /// A collection loaded from disk.
 #[derive(Debug, Clone)]
