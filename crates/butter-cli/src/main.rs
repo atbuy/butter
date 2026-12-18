@@ -4,15 +4,20 @@ mod report;
 mod run;
 mod style;
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 /// A fast, Git-friendly HTTP client.
+///
+/// Butter sends HTTP requests kept as plain-text files in a collection
+/// folder, so they can be reviewed and versioned with Git. Secrets stay on
+/// this machine and never go into the files.
 #[derive(Debug, Parser)]
-#[command(name = "butter", version, long_about = None)]
+#[command(name = "butter", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -27,7 +32,32 @@ enum Command {
     /// Send a request, or every request in a folder, in collection order
     #[command(after_long_help = RUN_EXAMPLES)]
     Run(RunArgs),
+
+    /// Print a shell completion script
+    #[command(after_long_help = COMPLETIONS_EXAMPLES)]
+    Completions {
+        /// The shell to complete for
+        shell: clap_complete::Shell,
+    },
+
+    /// Print a manual page
+    #[command(after_long_help = MAN_EXAMPLES)]
+    Man {
+        /// A command to print the page of, such as `run`
+        command: Option<String>,
+    },
 }
+
+const COMPLETIONS_EXAMPLES: &str = "\
+Examples:
+  butter completions bash > ~/.local/share/bash-completion/completions/butter
+  butter completions zsh > ~/.zfunc/_butter    (with fpath+=(~/.zfunc) in ~/.zshrc)
+  butter completions fish > ~/.config/fish/completions/butter.fish";
+
+const MAN_EXAMPLES: &str = "\
+Examples:
+  butter man | man -l -
+  butter man run > butter-run.1";
 
 const RUN_EXAMPLES: &str = "\
 Examples:
@@ -165,7 +195,106 @@ fn parse_duration(text: &str) -> Result<Duration, String> {
         .ok_or_else(|| format!("`{text}` is not a usable time"))
 }
 
+/// Prints the manual page of `butter`, or of one of its commands.
+fn man(command: Option<&str>) -> Outcome {
+    // `butter help` has no page of its own; `butter <command> --help` covers it.
+    let mut cli = Cli::command().disable_help_subcommand(true);
+    // Adds global options, such as --color, to every command.
+    cli.build();
+    let names: Vec<String> = cli
+        .get_subcommands()
+        .map(|c| c.get_name().to_owned())
+        .collect();
+    let (page, see_also) = match command {
+        None => {
+            let pages: Vec<String> = names.iter().map(|n| format!("butter-{n}(1)")).collect();
+            (cli, pages.join(", "))
+        }
+        Some(name) => {
+            let Some(sub) = cli.find_subcommand(name) else {
+                report::usage_error(&format!(
+                    "there is no command `{name}`: choose one of {}",
+                    names.join(", ")
+                ));
+                return Outcome::Usage;
+            };
+            (
+                sub.clone().name(format!("butter-{name}")),
+                "butter(1)".to_owned(),
+            )
+        }
+    };
+    match render_man(&page, &see_also) {
+        Ok(text) => {
+            print!("{text}");
+            Outcome::Passed
+        }
+        Err(err) => {
+            report::usage_error(&format!("can't write the manual page: {err}"));
+            Outcome::Usage
+        }
+    }
+}
+
+/// A manual page in roff, with the help's "Examples:" and "Exit codes:"
+/// blocks as proper sections.
+fn render_man(page: &clap::Command, see_also: &str) -> std::io::Result<String> {
+    let man = clap_mangen::Man::new(page.clone())
+        .source(format!("butter {}", env!("CARGO_PKG_VERSION")))
+        .manual("Butter Manual");
+    let mut out = Vec::new();
+    man.render_title(&mut out)?;
+    man.render_name_section(&mut out)?;
+    man.render_synopsis_section(&mut out)?;
+    man.render_description_section(&mut out)?;
+    man.render_options_section(&mut out)?;
+    if page.has_subcommands() {
+        man.render_subcommands_section(&mut out)?;
+    }
+    if let Some(extra) = page.get_after_long_help() {
+        out.extend(roff_sections(&extra.to_string()).bytes());
+    }
+    out.extend(format!(".SH \"SEE ALSO\"\n{}\n", roff_escape(see_also)).bytes());
+    // Only the main page has a version; the generator requires one.
+    if page.get_version().is_some() {
+        man.render_version_section(&mut out)?;
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Turns blocks such as "Examples:\n  butter run ..." into roff sections.
+fn roff_sections(text: &str) -> String {
+    let mut out = String::new();
+    for block in text.split("\n\n") {
+        let mut lines = block.lines();
+        let Some(title) = lines.next() else { continue };
+        let title = match title.trim().trim_end_matches(':') {
+            "Exit codes" => "EXIT STATUS".to_owned(),
+            other => other.to_uppercase(),
+        };
+        let _ = write!(out, ".SH \"{title}\"\n.nf\n");
+        for line in lines {
+            out.push_str(&roff_escape(line.strip_prefix("  ").unwrap_or(line)));
+            out.push('\n');
+        }
+        out.push_str(".fi\n");
+    }
+    out
+}
+
+/// Escapes text for roff: backslashes, hyphens, and lines starting with a dot.
+fn roff_escape(text: &str) -> String {
+    let escaped = text.replace('\\', "\\e").replace('-', "\\-");
+    if escaped.starts_with('.') || escaped.starts_with('\'') {
+        format!("\\&{escaped}")
+    } else {
+        escaped
+    }
+}
+
 fn main() -> ExitCode {
+    // Stop quietly when the reader goes away, as in `butter man | head`.
+    sigpipe::reset();
     let cli = Cli::parse();
     match cli.color {
         ColorWhen::Auto => {}
@@ -180,6 +309,11 @@ fn main() -> ExitCode {
                 .expect("the async runtime starts");
             runtime.block_on(run::run(args))
         }
+        Command::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "butter", &mut std::io::stdout());
+            Outcome::Passed
+        }
+        Command::Man { command } => man(command.as_deref()),
     };
     ExitCode::from(outcome as u8)
 }
@@ -190,7 +324,6 @@ mod tests {
 
     #[test]
     fn arguments_are_consistent() {
-        use clap::CommandFactory;
         Cli::command().debug_assert();
     }
 
