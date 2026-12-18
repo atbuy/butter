@@ -250,7 +250,7 @@ impl Plan {
             .map_err(|_| format!("`{}` does not exist", args.path.display()))?;
         let root = Collection::find_root(&target).ok_or_else(|| {
             format!(
-                "`{}` is not inside a collection: neither it nor any folder above it has a bruno.json file",
+                "`{}` is not inside a collection: neither it nor any folder above it has a collection.butter or bruno.json file",
                 args.path.display()
             )
         })?;

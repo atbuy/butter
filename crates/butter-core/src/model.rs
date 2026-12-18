@@ -124,8 +124,8 @@ pub enum Body {
         query: String,
         variables: String,
     },
-    /// A file sent as the whole body.
-    File(Vec<KeyValue>),
+    /// A file sent as the whole body: the first enabled one of these.
+    File(Vec<BodyFile>),
     /// A body type this version of Butter doesn't know. Kept so it isn't lost.
     Unknown(String),
 }
@@ -136,6 +136,16 @@ pub struct FormPart {
     pub name: String,
     pub value: PartValue,
     /// The `Content-Type` of this part, when set explicitly.
+    pub content_type: Option<String>,
+    pub enabled: bool,
+}
+
+/// A file that can be sent as the whole body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyFile {
+    /// The file, relative to the collection unless absolute.
+    pub path: PathBuf,
+    /// The `Content-Type` to send it with, when set explicitly.
     pub content_type: Option<String>,
     pub enabled: bool,
 }

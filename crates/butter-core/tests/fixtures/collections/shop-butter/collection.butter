@@ -1,0 +1,21 @@
+format = 1
+name = "Shop API"
+ignore = ["node_modules", ".git"]
+
+headers = [
+  { name = "Accept", value = "application/json" },
+]
+
+vars = [
+  { name = "apiVersion", value = "v1" },
+  { name = "pageSize", value = "50" },
+]
+
+docs = '''
+The shop's public API.
+'''
+
+[auth]
+type = "basic"
+username = "{{username}}"
+password = "{{password}}"

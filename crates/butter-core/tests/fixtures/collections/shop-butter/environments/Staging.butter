@@ -1,0 +1,8 @@
+vars = [
+  { name = "baseUrl", value = "https://api.staging.example.com" },
+  { name = "username", value = "ada" },
+  { name = "debug", value = "true", enabled = false },
+]
+
+# Values are kept in the keyring, never in this file.
+secrets = ["password"]

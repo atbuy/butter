@@ -248,7 +248,11 @@ fn opening_a_folder_that_is_not_a_collection_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let err = Collection::open(dir.path()).unwrap_err();
     assert!(matches!(err, OpenError::NotACollection { .. }));
-    assert!(err.to_string().ends_with("has no bruno.json file"), "{err}");
+    assert!(
+        err.to_string()
+            .ends_with("has no collection.butter or bruno.json file"),
+        "{err}"
+    );
 
     fs::write(dir.path().join("bruno.json"), "{ not json").unwrap();
     let err = Collection::open(dir.path()).unwrap_err();

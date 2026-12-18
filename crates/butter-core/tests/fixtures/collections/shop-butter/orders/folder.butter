@@ -1,0 +1,15 @@
+name = "Orders"
+order = 2
+
+headers = [
+  { name = "X-Team", value = "orders" },
+]
+
+vars = [
+  { name = "pageSize", value = "20" },
+  { name = "ordersUrl", value = "{{baseUrl}}/{{apiVersion}}/orders" },
+]
+
+[auth]
+type = "bearer"
+token = "{{token}}"

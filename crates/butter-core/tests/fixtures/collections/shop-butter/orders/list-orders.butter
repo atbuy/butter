@@ -1,0 +1,18 @@
+# Open orders, newest first.
+name = "List orders"
+order = 1
+method = "GET"
+url = "{{baseUrl}}/orders?status=open"
+
+params = [
+  { name = "status", value = "open" },
+  { name = "cursor", value = "", enabled = false },
+]
+
+vars = [
+  { name = "status", value = "open" },
+]
+
+assertions = [
+  { check = "res.status", expect = "eq 200" },
+]

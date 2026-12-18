@@ -1,13 +1,16 @@
 //! Collections: a folder of requests, sub-folders and environments.
 //!
+//! Two formats are read: Butter's own `.butter` files (a folder with a
+//! `collection.butter`) and `.bru` files (a folder with a `bruno.json`). Both
+//! give the same model, so nothing above this module cares which it is.
+//!
 //! [`Collection::open`] reads a whole collection folder. A file that can't be
 //! read doesn't stop the rest from loading: it is reported in
 //! [`Collection::problems`] instead, so one broken file never hides a whole
 //! collection.
 
 mod bru_map;
-
-pub(crate) use bru_map::form_part;
+mod butter_map;
 mod request_file;
 
 use std::fmt;
@@ -20,25 +23,74 @@ use serde::Deserialize;
 pub use request_file::{FileError, RequestFile};
 
 use crate::bru::Document;
-use crate::model::{Defaults, Environment, Request};
+use crate::butter::{FORMAT_VERSION, normalize, syntax_error};
+use crate::model::{Auth, Defaults, Environment, Request};
 use crate::secrets::LOCAL_DIR;
 
 /// The file that marks a folder as a `.bru` collection.
 pub const CONFIG_FILE: &str = "bruno.json";
-/// The collection-wide settings file.
-const COLLECTION_FILE: &str = "collection.bru";
-/// A folder's settings file.
-const FOLDER_FILE: &str = "folder.bru";
 /// The folder that holds environments.
 const ENVIRONMENTS_DIR: &str = "environments";
+
+/// The file format of a collection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Butter's own TOML format, `.butter` files.
+    Butter,
+    /// `.bru` files.
+    Bru,
+}
+
+impl Format {
+    /// The file that marks a collection folder.
+    pub fn marker(self) -> &'static str {
+        match self {
+            Format::Butter => "collection.butter",
+            Format::Bru => CONFIG_FILE,
+        }
+    }
+
+    /// The extension of request, folder and environment files.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Butter => crate::butter::EXTENSION,
+            Format::Bru => "bru",
+        }
+    }
+
+    /// The file with settings for the whole collection.
+    pub fn collection_file(self) -> &'static str {
+        match self {
+            Format::Butter => "collection.butter",
+            Format::Bru => "collection.bru",
+        }
+    }
+
+    /// A folder's settings file.
+    pub fn folder_file(self) -> &'static str {
+        match self {
+            Format::Butter => "folder.butter",
+            Format::Bru => "folder.bru",
+        }
+    }
+
+    /// The format of the collection in `dir`, if `dir` is one. A folder with
+    /// both markers is read as a Butter collection.
+    pub fn of(dir: &Path) -> Option<Self> {
+        [Format::Butter, Format::Bru]
+            .into_iter()
+            .find(|f| dir.join(f.marker()).is_file())
+    }
+}
 
 /// A collection loaded from disk.
 #[derive(Debug, Clone)]
 pub struct Collection {
     /// The collection folder.
     pub root: PathBuf,
+    pub format: Format,
     pub name: String,
-    /// Settings from `collection.bru` that apply to every request.
+    /// Settings from the collection file that apply to every request.
     pub defaults: Defaults,
     /// Folders and requests at the top level, in display order.
     pub items: Vec<Node>,
@@ -62,7 +114,7 @@ pub struct Folder {
     pub path: PathBuf,
     pub name: String,
     pub seq: Option<u32>,
-    /// Settings from `folder.bru` that apply to the requests inside.
+    /// Settings from the folder's settings file that apply to the requests inside.
     pub defaults: Defaults,
     /// Sub-folders first, then requests, each in display order.
     pub items: Vec<Node>,
@@ -98,7 +150,7 @@ impl fmt::Display for Problem {
 /// Why a collection couldn't be opened at all.
 #[derive(Debug)]
 pub enum OpenError {
-    /// The folder has no config file.
+    /// The folder has no collection file.
     NotACollection {
         path: PathBuf,
     },
@@ -106,10 +158,10 @@ pub enum OpenError {
         path: PathBuf,
         source: io::Error,
     },
-    /// The config file isn't valid.
+    /// The collection file isn't valid.
     Config {
         path: PathBuf,
-        source: serde_json::Error,
+        message: String,
     },
 }
 
@@ -118,13 +170,13 @@ impl fmt::Display for OpenError {
         match self {
             OpenError::NotACollection { path } => write!(
                 f,
-                "{} is not a collection: it has no {CONFIG_FILE} file",
-                path.display()
+                "{} is not a collection: it has no {} or {} file",
+                path.display(),
+                Format::Butter.marker(),
+                Format::Bru.marker()
             ),
             OpenError::Io { path, source } => write!(f, "{}: {source}", path.display()),
-            OpenError::Config { path, source } => {
-                write!(f, "{} is not valid: {source}", path.display())
-            }
+            OpenError::Config { path, message } => write!(f, "{}: {message}", path.display()),
         }
     }
 }
@@ -132,93 +184,93 @@ impl fmt::Display for OpenError {
 impl std::error::Error for OpenError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            OpenError::NotACollection { .. } => None,
             OpenError::Io { source, .. } => Some(source),
-            OpenError::Config { source, .. } => Some(source),
+            _ => None,
         }
     }
 }
 
-/// The parts of the config file Butter uses. Other fields are left alone.
+/// The parts of `bruno.json` Butter uses. Other fields are left alone.
 #[derive(Debug, Deserialize)]
-struct Config {
+struct BruConfig {
     name: Option<String>,
-    #[serde(default = "default_ignore")]
-    ignore: Vec<String>,
+    ignore: Option<Vec<String>>,
 }
 
 fn default_ignore() -> Vec<String> {
     vec!["node_modules".to_owned(), ".git".to_owned()]
 }
 
+/// A parsed settings, request or environment file.
+enum Parsed {
+    Bru(Document),
+    Butter(toml_edit::Document<String>),
+}
+
+/// A collection's name, ignore list and defaults, from its collection file.
+type Settings = (Option<String>, Option<Vec<String>>, Defaults);
+
 impl Collection {
     /// The collection folder holding `path`: the nearest folder, starting at
     /// `path` itself (or its folder, for a file) and going up, that has a
-    /// config file.
+    /// collection file.
     pub fn find_root(path: &Path) -> Option<PathBuf> {
         let start = if path.is_file() { path.parent()? } else { path };
         start
             .ancestors()
-            .find(|dir| dir.join(CONFIG_FILE).is_file())
+            .find(|dir| Format::of(dir).is_some())
             .map(Path::to_path_buf)
     }
 
-    /// Opens the collection in `root`.
+    /// Reads the collection in `root`.
     ///
     /// # Errors
     ///
-    /// Returns an error when `root` isn't a collection or its configuration
-    /// can't be read. Problems with individual files are not errors: they are
+    /// Returns an error when `root` isn't a collection or its collection file
+    /// can't be used. Problems with individual files are not errors: they are
     /// listed in [`Collection::problems`].
     pub fn open(root: impl AsRef<Path>) -> Result<Self, OpenError> {
         let root = root.as_ref().to_path_buf();
-        let config_path = root.join(CONFIG_FILE);
-        let config_text = match fs::read_to_string(&config_path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                return Err(OpenError::NotACollection { path: root });
-            }
-            Err(source) => {
-                return Err(OpenError::Io {
-                    path: config_path,
-                    source,
-                });
-            }
+        let Some(format) = Format::of(&root) else {
+            return Err(OpenError::NotACollection { path: root });
         };
-        let config: Config =
-            serde_json::from_str(&config_text).map_err(|source| OpenError::Config {
-                path: config_path,
-                source,
-            })?;
-
         let mut loader = Loader {
             root: &root,
-            ignore: config
-                .ignore
-                .iter()
-                .map(|p| p.trim_matches('/').to_owned())
-                .filter(|p| !p.is_empty())
-                .collect(),
+            format,
+            ignore: Vec::new(),
             problems: Vec::new(),
         };
-        let defaults = loader
-            .document(Path::new(COLLECTION_FILE))
-            .map(|doc| bru_map::defaults(&doc, "none"))
-            .unwrap_or_default();
+
+        let (name, ignore, mut defaults) = match format {
+            Format::Bru => {
+                let config = read_bru_config(&root)?;
+                let defaults = match loader.parse(Path::new(format.collection_file())) {
+                    Some(Parsed::Bru(doc)) => bru_map::defaults(&doc, "none"),
+                    _ => Defaults::default(),
+                };
+                (config.name, config.ignore, defaults)
+            }
+            Format::Butter => loader.butter_collection()?,
+        };
+        loader.ignore = ignore
+            .unwrap_or_else(default_ignore)
+            .iter()
+            .map(|p| p.trim_matches('/').to_owned())
+            .filter(|p| !p.is_empty())
+            .collect();
+        loader.attach_scripts(Path::new(""), "collection", &mut defaults);
+
         let items = loader.folder_items(Path::new(""));
         let environments = loader.environments();
-
-        let name = config
-            .name
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| {
-                root.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            });
+        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+            root.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
         let problems = loader.problems;
         Ok(Self {
             root,
+            format,
             name,
             defaults,
             items,
@@ -258,8 +310,21 @@ impl Collection {
     }
 }
 
+fn read_bru_config(root: &Path) -> Result<BruConfig, OpenError> {
+    let path = root.join(CONFIG_FILE);
+    let text = fs::read_to_string(&path).map_err(|source| OpenError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_str(&text).map_err(|err| OpenError::Config {
+        path,
+        message: format!("not valid JSON: {err}"),
+    })
+}
+
 struct Loader<'a> {
     root: &'a Path,
+    format: Format,
     ignore: Vec<String>,
     problems: Vec<Problem>,
 }
@@ -288,7 +353,7 @@ impl Loader<'_> {
 
     /// Reads and parses a file, reporting a problem if that fails.
     /// A missing file is not a problem.
-    fn document(&mut self, rel: &Path) -> Option<Document> {
+    fn parse(&mut self, rel: &Path) -> Option<Parsed> {
         let text = match fs::read_to_string(self.root.join(rel)) {
             Ok(text) => text,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
@@ -297,13 +362,70 @@ impl Loader<'_> {
                 return None;
             }
         };
-        match Document::parse(&text) {
-            Ok(doc) => Some(doc),
-            Err(err) => {
-                self.problem(rel, Some(err.line()), err.message());
-                None
+        match self.format {
+            Format::Bru => match Document::parse(&text) {
+                Ok(doc) => Some(Parsed::Bru(doc)),
+                Err(err) => {
+                    self.problem(rel, Some(err.line()), err.message());
+                    None
+                }
+            },
+            Format::Butter => {
+                let (text, _) = normalize(&text);
+                match toml_edit::Document::parse(text.clone()) {
+                    Ok(doc) => Some(Parsed::Butter(doc)),
+                    Err(err) => {
+                        let err = syntax_error(&text, &err);
+                        self.problem(rel, Some(err.line()), err.message());
+                        None
+                    }
+                }
             }
         }
+    }
+
+    /// Runs a reader over a `.butter` file and records its problems.
+    fn read<T>(
+        &mut self,
+        rel: &Path,
+        doc: &toml_edit::Document<String>,
+        read: impl FnOnce(&toml_edit::Document<String>, &mut butter_map::Reader<'_>) -> T,
+    ) -> T {
+        let mut reader = butter_map::Reader::new(doc.raw());
+        let value = read(doc, &mut reader);
+        for (line, message) in reader.problems {
+            self.problem(rel, line, message);
+        }
+        value
+    }
+
+    /// The name, ignore list and defaults from `collection.butter`.
+    fn butter_collection(&mut self) -> Result<Settings, OpenError> {
+        let rel = Path::new(Format::Butter.collection_file());
+        let path = self.root.join(rel);
+        let text = fs::read_to_string(&path).map_err(|source| OpenError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let (text, _) = normalize(&text);
+        let doc = toml_edit::Document::parse(text.clone()).map_err(|err| {
+            let err = syntax_error(&text, &err);
+            OpenError::Config {
+                path: path.clone(),
+                message: format!("line {}: {}", err.line(), err.message()),
+            }
+        })?;
+        let (name, ignore, version) = self.read(rel, &doc, butter_map::config);
+        if let Some(version) = version.filter(|v| *v > FORMAT_VERSION) {
+            return Err(OpenError::Config {
+                path,
+                message: format!(
+                    "it uses format {version}, which needs a newer version of Butter (this one reads format {FORMAT_VERSION})"
+                ),
+            });
+        }
+        let defaults = self.read(rel, &doc, |d, r| butter_map::defaults(d, r, Auth::None));
+        Ok((name, ignore, defaults))
     }
 
     /// The directory entries of a folder, sorted by name so loading is
@@ -342,9 +464,11 @@ impl Loader<'_> {
                 self.problem(&rel, None, "links to folders are not followed");
             } else if file_type.is_dir() {
                 folders.push(self.folder(&rel));
-            } else if rel.extension().is_some_and(|ext| ext == "bru")
-                && file_name != FOLDER_FILE
-                && !(at_root && file_name == COLLECTION_FILE)
+            } else if rel
+                .extension()
+                .is_some_and(|ext| ext == self.format.extension())
+                && file_name != self.format.folder_file()
+                && !(at_root && file_name == self.format.collection_file())
             {
                 if let Some(entry) = self.request(&rel) {
                     requests.push(entry);
@@ -361,18 +485,29 @@ impl Loader<'_> {
     }
 
     fn folder(&mut self, rel: &Path) -> Folder {
-        let settings = self.document(&rel.join(FOLDER_FILE));
-        let (name, seq) = settings
-            .as_ref()
-            .map(bru_map::folder_meta)
-            .unwrap_or_default();
-        let defaults = settings.as_ref().map_or_else(
-            || Defaults {
-                auth: crate::model::Auth::Inherit,
-                ..Defaults::default()
-            },
-            |doc| bru_map::defaults(doc, "inherit"),
-        );
+        let settings_path = rel.join(self.format.folder_file());
+        let (name, seq, mut defaults) = match self.parse(&settings_path) {
+            Some(Parsed::Bru(doc)) => {
+                let (name, seq) = bru_map::folder_meta(&doc);
+                (name, seq, bru_map::defaults(&doc, "inherit"))
+            }
+            Some(Parsed::Butter(doc)) => {
+                let (name, seq) = self.read(&settings_path, &doc, butter_map::folder_meta);
+                let defaults = self.read(&settings_path, &doc, |d, r| {
+                    butter_map::defaults(d, r, Auth::Inherit)
+                });
+                (name, seq, defaults)
+            }
+            None => (
+                None,
+                None,
+                Defaults {
+                    auth: Auth::Inherit,
+                    ..Defaults::default()
+                },
+            ),
+        };
+        self.attach_scripts(rel, "folder", &mut defaults);
         let dir_name = rel
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -387,23 +522,72 @@ impl Loader<'_> {
     }
 
     fn request(&mut self, rel: &Path) -> Option<RequestEntry> {
-        let doc = self.document(rel)?;
         let stem = rel
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let request = bru_map::request(&doc, &stem);
-        if request.method.is_none() {
-            self.problem(
-                rel,
-                None,
-                "has no method block, such as `get { … }` or `post { … }`",
-            );
+        let mut request = match self.parse(rel)? {
+            Parsed::Bru(doc) => {
+                let request = bru_map::request(&doc, &stem);
+                if request.method.is_none() {
+                    self.problem(
+                        rel,
+                        None,
+                        "has no method block, such as `get { … }` or `post { … }`",
+                    );
+                }
+                request
+            }
+            Parsed::Butter(doc) => {
+                let request = self.read(rel, &doc, |d, r| butter_map::request(d, r, &stem));
+                if !doc.contains_key("method") {
+                    self.problem(rel, None, "has no method, such as `method = \"GET\"`");
+                }
+                request
+            }
+        };
+        if self.format == Format::Butter {
+            let dir = rel.parent().unwrap_or(Path::new(""));
+            let (pre, post, tests) = self.scripts(dir, &stem);
+            request.script_pre_request = pre;
+            request.script_post_response = post;
+            request.tests = tests;
         }
         Some(RequestEntry {
             path: rel.to_path_buf(),
             request,
         })
+    }
+
+    /// Scripts for a folder or the collection, from their sidecar files.
+    fn attach_scripts(&mut self, dir: &Path, stem: &str, defaults: &mut Defaults) {
+        if self.format != Format::Butter {
+            return;
+        }
+        let (pre, post, tests) = self.scripts(dir, stem);
+        defaults.script_pre_request = pre;
+        defaults.script_post_response = post;
+        defaults.tests = tests;
+    }
+
+    /// `<stem>.pre.js`, `<stem>.post.js` and `<stem>.test.js` in `dir`.
+    fn scripts(
+        &mut self,
+        dir: &Path,
+        stem: &str,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let mut read = |suffix: &str| {
+            let rel = dir.join(format!("{stem}.{suffix}.js"));
+            match fs::read_to_string(self.root.join(&rel)) {
+                Ok(text) => Some(text).filter(|t| !t.trim().is_empty()),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                Err(err) => {
+                    self.problem(&rel, None, format!("could not be read: {err}"));
+                    None
+                }
+            }
+        };
+        (read("pre"), read("post"), read("test"))
     }
 
     fn environments(&mut self) -> Vec<Environment> {
@@ -414,15 +598,23 @@ impl Loader<'_> {
         let mut environments = Vec::new();
         for entry in self.entries(dir) {
             let rel = dir.join(entry.file_name());
-            if rel.extension().is_none_or(|ext| ext != "bru") {
+            if rel
+                .extension()
+                .is_none_or(|ext| ext != self.format.extension())
+            {
                 continue;
             }
-            if let Some(doc) = self.document(&rel) {
-                let name = rel
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                environments.push(bru_map::environment(&doc, &name));
+            let name = rel
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            match self.parse(&rel) {
+                Some(Parsed::Bru(doc)) => environments.push(bru_map::environment(&doc, &name)),
+                Some(Parsed::Butter(doc)) => {
+                    let env = self.read(&rel, &doc, |d, r| butter_map::environment(d, r, &name));
+                    environments.push(env);
+                }
+                None => {}
             }
         }
         environments.sort_by_key(|e| e.name.to_lowercase());

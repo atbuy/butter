@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use crate::bru::Document;
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, Defaults, Environment, FormPart, KeyValue, Method, PartValue,
-    Request, RequestKind, Variable,
+    ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, Method,
+    PartValue, Request, RequestKind, Variable,
 };
 
 /// The names of the blocks that hold a request's method and URL.
@@ -118,13 +118,28 @@ fn body(doc: &Document, mode: &str) -> Body {
             query: text_of("body:graphql"),
             variables: text_of("body:graphql:vars"),
         },
-        "file" => Body::File(pairs(doc, "body:file")),
+        "file" => Body::File(
+            pairs(doc, "body:file")
+                .into_iter()
+                .filter_map(|pair| {
+                    let part = form_part(pair);
+                    let PartValue::Files(paths) = part.value else {
+                        return None;
+                    };
+                    Some(BodyFile {
+                        path: paths.into_iter().next()?,
+                        content_type: part.content_type,
+                        enabled: part.enabled,
+                    })
+                })
+                .collect(),
+        ),
         other => Body::Unknown(other.to_owned()),
     }
 }
 
 /// Reads a multipart value such as `@file(a.png|b.png) @contentType(image/png)`.
-pub(crate) fn form_part(pair: KeyValue) -> FormPart {
+fn form_part(pair: KeyValue) -> FormPart {
     let mut rest = pair.value.trim();
     let mut content_type = None;
     if let Some(at) = rest.rfind("@contentType(") {

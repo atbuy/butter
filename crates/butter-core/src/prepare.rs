@@ -293,18 +293,12 @@ fn encode_body(body: &Body, root: &Path, out: &mut Filler<'_>) -> Result<Encoded
         }
         Body::File(files) => match files.iter().find(|f| f.enabled) {
             None => (Vec::new(), None),
-            Some(selected) => {
-                let part = crate::collection::form_part(selected.clone());
-                let PartValue::Files(paths) = &part.value else {
-                    return Ok((Vec::new(), None));
-                };
-                let Some(path) = paths.first() else {
-                    return Ok((Vec::new(), None));
-                };
-                let (_, bytes) = read_body_file(root, path, out)?;
-                let content_type = part
+            Some(file) => {
+                let (_, bytes) = read_body_file(root, &file.path, out)?;
+                let content_type = file
                     .content_type
-                    .map_or_else(|| "application/octet-stream".to_owned(), |t| out.fill(&t));
+                    .as_ref()
+                    .map_or_else(|| "application/octet-stream".to_owned(), |t| out.fill(t));
                 (bytes, Some(content_type))
             }
         },

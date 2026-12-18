@@ -1,19 +1,30 @@
 //! Editing one request file and saving only what changed.
+//!
+//! Both formats are supported; which one a file uses comes from its extension.
 
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use super::bru_map;
-use crate::bru::{Block, Document, ParseError};
+use super::{bru_map, butter_map};
+use crate::bru::{Block, Document};
+use crate::butter::TomlFile;
 use crate::model::{Method, Request};
 
 /// Why a collection file couldn't be read or written.
 #[derive(Debug)]
 pub enum FileError {
-    Io { path: PathBuf, source: io::Error },
-    Parse { path: PathBuf, source: ParseError },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
+    /// The file isn't valid. `line` counts from 1.
+    Parse {
+        path: PathBuf,
+        line: usize,
+        message: String,
+    },
 }
 
 impl FileError {
@@ -29,13 +40,11 @@ impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FileError::Io { path, source } => write!(f, "{}: {source}", path.display()),
-            FileError::Parse { path, source } => write!(
-                f,
-                "{}:{}: {}",
-                path.display(),
-                source.line(),
-                source.message()
-            ),
+            FileError::Parse {
+                path,
+                line,
+                message,
+            } => write!(f, "{}:{line}: {message}", path.display()),
         }
     }
 }
@@ -44,7 +53,7 @@ impl std::error::Error for FileError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             FileError::Io { source, .. } => Some(source),
-            FileError::Parse { source, .. } => Some(source),
+            FileError::Parse { .. } => None,
         }
     }
 }
@@ -56,12 +65,28 @@ impl std::error::Error for FileError {
 #[derive(Debug, Clone)]
 pub struct RequestFile {
     path: PathBuf,
-    doc: Document,
+    doc: Doc,
     saved: String,
 }
 
+#[derive(Debug, Clone)]
+enum Doc {
+    Bru(Document),
+    Butter(TomlFile),
+}
+
+impl fmt::Display for Doc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Doc::Bru(doc) => doc.fmt(f),
+            Doc::Butter(doc) => doc.fmt(f),
+        }
+    }
+}
+
 impl RequestFile {
-    /// Reads and parses a request file.
+    /// Reads and parses a request file: a `.bru` file as `.bru`, anything
+    /// else as a `.butter` file.
     ///
     /// # Errors
     ///
@@ -72,10 +97,16 @@ impl RequestFile {
             path: path.clone(),
             source,
         })?;
-        let doc = Document::parse(&saved).map_err(|source| FileError::Parse {
+        let parse_error = |line, message: &str| FileError::Parse {
             path: path.clone(),
-            source,
-        })?;
+            line,
+            message: message.to_owned(),
+        };
+        let doc = if path.extension().is_some_and(|e| e == "bru") {
+            Doc::Bru(Document::parse(&saved).map_err(|e| parse_error(e.line(), e.message()))?)
+        } else {
+            Doc::Butter(TomlFile::parse(&saved).map_err(|e| parse_error(e.line(), e.message()))?)
+        };
         Ok(Self { path, doc, saved })
     }
 
@@ -85,23 +116,47 @@ impl RequestFile {
     }
 
     /// The request as it currently stands, including unsaved edits.
+    ///
+    /// Scripts of a `.butter` request live in their own files and are not
+    /// part of this: [`super::Collection`] reads them.
     pub fn request(&self) -> Request {
         let stem = self
             .path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        bru_map::request(&self.doc, &stem)
+        match &self.doc {
+            Doc::Bru(doc) => bru_map::request(doc, &stem),
+            Doc::Butter(file) => {
+                let text = file.document().to_string();
+                // A document always prints as valid TOML, so this can't
+                // fail; an empty request is the safe answer if it ever did.
+                let Ok(parsed) = toml_edit::Document::parse(text) else {
+                    return Request {
+                        name: stem,
+                        ..Request::default()
+                    };
+                };
+                let mut reader = butter_map::Reader::new(parsed.raw());
+                butter_map::request(&parsed, &mut reader, &stem)
+            }
+        }
     }
 
-    /// The parsed file, for edits the methods below don't cover.
-    pub fn document(&self) -> &Document {
-        &self.doc
+    /// The parsed `.bru` file, for edits the methods below don't cover.
+    pub fn bru(&mut self) -> Option<&mut Document> {
+        match &mut self.doc {
+            Doc::Bru(doc) => Some(doc),
+            Doc::Butter(_) => None,
+        }
     }
 
-    /// The parsed file, for editing.
-    pub fn document_mut(&mut self) -> &mut Document {
-        &mut self.doc
+    /// The parsed `.butter` file, for edits the methods below don't cover.
+    pub fn butter(&mut self) -> Option<&mut TomlFile> {
+        match &mut self.doc {
+            Doc::Butter(doc) => Some(doc),
+            Doc::Bru(_) => None,
+        }
     }
 
     /// Whether there are edits that haven't been saved.
@@ -111,26 +166,42 @@ impl RequestFile {
 
     /// Renames the request.
     pub fn set_name(&mut self, name: &str) {
-        self.meta().set("name", name);
+        match &mut self.doc {
+            Doc::Bru(_) => self.meta().set("name", name),
+            Doc::Butter(file) => file.set("name", name),
+        }
     }
 
     /// Sets the request's position within its folder.
     pub fn set_seq(&mut self, seq: u32) {
-        self.meta().set("seq", &seq.to_string());
+        match &mut self.doc {
+            Doc::Bru(_) => self.meta().set("seq", &seq.to_string()),
+            Doc::Butter(file) => file.set("order", i64::from(seq)),
+        }
     }
 
     /// Sets the URL.
     pub fn set_url(&mut self, url: &str) {
-        let name = self.method_block_name();
-        self.dict(&name).set("url", url);
+        match &mut self.doc {
+            Doc::Bru(_) => {
+                let name = self.method_block_name();
+                self.dict(&name).set("url", url);
+            }
+            Doc::Butter(file) => file.set("url", url),
+        }
     }
 
     /// Changes the HTTP method, keeping the URL and everything else.
     pub fn set_method(&mut self, method: Method) {
-        let current = self.method_block_name();
-        let wanted = method.as_str().to_ascii_lowercase();
-        if let Some(block) = self.doc.block_mut(&current) {
-            block.rename(&wanted);
+        match &mut self.doc {
+            Doc::Bru(_) => {
+                let current = self.method_block_name();
+                let wanted = method.as_str().to_ascii_lowercase();
+                if let Some(block) = self.bru_doc().block_mut(&current) {
+                    block.rename(&wanted);
+                }
+            }
+            Doc::Butter(file) => file.set("method", method.as_str()),
         }
     }
 
@@ -154,12 +225,18 @@ impl RequestFile {
         Ok(())
     }
 
+    /// The `.bru` document. Only called on `.bru` files.
+    fn bru_doc(&mut self) -> &mut Document {
+        self.bru().expect("only called for .bru files")
+    }
+
     /// The name of the method block, creating a `get` block if there is none.
     fn method_block_name(&mut self) -> String {
-        if let Some((method, _)) = bru_map::method_block(&self.doc) {
+        let doc = self.bru_doc();
+        if let Some((method, _)) = bru_map::method_block(doc) {
             return method.as_str().to_ascii_lowercase();
         }
-        self.doc.push_block(Block::dict("get"));
+        doc.push_block(Block::dict("get"));
         "get".to_owned()
     }
 
@@ -169,11 +246,11 @@ impl RequestFile {
 
     /// A dictionary block, created at the end of the file if missing.
     fn dict(&mut self, name: &str) -> &mut crate::bru::Dict {
-        if self.doc.block(name).is_none() {
-            self.doc.push_block(Block::dict(name));
+        let doc = self.bru_doc();
+        if doc.block(name).is_none() {
+            doc.push_block(Block::dict(name));
         }
-        self.doc
-            .block_mut(name)
+        doc.block_mut(name)
             .and_then(Block::as_dict_mut)
             .expect("the block exists and was created as a dictionary")
     }

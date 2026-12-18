@@ -5,6 +5,7 @@
 //! and the `butter` command are both built on it.
 
 pub mod bru;
+pub mod butter;
 pub mod capture;
 pub mod collection;
 pub mod http;

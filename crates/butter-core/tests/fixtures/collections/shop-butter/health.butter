@@ -1,0 +1,7 @@
+name = "Health check"
+order = 2
+method = "GET"
+url = "{{baseUrl}}/health"
+
+[auth]
+type = "none"

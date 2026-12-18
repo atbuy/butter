@@ -1,0 +1,12 @@
+name = "Mark as shipped"
+order = 1
+method = "PATCH"
+url = "{{baseUrl}}/orders/{{orderId}}"
+
+[body]
+type = "multipart"
+parts = [
+  { name = "label", files = ["labels/1043.pdf"], content_type = "application/pdf" },
+  { name = "photos", files = ["a.jpg", "b.jpg"] },
+  { name = "note", value = "Left at the door" },
+]

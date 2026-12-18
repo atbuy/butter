@@ -1,0 +1,13 @@
+name = "Create order"
+order = 2
+method = "POST"
+url = "{{baseUrl}}/orders"
+
+[body]
+type = "json"
+content = '''
+{
+  "sku": "TPS-001",
+  "qty": 3
+}
+'''
