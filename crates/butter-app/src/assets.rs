@@ -1,0 +1,89 @@
+//! Everything the app shows that isn't code: fonts, icons, the logo and the
+//! themes, all compiled into the binary. Butter never loads fonts or assets
+//! from the network, and doesn't depend on what the system has installed.
+
+use std::borrow::Cow;
+
+use anyhow::Result;
+use gpui::{App, AssetSource, SharedString};
+
+/// The Butter theme family, in gpui-component's theme format plus Butter's
+/// own colours under `butter`.
+pub const BUTTER_THEME: &str = include_str!("../assets/themes/butter.json");
+
+/// The UI font and the code font.
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/inter/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-Bold.ttf"),
+    include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Medium.ttf"),
+    include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf"),
+];
+
+/// Butter's own files, by the path the UI asks for.
+const FILES: &[(&str, &[u8])] = &[
+    ("logo.svg", include_bytes!("../assets/logo.svg")),
+    (
+        "icons/sun-moon.svg",
+        include_bytes!("../assets/icons/sun-moon.svg"),
+    ),
+];
+
+/// Butter's files first, then the icons gpui-component's widgets use.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match FILES.iter().find(|(name, _)| *name == path) {
+            Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
+            None => gpui_kit_assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut names: Vec<SharedString> = FILES
+            .iter()
+            .filter(|(name, _)| name.starts_with(path))
+            .map(|(name, _)| SharedString::from(*name))
+            .collect();
+        names.extend(gpui_kit_assets::Assets.list(path)?);
+        Ok(names)
+    }
+}
+
+/// Registers the bundled fonts, so the UI and code fonts the themes name
+/// resolve to these files whatever the system has installed.
+pub fn load_fonts(cx: &App) -> Result<()> {
+    cx.text_system()
+        .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_files_are_served() {
+        for (name, _) in FILES {
+            let bytes = Assets.load(name).unwrap().unwrap();
+            assert!(
+                bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn component_icons_come_from_the_icon_bundle() {
+        assert!(Assets.load("icons/chevron-down.svg").unwrap().is_some());
+    }
+
+    #[test]
+    fn fonts_are_truetype() {
+        for font in FONTS {
+            assert_eq!(&font[..4], &[0, 1, 0, 0]);
+        }
+    }
+}

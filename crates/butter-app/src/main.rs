@@ -1,0 +1,155 @@
+//! Butter's desktop app.
+
+mod actions;
+mod assets;
+mod paths;
+mod recent;
+mod settings;
+mod theme;
+mod workspace;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use gpui::{
+    App, AppContext as _, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
+};
+use gpui_component::Root;
+use gpui_platform::application;
+
+use crate::settings::Settings;
+use crate::workspace::Workspace;
+
+/// The desktop's name for Butter's windows, matching its desktop entry.
+const APP_ID: &str = "io.github.atbuy.Butter";
+
+const USAGE: &str = "\
+Usage: butter-app [PATH]
+
+Opens Butter. With PATH, opens the collection holding it: the collection
+folder, a folder inside it, or one of its files.
+
+Options:
+  -h, --help     Print this help
+  -V, --version  Print the version
+";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Run(Option<PathBuf>),
+    Help,
+    Version,
+}
+
+fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Command, String> {
+    let mut path = None;
+    let mut only_paths = false;
+    for arg in args {
+        let text = arg.to_string_lossy();
+        if !only_paths && text.starts_with('-') && text != "-" {
+            match text.as_ref() {
+                "-h" | "--help" => return Ok(Command::Help),
+                "-V" | "--version" => return Ok(Command::Version),
+                "--" => only_paths = true,
+                _ => return Err(format!("unknown option '{text}'")),
+            }
+        } else if path.is_some() {
+            return Err("only one PATH can be given".to_owned());
+        } else {
+            path = Some(PathBuf::from(arg));
+        }
+    }
+    Ok(Command::Run(path))
+}
+
+fn main() -> ExitCode {
+    let open = match parse_args(std::env::args_os().skip(1)) {
+        Ok(Command::Run(path)) => path,
+        Ok(Command::Help) => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Version) => {
+            println!("butter-app {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Err(message) => {
+            eprintln!("error: {message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    // A relative path means relative to where Butter was started.
+    let open = open.map(|p| std::path::absolute(&p).unwrap_or(p));
+
+    let (settings, settings_problem) = Settings::load();
+    if let Some(problem) = &settings_problem {
+        eprintln!("warning: {problem}");
+    }
+
+    application()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            if let Err(err) = assets::load_fonts(cx) {
+                eprintln!("warning: can't load the bundled fonts: {err}");
+            }
+            gpui_component::init(cx);
+            if let Err(err) = theme::init(cx) {
+                eprintln!("error: the built-in theme is broken: {err:#}");
+                cx.quit();
+                return;
+            }
+            actions::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            open_window(settings, settings_problem.map(|p| p.to_string()), open, cx);
+        });
+    ExitCode::SUCCESS
+}
+
+fn open_window(settings: Settings, notice: Option<String>, open: Option<PathBuf>, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Butter".into()),
+            ..TitlebarOptions::default()
+        }),
+        app_id: Some(APP_ID.to_owned()),
+        window_min_size: Some(size(px(640.0), px(420.0))),
+        ..WindowOptions::default()
+    };
+    cx.open_window(options, |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(settings, notice, open, window, cx));
+        cx.new(|cx| Root::new(workspace, window, cx))
+    })
+    .detach_and_log_err(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Command, String> {
+        parse_args(args.iter().map(Into::into))
+    }
+
+    #[test]
+    fn arguments() {
+        assert_eq!(parse(&[]), Ok(Command::Run(None)));
+        assert_eq!(parse(&["api"]), Ok(Command::Run(Some("api".into()))));
+        assert_eq!(
+            parse(&["--", "-odd-name"]),
+            Ok(Command::Run(Some("-odd-name".into())))
+        );
+        assert_eq!(parse(&["-h"]), Ok(Command::Help));
+        assert_eq!(parse(&["x", "--version"]), Ok(Command::Version));
+        assert!(parse(&["--nope"]).unwrap_err().contains("--nope"));
+        assert!(parse(&["a", "b"]).is_err());
+    }
+}

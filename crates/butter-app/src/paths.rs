@@ -1,0 +1,133 @@
+//! Where Butter keeps its own files, following the XDG base directories.
+//!
+//! Settings go under `$XDG_CONFIG_HOME/butter` (default `~/.config/butter`)
+//! and state such as the recent collections under `$XDG_STATE_HOME/butter`
+//! (default `~/.local/state/butter`).
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+/// Butter's settings folder.
+pub fn config_dir() -> Option<PathBuf> {
+    base_dir("XDG_CONFIG_HOME", ".config")
+}
+
+/// Butter's state folder.
+pub fn state_dir() -> Option<PathBuf> {
+    base_dir("XDG_STATE_HOME", ".local/state")
+}
+
+fn base_dir(var: &str, fallback: &str) -> Option<PathBuf> {
+    resolve_base(std::env::var_os(var), std::env::var_os("HOME"), fallback)
+        .map(|dir| dir.join("butter"))
+}
+
+/// The XDG folder from its variable, or from `$HOME` when the variable is
+/// unset, empty or relative (the spec says to ignore relative paths).
+fn resolve_base(var: Option<OsString>, home: Option<OsString>, fallback: &str) -> Option<PathBuf> {
+    var.map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            home.map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|h| h.join(fallback))
+        })
+}
+
+/// Writes `contents` to `path` through a temporary file and a rename, so a
+/// crash never leaves a half-written file. Creates the folder if needed.
+pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no folder"))?;
+    fs::create_dir_all(dir)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
+    let result = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// `path` with the home folder written as `~`, for display.
+pub fn display_path(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    tilde(path, home.as_deref())
+}
+
+fn tilde(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdg_variable_wins_when_absolute() {
+        let dir = resolve_base(
+            Some("/xdg/config".into()),
+            Some("/home/u".into()),
+            ".config",
+        );
+        assert_eq!(dir, Some(PathBuf::from("/xdg/config")));
+    }
+
+    #[test]
+    fn relative_or_missing_variable_falls_back_to_home() {
+        for var in [None, Some(OsString::new()), Some("relative/dir".into())] {
+            let dir = resolve_base(var, Some("/home/u".into()), ".local/state");
+            assert_eq!(dir, Some(PathBuf::from("/home/u/.local/state")));
+        }
+    }
+
+    #[test]
+    fn no_home_and_no_variable_gives_nothing() {
+        assert_eq!(resolve_base(None, None, ".config"), None);
+        assert_eq!(
+            resolve_base(None, Some("not/absolute".into()), ".config"),
+            None
+        );
+    }
+
+    #[test]
+    fn home_is_shown_as_tilde() {
+        let home = Path::new("/home/u");
+        assert_eq!(
+            tilde(Path::new("/home/u/api/shop"), Some(home)),
+            "~/api/shop"
+        );
+        assert_eq!(tilde(Path::new("/home/u"), Some(home)), "~");
+        assert_eq!(tilde(Path::new("/srv/api"), Some(home)), "/srv/api");
+        assert_eq!(
+            tilde(Path::new("/home/user2/x"), Some(home)),
+            "/home/user2/x"
+        );
+    }
+
+    #[test]
+    fn atomic_write_creates_folders_and_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a/b/settings.json");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, ["settings.json"]);
+    }
+}

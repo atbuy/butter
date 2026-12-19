@@ -1,2 +1,8 @@
 # Test fixtures must keep their exact bytes, including CRLF line endings.
 crates/*/tests/fixtures/** -text
+
+# Bundled fonts.
+*.ttf binary
+
+# Third-party code kept in the repo, patched (see each folder's notes).
+vendor/** linguist-vendored

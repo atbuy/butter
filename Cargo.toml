@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
@@ -21,3 +22,8 @@ module_name_repetitions = "allow"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# gpui's wgpu renderer with one change: a Vulkan-only instance when Vulkan has
+# an adapter (see vendor/gpui_renderer_wgpu/BUTTER-PATCH.md).
+[patch.crates-io]
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
