@@ -74,3 +74,56 @@ fn explains_what_it_cannot_read() {
         assert!(err.to_string().contains("can't be evaluated yet"), "{err}");
     }
 }
+
+#[test]
+fn post_response_variables_come_from_every_level_in_order() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/collections/shop-butter");
+    let collection = butter_core::collection::Collection::open(&root).unwrap();
+    let requests = collection.requests();
+    let (folders, entry) = requests
+        .iter()
+        .find(|(_, e)| e.request.name == "Log in")
+        .unwrap();
+    let mut request = entry.request.clone();
+    for (name, from) in [
+        ("missing", "res.body.nope"),
+        ("", "res.status"),
+        ("status", "res.status"),
+    ] {
+        request
+            .vars_post_response
+            .push(butter_core::model::KeyValue {
+                name: name.into(),
+                value: from.into(),
+                enabled: true,
+            });
+    }
+    request
+        .vars_post_response
+        .push(butter_core::model::KeyValue {
+            name: "off".into(),
+            value: "res.status".into(),
+            enabled: false,
+        });
+
+    let captured = butter_core::capture::post_response(
+        &collection,
+        folders,
+        &request,
+        &response(r#"{"token":"t0k"}"#),
+    );
+    assert_eq!(
+        captured.values,
+        [
+            ("token".to_owned(), "t0k".to_owned()),
+            ("status".to_owned(), "201".to_owned())
+        ]
+    );
+    assert_eq!(captured.warnings.len(), 1);
+    assert!(
+        captured.warnings[0].starts_with("`missing` was not set: "),
+        "{:?}",
+        captured.warnings
+    );
+}

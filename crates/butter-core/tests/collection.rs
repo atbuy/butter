@@ -387,3 +387,30 @@ fn finds_the_collection_holding_a_path() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(Collection::find_root(dir.path()), None);
 }
+
+#[test]
+fn a_file_s_folders_are_found_outer_first_even_before_it_exists() {
+    let collection = Collection::open(shop()).unwrap();
+    let names = |path: &str| -> Vec<String> {
+        collection
+            .folders_of(Path::new(path))
+            .iter()
+            .map(|f| f.name.clone())
+            .collect()
+    };
+    let deep = collection
+        .requests()
+        .into_iter()
+        .find(|(folders, _)| folders.len() > 1)
+        .map(|(folders, entry)| {
+            (
+                folders.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+                entry.path.clone(),
+            )
+        })
+        .unwrap();
+    assert_eq!(names(&deep.1.to_string_lossy()), deep.0);
+    let new_file = deep.1.with_file_name("not-yet-saved.bru");
+    assert_eq!(names(&new_file.to_string_lossy()), deep.0);
+    assert_eq!(names("top-level.bru"), Vec::<String>::new());
+}

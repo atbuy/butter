@@ -15,20 +15,23 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{Enter, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
+use crate::actions::{self, SendRequest};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
 use crate::body_editor::{BodyEditor, BodyEditorEvent};
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
+use crate::engine::{self, Sent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
+use crate::response_panel::ResponsePanel;
+use crate::session::Session;
 use crate::theme;
 use crate::var_input::VarInput;
 use crate::var_scope::{CollectionVars, VarScope};
@@ -119,6 +122,9 @@ pub struct RequestView {
     root: PathBuf,
     /// What the collection gives the request's variables.
     collection_vars: Arc<CollectionVars>,
+    /// The chosen environment and captured values, shared by the
+    /// collection's requests.
+    session: Entity<Session>,
     /// The variables the request can use, shared by its fields.
     scope: Entity<VarScope>,
     /// The file, relative to the collection root.
@@ -140,6 +146,9 @@ pub struct RequestView {
     body: Entity<BodyEditor>,
     auth: Entity<AuthEditor>,
     docs: Entity<DocsEditor>,
+    response: Entity<ResponsePanel>,
+    /// The send under way, and how to cancel it.
+    sending: Option<(Task<()>, tokio::task::AbortHandle)>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -149,27 +158,37 @@ impl EventEmitter<RequestViewEvent> for RequestView {}
 impl RequestView {
     pub fn new(
         collection_vars: Arc<CollectionVars>,
+        session: Entity<Session>,
         path: PathBuf,
         request: Request,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let root = collection_vars.root().to_path_buf();
-        let scope = cx.new(|_| VarScope::new(Arc::clone(&collection_vars), &path, &request));
+        let scope = cx.new(|cx| {
+            let session = session.read(cx);
+            VarScope::new(
+                Arc::clone(&collection_vars),
+                &path,
+                &request,
+                session.environment(),
+                session.captured(),
+            )
+        });
         let url = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Enter a URL")
                 .default_value(request.url.clone())
         });
-        let mut subscriptions =
-            vec![
-                cx.subscribe_in(&url, window, |this, input, event, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let url = input.read(cx).value().to_string();
-                        this.url_edited(url, window, cx);
-                    }
-                }),
-            ];
+        let mut subscriptions = vec![
+            cx.subscribe_in(&url, window, |this, input, event, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let url = input.read(cx).value().to_string();
+                    this.url_edited(url, window, cx);
+                }
+            }),
+            cx.observe(&session, |this, _, cx| this.update_scope(cx)),
+        ];
         let url_field = cx.new(|cx| VarInput::new(url.clone(), Some(scope.clone()), window, cx));
         let tables = List::ALL.map(|list| {
             let (table, subscription) = Self::make_table(list, &request, &scope, window, cx);
@@ -224,6 +243,7 @@ impl RequestView {
         Self {
             root,
             collection_vars,
+            session,
             scope,
             path,
             saved: request.clone(),
@@ -238,9 +258,59 @@ impl RequestView {
             body,
             auth,
             docs,
+            response: cx.new(|_| ResponsePanel::new()),
+            sending: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Sends the request as edited, saved or not.
+    pub fn send(&mut self, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
+        let job = self.session.read(cx).job(&self.path, self.draft.clone());
+        let handle = engine::send(job);
+        let abort = handle.abort_handle();
+        self.response.update(cx, ResponsePanel::set_sending);
+        let task = cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            this.update(cx, |this, cx| {
+                this.sending = None;
+                let sent = match result {
+                    Ok(sent) => sent,
+                    Err(err) if err.is_cancelled() => return,
+                    Err(err) => Sent::not_prepared(format!("Sending stopped unexpectedly: {err}")),
+                };
+                let captured = sent.captured.clone();
+                this.session.update(cx, |s, cx| s.capture(captured, cx));
+                this.response.update(cx, |r, cx| r.set_sent(sent, cx));
+                cx.notify();
+            })
+            .ok();
+        });
+        self.sending = Some((task, abort));
+        cx.notify();
+    }
+
+    /// Stops the send under way.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, abort)) = self.sending.take() {
+            abort.abort();
+            self.response.update(cx, ResponsePanel::set_cancelled);
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_sending(&self) -> bool {
+        self.sending.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn response(&self) -> Entity<ResponsePanel> {
+        self.response.clone()
     }
 
     #[cfg(test)]
@@ -367,7 +437,14 @@ impl RequestView {
 
     /// Works out the variables again, after the request's own changed.
     fn update_scope(&mut self, cx: &mut Context<Self>) {
-        let scope = VarScope::new(Arc::clone(&self.collection_vars), &self.path, &self.draft);
+        let session = self.session.read(cx);
+        let scope = VarScope::new(
+            Arc::clone(&self.collection_vars),
+            &self.path,
+            &self.draft,
+            session.environment(),
+            session.captured(),
+        );
         self.scope.update(cx, |old, cx| {
             *old = scope;
             cx.notify();
@@ -580,7 +657,20 @@ impl RequestView {
                     }),
             )
             .child(div().flex_1().min_w_0().child(self.url_field.clone()))
-            .child(Button::new("send").primary().label("Send").disabled(true))
+            .child(if self.sending.is_some() {
+                Button::new("cancel")
+                    .outline()
+                    .w(px(84.0))
+                    .label("Cancel")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx)))
+            } else {
+                Button::new("send")
+                    .primary()
+                    .w(px(84.0))
+                    .label("Send")
+                    .tooltip_with_action("Send", &SendRequest, Some(actions::WORKSPACE))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(cx)))
+            })
     }
 
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -714,21 +804,50 @@ impl Focusable for RequestView {
 
 impl Render for RequestView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().border;
+        let request = v_flex().size_full().child(self.render_sections(cx)).child(
+            div()
+                .id("section")
+                .flex_1()
+                .min_h_0()
+                .pt_2()
+                .overflow_y_scroll()
+                .child(self.render_section(cx)),
+        );
         v_flex()
             .id("request-view")
             .track_focus(&self.focus)
             .size_full()
+            // Ctrl+Enter sends from anywhere in the request, fields included,
+            // which would otherwise take it as their own Enter.
+            .capture_action(cx.listener(|this, enter: &Enter, _, cx| {
+                if enter.secondary {
+                    cx.stop_propagation();
+                    this.send(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SendRequest, _, cx| this.send(cx)))
             .child(self.render_bar(cx))
             .children(self.render_banner(cx))
-            .child(self.render_sections(cx))
             .child(
                 div()
-                    .id("section")
                     .flex_1()
                     .min_h_0()
-                    .pt_2()
-                    .overflow_y_scroll()
-                    .child(self.render_section(cx)),
+                    .border_t_1()
+                    .border_color(border)
+                    .child(
+                        h_resizable("request-and-response")
+                            .child(
+                                resizable_panel()
+                                    .size_range(px(320.0)..px(f32::MAX))
+                                    .child(request),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size_range(px(280.0)..px(f32::MAX))
+                                    .child(self.response.clone()),
+                            ),
+                    ),
             )
     }
 }

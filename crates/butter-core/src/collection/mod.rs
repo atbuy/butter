@@ -305,6 +305,27 @@ impl Collection {
         out
     }
 
+    /// The folders a file at `path` (relative to the root) is in, outer
+    /// first. The file needn't exist yet, so a new request can be prepared
+    /// with its folders' settings.
+    pub fn folders_of(&self, path: &Path) -> Vec<&Folder> {
+        let mut chain = Vec::new();
+        let mut items = &self.items;
+        loop {
+            let inner = items.iter().find_map(|node| match node {
+                Node::Folder(folder) if path.starts_with(&folder.path) => Some(folder),
+                _ => None,
+            });
+            match inner {
+                Some(folder) => {
+                    chain.push(folder);
+                    items = &folder.items;
+                }
+                None => return chain,
+            }
+        }
+    }
+
     /// The environment with this name, ignoring letter case.
     pub fn environment(&self, name: &str) -> Option<&Environment> {
         self.environments

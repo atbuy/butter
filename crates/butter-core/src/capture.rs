@@ -23,7 +23,9 @@ use std::fmt;
 
 use serde_json::Value;
 
+use crate::collection::{Collection, Folder};
 use crate::http::Response;
+use crate::model::{KeyValue, Request};
 
 /// Why an expression has no value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +102,42 @@ pub fn evaluate(expression: &str, response: &Response) -> Result<String, Capture
         Value::String(s) => s.clone(),
         other => other.to_string(),
     })
+}
+
+/// What a response's post-response variables came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Captured {
+    /// Each variable that got a value, in the order set: the collection's,
+    /// then each folder's from the outside in, then the request's. A later
+    /// one with the same name wins.
+    pub values: Vec<(String, String)>,
+    /// One line for each variable that got no value.
+    pub warnings: Vec<String>,
+}
+
+/// Evaluates the enabled post-response variables of the collection, the
+/// request's folders (outer first) and the request against a response.
+pub fn post_response(
+    collection: &Collection,
+    folders: &[&Folder],
+    request: &Request,
+    response: &Response,
+) -> Captured {
+    let pairs = std::iter::once(&collection.defaults.vars_post_response)
+        .chain(folders.iter().map(|f| &f.defaults.vars_post_response))
+        .chain(std::iter::once(&request.vars_post_response))
+        .flatten()
+        .filter(|p| p.enabled && !p.name.is_empty());
+    let mut captured = Captured::default();
+    for KeyValue { name, value, .. } in pairs {
+        match evaluate(value, response) {
+            Ok(found) => captured.values.push((name.clone(), found)),
+            Err(err) => captured
+                .warnings
+                .push(format!("`{name}` was not set: {err}")),
+        }
+    }
+    captured
 }
 
 /// Parses `.a[0]["b c"]`. `None` when it isn't a plain path.

@@ -26,6 +26,7 @@ use gpui_component::{
 };
 
 use crate::request_view::{RequestView, RequestViewEvent};
+use crate::session::Session;
 use crate::settings::TabMode;
 use crate::sidebar::method_label;
 use crate::theme;
@@ -54,6 +55,8 @@ pub struct Editor {
     collection: Arc<Collection>,
     /// What the collection gives every request's variables.
     vars: Arc<CollectionVars>,
+    /// The chosen environment and captured values, for every request.
+    session: Entity<Session>,
     mode: TabMode,
     tabs: Vec<OpenTab>,
     active: Option<usize>,
@@ -67,9 +70,10 @@ pub struct Editor {
 impl EventEmitter<EditorEvent> for Editor {}
 
 impl Editor {
-    pub fn new(collection: Arc<Collection>, mode: TabMode) -> Self {
+    pub fn new(collection: Arc<Collection>, session: Entity<Session>, mode: TabMode) -> Self {
         Self {
             vars: Arc::new(CollectionVars::new(Arc::clone(&collection))),
+            session,
             collection,
             mode,
             tabs: Vec::new(),
@@ -135,7 +139,9 @@ impl Editor {
         };
         let request = entry.request.clone();
         let vars = Arc::clone(&self.vars);
-        let view = cx.new(|cx| RequestView::new(vars, path.to_owned(), request, window, cx));
+        let session = self.session.clone();
+        let view =
+            cx.new(|cx| RequestView::new(vars, session, path.to_owned(), request, window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
         let tab = OpenTab {
             view,

@@ -449,7 +449,8 @@ impl VarInput {
         let theme = cx.theme();
         let colors = theme::colors(cx);
         let defs = scope.definitions(&hovered.name);
-        let winner = defs.iter().position(|d| d.value.is_some());
+        let winner = defs.iter().position(|d| d.active && d.value.is_some());
+        let undefined = !defs.iter().any(|d| d.active);
         v_flex()
             .max_w(px(480.0))
             .p_2()
@@ -468,17 +469,18 @@ impl VarInput {
                     .text_color(colors.variable)
                     .child(hovered.name.clone()),
             )
-            .when(defs.is_empty(), |d| {
+            .when(undefined, |d| {
                 d.child(div().text_color(theme.warning).child("Not defined"))
             })
             .children(defs.iter().enumerate().map(|(ix, def)| {
-                let overridden = def.value.is_some() && winner.is_some_and(|w| w < ix);
+                let overridden =
+                    def.active && def.value.is_some() && winner.is_some_and(|w| w < ix);
                 h_flex()
                     .gap_3()
-                    .when(overridden, |d| d.opacity(0.55))
+                    .when(overridden || !def.active, |d| d.opacity(0.55))
                     .child(
                         div()
-                            .w(px(150.0))
+                            .w(px(190.0))
                             .flex_none()
                             .truncate()
                             .text_color(colors.text_secondary)

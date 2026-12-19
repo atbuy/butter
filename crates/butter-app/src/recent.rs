@@ -18,6 +18,9 @@ pub struct RecentCollection {
     pub path: PathBuf,
     /// The collection's name when it was last opened.
     pub name: String,
+    /// The environment chosen last time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -60,15 +63,32 @@ impl Recent {
 
     /// Puts the collection at the top of the list.
     pub fn add(&mut self, path: &Path, name: &str) {
+        let environment = self.environment(path).map(str::to_owned);
         self.collections.retain(|c| c.path != path);
         self.collections.insert(
             0,
             RecentCollection {
                 path: path.to_owned(),
                 name: name.to_owned(),
+                environment,
             },
         );
         self.collections.truncate(LIMIT);
+    }
+
+    /// The environment chosen last time for the collection at `path`.
+    pub fn environment(&self, path: &Path) -> Option<&str> {
+        self.collections
+            .iter()
+            .find(|c| c.path == path)
+            .and_then(|c| c.environment.as_deref())
+    }
+
+    /// Remembers the environment chosen for the collection at `path`.
+    pub fn set_environment(&mut self, path: &Path, environment: Option<&str>) {
+        if let Some(c) = self.collections.iter_mut().find(|c| c.path == path) {
+            c.environment = environment.map(str::to_owned);
+        }
     }
 
     pub fn remove(&mut self, path: &Path) {
@@ -114,6 +134,21 @@ mod tests {
         }
         assert_eq!(recent.collections().len(), LIMIT);
         assert_eq!(recent.collections()[0].name, format!("C{}", LIMIT + 4));
+    }
+
+    #[test]
+    fn the_chosen_environment_is_kept_across_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let mut recent = Recent::load_from(file.clone());
+        recent.add(Path::new("/a"), "A");
+        recent.add(Path::new("/b"), "B");
+        recent.set_environment(Path::new("/a"), Some("Staging"));
+        recent.add(Path::new("/a"), "A");
+        recent.save().unwrap();
+        let loaded = Recent::load_from(file);
+        assert_eq!(loaded.environment(Path::new("/a")), Some("Staging"));
+        assert_eq!(loaded.environment(Path::new("/b")), None);
     }
 
     #[test]

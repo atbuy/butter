@@ -61,6 +61,10 @@ actions!(
         FormatBody,
         /// Put the caret in the shown request's URL, with the URL selected.
         FocusUrl,
+        /// Send the shown request.
+        SendRequest,
+        /// Choose the environment requests are sent with.
+        ChooseEnvironment,
     ]
 );
 
@@ -78,6 +82,8 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-s", SaveRequest, Some(WORKSPACE)),
         KeyBinding::new("ctrl-l", FocusUrl, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-enter", SendRequest, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-e", ChooseEnvironment, Some(WORKSPACE)),
         KeyBinding::new(
             "ctrl-shift-f",
             FormatBody,

@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use anstream::{eprintln, println};
-use butter_core::http::{ErrorKind, Exchange, Hop, format_duration};
+use butter_core::http::{ErrorKind, Exchange, Hop, format_duration, format_size};
 use butter_core::vars::mask_secrets;
 use serde_json::{Value, json};
 
@@ -503,19 +503,6 @@ fn fit(name: &str, width: usize) -> String {
         format!("{kept}…")
     } else {
         format!("{name}{}", " ".repeat(width - count))
-    }
-}
-
-/// Such as `310 B`, `1.2 kB` or `3.4 MB`.
-pub fn format_size(bytes: usize) -> String {
-    #[allow(clippy::cast_precision_loss)]
-    let b = bytes as f64;
-    if bytes < 1000 {
-        format!("{bytes} B")
-    } else if bytes < 1_000_000 {
-        format!("{:.1} kB", b / 1000.0)
-    } else {
-        format!("{:.1} MB", b / 1_000_000.0)
     }
 }
 

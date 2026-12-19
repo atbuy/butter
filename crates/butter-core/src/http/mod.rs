@@ -538,6 +538,19 @@ pub fn format_duration(d: Duration) -> String {
     }
 }
 
+/// Such as `310 B`, `1.2 kB` or `3.4 MB`.
+pub fn format_size(bytes: usize) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let b = bytes as f64;
+    if bytes < 1000 {
+        format!("{bytes} B")
+    } else if bytes < 1_000_000 {
+        format!("{:.1} kB", b / 1000.0)
+    } else {
+        format!("{:.1} MB", b / 1_000_000.0)
+    }
+}
+
 /// Keeps at most `limit` bytes, noting when some were dropped.
 pub(crate) fn capped(bytes: &[u8], limit: usize, truncated: &mut bool) -> Vec<u8> {
     if bytes.len() > limit {

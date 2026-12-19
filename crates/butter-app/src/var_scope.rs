@@ -33,6 +33,8 @@ pub struct Definition {
     /// The value as written, [`MASK`] for a secret, `None` when it's only
     /// known once requests run.
     pub value: Option<String>,
+    /// `false` for an environment that isn't chosen: shown, but not used.
+    pub active: bool,
 }
 
 /// What a collection contributes to every request in it. Made once per
@@ -118,24 +120,6 @@ fn visit_folders(items: &[Node], f: &mut impl FnMut(&Folder)) {
     }
 }
 
-/// The folders a request at `path` is in, outer first.
-fn folders_of<'a>(items: &'a [Node], path: &Path) -> Vec<&'a Folder> {
-    let mut chain = Vec::new();
-    let mut items = items;
-    'down: loop {
-        for node in items {
-            if let Node::Folder(folder) = node
-                && path.starts_with(&folder.path)
-            {
-                chain.push(folder);
-                items = &folder.items;
-                continue 'down;
-            }
-        }
-        return chain;
-    }
-}
-
 fn enabled(pairs: &[KeyValue]) -> impl Iterator<Item = &KeyValue> {
     pairs.iter().filter(|p| p.enabled && !p.name.is_empty())
 }
@@ -172,28 +156,41 @@ pub struct VarScope {
 
 impl VarScope {
     /// The scope of the request at `path` (relative to the collection root),
-    /// as `request` now reads.
-    pub fn new(shared: Arc<CollectionVars>, path: &Path, request: &Request) -> Self {
+    /// as `request` now reads, with `environment` chosen and the values
+    /// `captured` from responses so far.
+    pub fn new(
+        shared: Arc<CollectionVars>,
+        path: &Path,
+        request: &Request,
+        environment: Option<&str>,
+        captured: &BTreeMap<String, String>,
+    ) -> Self {
         let mut vars: BTreeMap<String, Vec<Definition>> = BTreeMap::new();
-        let mut add = |name: &str, source: SharedString, value: Option<String>| {
-            vars.entry(name.to_owned())
-                .or_default()
-                .push(Definition { source, value });
+        let mut add = |name: &str, source: SharedString, value: Option<String>, active: bool| {
+            vars.entry(name.to_owned()).or_default().push(Definition {
+                source,
+                value,
+                active,
+            });
         };
         let collection = &shared.collection;
-        // Highest priority first: set while running, the request, its folders
-        // from the inside out, the environments, the collection.
+        // Highest priority first: captured values, what sets them while
+        // running, the request, its folders from the inside out, the
+        // environments (the chosen one first), the collection.
+        for (name, value) in captured {
+            add(name, "Captured".into(), Some(value.clone()), true);
+        }
         // This request's own entries are taken from `request`, which may
         // have edits not yet saved.
         for (name, sources) in &shared.set_later {
             for (source, from) in sources {
                 if from.as_deref() != Some(path) {
-                    add(name, source.clone(), None);
+                    add(name, source.clone(), None, true);
                 }
             }
         }
         for pair in enabled(&request.vars_post_response) {
-            add(&pair.name, "After this request".into(), None);
+            add(&pair.name, "After this request".into(), None, true);
         }
         for name in [
             &request.script_pre_request,
@@ -203,33 +200,45 @@ impl VarScope {
         .into_iter()
         .flat_map(|s| script_sets(s.as_deref().unwrap_or_default()))
         {
-            add(&name, "Script in this request".into(), None);
+            add(&name, "Script in this request".into(), None, true);
         }
         for pair in enabled(&request.vars_pre_request) {
-            add(&pair.name, "Request".into(), Some(pair.value.clone()));
+            add(&pair.name, "Request".into(), Some(pair.value.clone()), true);
         }
-        for folder in folders_of(&collection.items, path).into_iter().rev() {
+        for folder in collection.folders_of(path).into_iter().rev() {
             for pair in enabled(&folder.defaults.vars_pre_request) {
                 let source = format!("Folder {}", folder.name).into();
-                add(&pair.name, source, Some(pair.value.clone()));
+                add(&pair.name, source, Some(pair.value.clone()), true);
             }
         }
-        for env in &collection.environments {
+        let chosen = |name: &str| environment.is_some_and(|e| e.eq_ignore_ascii_case(name));
+        let (active, others): (Vec<_>, Vec<_>) = collection
+            .environments
+            .iter()
+            .partition(|e| chosen(&e.name));
+        for env in active.into_iter().chain(others) {
+            let active = chosen(&env.name);
+            let source: SharedString = if active {
+                format!("Environment {}", env.name).into()
+            } else {
+                format!("Environment {}, not chosen", env.name).into()
+            };
             for var in env.variables.iter().filter(|v| v.enabled) {
                 let value = if var.secret {
                     MASK.to_owned()
                 } else {
                     var.value.clone()
                 };
-                add(
-                    &var.name,
-                    format!("Environment {}", env.name).into(),
-                    Some(value),
-                );
+                add(&var.name, source.clone(), Some(value), active);
             }
         }
         for pair in enabled(&collection.defaults.vars_pre_request) {
-            add(&pair.name, "Collection".into(), Some(pair.value.clone()));
+            add(
+                &pair.name,
+                "Collection".into(),
+                Some(pair.value.clone()),
+                true,
+            );
         }
         Self { shared, vars }
     }
@@ -247,13 +256,15 @@ impl VarScope {
             return vec![Definition {
                 source: source.into(),
                 value: Some(MASK.to_owned()),
+                active: true,
             }];
         }
         self.vars.get(name).cloned().unwrap_or_default()
     }
 
+    /// Whether a value is set for `name`, or will be while running.
     pub fn is_known(&self, name: &str) -> bool {
-        !self.definitions(name).is_empty()
+        self.definitions(name).iter().any(|d| d.active)
     }
 
     /// The names that complete `typed`: those starting with it first, then
@@ -286,15 +297,16 @@ impl VarScope {
             .chain(contains)
             .filter_map(|name| {
                 let defs = self.definitions(&name);
-                let winner = defs
-                    .iter()
-                    .find(|d| d.value.is_some())
-                    .or(defs.first())?
-                    .clone();
+                let winner = winner(&defs).or(defs.first())?.clone();
                 Some((name, winner))
             })
             .collect()
     }
+}
+
+/// The definition whose value is used: the first one in use that has a value.
+pub fn winner(defs: &[Definition]) -> Option<&Definition> {
+    defs.iter().find(|d| d.active && d.value.is_some())
 }
 
 /// The colours of placeholders in `text`: known names in the variable
@@ -357,17 +369,18 @@ pub fn hover_markdown(name: &str, scope: &VarScope) -> String {
         text.push_str("Not defined");
         return text;
     }
-    for (ix, def) in defs.iter().enumerate() {
+    let used = winner(&defs);
+    for def in &defs {
         let value = def.value.as_deref().map_or_else(
             || "set while running".to_owned(),
             |v| format!("`{}`", short_value(v)),
         );
-        let note = if ix > 0 && def.value.is_some() && defs[..ix].iter().any(|d| d.value.is_some())
-        {
-            " (overridden)"
-        } else {
-            ""
-        };
+        let note =
+            if def.active && def.value.is_some() && used.is_some_and(|w| !std::ptr::eq(w, def)) {
+                " (overridden)"
+            } else {
+                ""
+            };
         let _ = writeln!(text, "- {}: {value}{note}", def.source);
     }
     text
@@ -425,7 +438,7 @@ mod tests {
         let path = Path::new("orders/list-orders.butter");
         let mut list = request(&collection, "orders/list-orders.butter");
         list.vars_pre_request.push(KeyValue::new("pageSize", "10"));
-        let scope = VarScope::new(vars, path, &list);
+        let scope = VarScope::new(vars, path, &list, Some("staging"), &BTreeMap::new());
         assert_eq!(
             sources(&scope, "pageSize"),
             [
@@ -434,12 +447,16 @@ mod tests {
                 ("Collection".into(), Some("50".into())),
             ]
         );
-        // Secrets are never shown; values known only once requests run say so.
+        // The chosen environment comes first. Secrets are never shown;
+        // values known only once requests run say so.
         assert_eq!(
             sources(&scope, "password"),
             [
-                ("Environment local".into(), Some("dev-pass".into())),
                 ("Environment Staging".into(), Some(MASK.into())),
+                (
+                    "Environment local, not chosen".into(),
+                    Some("dev-pass".into())
+                ),
             ]
         );
         assert_eq!(sources(&scope, "token"), [("After Log in".into(), None)]);
@@ -449,16 +466,40 @@ mod tests {
     }
 
     #[test]
+    fn only_the_chosen_environment_and_captured_values_count() {
+        let (vars, collection) = shop();
+        let path = Path::new("health.butter");
+        let health = request(&collection, "health.butter");
+        let none = BTreeMap::new();
+        // Without an environment, its names are listed but not known.
+        let scope = VarScope::new(Arc::clone(&vars), path, &health, None, &none);
+        assert!(!scope.is_known("baseUrl"));
+        assert_eq!(
+            sources(&scope, "baseUrl")[0].0,
+            "Environment local, not chosen"
+        );
+        assert!(winner(&scope.definitions("baseUrl")).is_none());
+        // A captured value wins over everything, and comes with its value.
+        let captured = BTreeMap::from([("token".to_owned(), "t0k".to_owned())]);
+        let scope = VarScope::new(vars, path, &health, Some("LOCAL"), &captured);
+        assert!(scope.is_known("baseUrl"));
+        let token = scope.definitions("token");
+        assert_eq!(token[0].source, "Captured");
+        assert_eq!(winner(&token).unwrap().value.as_deref(), Some("t0k"));
+    }
+
+    #[test]
     fn a_request_s_own_response_variables_come_from_its_edits() {
         let (vars, collection) = shop();
         let path = Path::new("auth/login.butter");
         let mut login = request(&collection, "auth/login.butter");
         login.vars_post_response.clear();
-        let scope = VarScope::new(Arc::clone(&vars), path, &login);
+        let none = BTreeMap::new();
+        let scope = VarScope::new(Arc::clone(&vars), path, &login, None, &none);
         assert!(!scope.is_known("token"));
         // Other requests still see it.
         let health = request(&collection, "health.butter");
-        let scope = VarScope::new(vars, Path::new("health.butter"), &health);
+        let scope = VarScope::new(vars, Path::new("health.butter"), &health, None, &none);
         assert!(scope.is_known("token"));
     }
 
@@ -466,7 +507,13 @@ mod tests {
     fn completion_puts_names_starting_with_the_text_first() {
         let (vars, collection) = shop();
         let health = request(&collection, "health.butter");
-        let scope = VarScope::new(vars, Path::new("health.butter"), &health);
+        let scope = VarScope::new(
+            vars,
+            Path::new("health.butter"),
+            &health,
+            Some("local"),
+            &BTreeMap::new(),
+        );
         let names: Vec<String> = scope.complete("e").into_iter().map(|(n, _)| n).collect();
         // Nothing starts with "e"; every name containing it follows.
         assert!(names.contains(&"username".to_owned()), "{names:?}");

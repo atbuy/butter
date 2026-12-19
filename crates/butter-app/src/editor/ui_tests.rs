@@ -14,6 +14,7 @@ use gpui::{
 use gpui_component::Root;
 
 use super::Editor;
+use crate::session::Session;
 use crate::settings::{Appearance, TabMode};
 use crate::sidebar::ui_tests::copy_dir;
 
@@ -31,6 +32,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     root: PathBuf,
     editor: Entity<Editor>,
+    session: Entity<Session>,
 }
 
 fn open(mode: TabMode, cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
@@ -48,10 +50,13 @@ fn open(mode: TabMode, cx: &mut TestAppContext) -> (Fixture, &mut VisualTestCont
     );
     let collection = Arc::new(Collection::open(&root).unwrap());
     let mut editor = None;
+    let mut session = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         crate::theme::apply(Appearance::Dark, window, cx);
-        let e = cx.new(|_| Editor::new(collection, mode));
+        let s = cx.new(|_| Session::new(Arc::clone(&collection), Some("local")));
+        let e = cx.new(|_| Editor::new(collection, s.clone(), mode));
         editor = Some(e.clone());
+        session = Some(s);
         let harness = cx.new(|_| Harness { editor: e });
         Root::new(harness, window, cx)
     });
@@ -61,6 +66,7 @@ fn open(mode: TabMode, cx: &mut TestAppContext) -> (Fixture, &mut VisualTestCont
         _dir: dir,
         root,
         editor: editor.unwrap(),
+        session: session.unwrap(),
     };
     (fixture, cx)
 }
@@ -853,4 +859,238 @@ fn focusing_the_url_selects_it_to_type_over(cx: &mut TestAppContext) {
     cx.simulate_input("{{baseUrl}}/health");
     cx.run_until_parked();
     assert_eq!(f.draft(cx).url, "{{baseUrl}}/health");
+}
+
+// ----- Sending -----
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use crate::response_panel::View;
+
+/// An HTTP server on this machine for tests. Each connection gets the
+/// reply for its request, or no reply at all when `reply` gives `None`.
+struct TestServer {
+    port: u16,
+    /// Each request's start line and headers, as received.
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+fn serve(reply: impl Fn(&str) -> Option<String> + Send + 'static) -> TestServer {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        // Connections that get no reply are kept open here.
+        let mut waiting: Vec<TcpStream> = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            seen.lock().unwrap().push(head.clone());
+            match reply(&head) {
+                Some(response) => stream.write_all(response.as_bytes()).unwrap(),
+                None => waiting.push(stream),
+            }
+        }
+    });
+    TestServer { port, requests }
+}
+
+fn json_reply(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+impl Fixture {
+    /// Replaces the shown request's URL, leaving the caret in it.
+    fn set_url(&self, url: &str, cx: &mut VisualTestContext) {
+        let view = self.view(cx);
+        view.update_in(cx, RequestView::focus_url);
+        cx.simulate_input(url);
+        cx.run_until_parked();
+    }
+
+    /// Waits for the shown request's send to finish.
+    fn wait_for_response(&self, cx: &mut VisualTestContext) {
+        let view = self.view(cx);
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if !cx.read_entity(&view, |v, _| v.is_sending()) {
+                cx.run_until_parked();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no response within 5 seconds");
+    }
+
+    fn response(&self, cx: &mut VisualTestContext) -> Entity<crate::response_panel::ResponsePanel> {
+        let view = self.view(cx);
+        cx.read_entity(&view, |v, _| v.response())
+    }
+
+    fn summary(&self, cx: &mut VisualTestContext) -> String {
+        let response = self.response(cx);
+        cx.read_entity(&response, |r, _| r.summary())
+    }
+
+    fn lines(&self, view: View, cx: &mut VisualTestContext) -> Vec<String> {
+        let response = self.response(cx);
+        cx.read_entity(&response, |r, _| r.lines(view))
+    }
+}
+
+#[gpui::test]
+fn ctrl_enter_sends_and_shows_the_response(cx: &mut TestAppContext) {
+    let body = r#"{"token":"t0k","items":[1]}"#;
+    let server = serve(move |_| Some(json_reply(body)));
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    f.show("auth/login.butter", true, cx);
+    f.set_url(&format!("http://127.0.0.1:{}/auth/login", server.port), cx);
+    // The caret is in the URL, which would take Ctrl+Enter as its own.
+    cx.simulate_keystrokes("ctrl-enter");
+    f.wait_for_response(cx);
+
+    assert_eq!(f.summary(cx), format!("200 OK · {} B", body.len()));
+    assert_eq!(
+        f.lines(View::Pretty, cx),
+        [
+            "{",
+            "  \"token\": \"t0k\",",
+            "  \"items\": [",
+            "    1",
+            "  ]",
+            "}"
+        ]
+    );
+    let raw = f.lines(View::Raw, cx);
+    assert_eq!(raw[..2], ["Request", "POST /auth/login HTTP/1.1"]);
+    // The form body was filled from the chosen environment.
+    assert!(
+        raw.iter().any(|l| l == "username=ada&password=dev-pass"),
+        "{raw:?}"
+    );
+    assert!(
+        f.lines(View::Headers, cx)
+            .contains(&"Content-Type: application/json".to_owned())
+    );
+    // The response's captured value is kept for the next requests.
+    assert_eq!(
+        cx.read_entity(&f.session, |s, _| s.captured().get("token").cloned()),
+        Some("t0k".to_owned())
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn missing_variables_are_listed_with_the_response(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply("{}")));
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    f.show(HEALTH, true, cx);
+    f.set_url(
+        &format!("http://127.0.0.1:{}/health?q={{{{nope}}}}", server.port),
+        cx,
+    );
+    let view = f.view(cx);
+    view.update_in(cx, |v, _, cx| v.send(cx));
+    f.wait_for_response(cx);
+    let response = f.response(cx);
+    assert_eq!(
+        cx.read_entity(&response, |r, _| r.warnings()),
+        ["`nope` is not defined"]
+    );
+    assert!(f.summary(cx).starts_with("200 OK"));
+}
+
+#[gpui::test]
+fn a_server_that_isn_t_there_is_explained(cx: &mut TestAppContext) {
+    // A port that was free a moment ago and has nothing listening now.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    f.show(HEALTH, true, cx);
+    f.set_url(&format!("http://127.0.0.1:{port}/health"), cx);
+    cx.simulate_keystrokes("ctrl-enter");
+    f.wait_for_response(cx);
+    let summary = f.summary(cx);
+    assert!(summary.starts_with("Couldn't connect · "), "{summary}");
+}
+
+#[gpui::test]
+fn a_slow_request_can_be_cancelled(cx: &mut TestAppContext) {
+    let server = serve(|_| None);
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    f.show(HEALTH, true, cx);
+    f.set_url(&format!("http://127.0.0.1:{}/health", server.port), cx);
+    let view = f.view(cx);
+    view.update_in(cx, |v, _, cx| v.send(cx));
+    for _ in 0..500 {
+        if !server.requests.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.run_until_parked();
+    assert_eq!(f.summary(cx), "Sending");
+    view.update_in(cx, |v, _, cx| v.cancel(cx));
+    cx.run_until_parked();
+    assert_eq!(f.summary(cx), "Cancelled");
+    assert!(!cx.read_entity(&view, |v, _| v.is_sending()));
+}
+
+#[gpui::test]
+fn the_chosen_environment_decides_what_is_known(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    let input = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.url_input())
+    };
+    let base_url_underlined = |cx: &mut VisualTestContext| {
+        cx.read_entity(&input, |state, _| {
+            state.decorations()[0].style.underline.is_some()
+        })
+    };
+    assert!(!base_url_underlined(cx));
+    let session = f.session.clone();
+    session.update(cx, |s, cx| s.set_environment(None, cx));
+    cx.run_until_parked();
+    assert!(base_url_underlined(cx));
+    session.update(cx, |s, cx| s.set_environment(Some("staging"), cx));
+    cx.run_until_parked();
+    assert!(!base_url_underlined(cx));
+    assert_eq!(
+        cx.read_entity(&session, |s, _| s.environment().map(str::to_owned)),
+        Some("Staging".to_owned())
+    );
 }

@@ -8,7 +8,7 @@ use std::time::Instant;
 use butter_core::capture;
 use butter_core::collection::{Collection, Folder, RequestEntry};
 use butter_core::http::{Client, Exchange, HttpRequest, HttpVersion, Options, SendError};
-use butter_core::model::{Environment, KeyValue};
+use butter_core::model::Environment;
 use butter_core::prepare::{Context, prepare};
 use butter_core::secrets::{self, MemoryStore, SecretStore};
 use butter_core::vars::{Layer, Source, Variables};
@@ -200,19 +200,10 @@ async fn send_one(
     ran.request = Some(prepared.request);
     ran.result = match result {
         Ok(exchange) => {
-            let post_vars = std::iter::once(&collection.defaults.vars_post_response)
-                .chain(folders.iter().map(|f| &f.defaults.vars_post_response))
-                .chain(std::iter::once(&request.vars_post_response))
-                .flatten()
-                .filter(|p| p.enabled);
-            for KeyValue { name, value, .. } in post_vars {
-                match capture::evaluate(value, exchange.response()) {
-                    Ok(captured) => {
-                        runtime.insert(name.clone(), captured);
-                    }
-                    Err(err) => ran.warnings.push(format!("`{name}` was not set: {err}")),
-                }
-            }
+            let captured =
+                capture::post_response(collection, folders, request, exchange.response());
+            runtime.extend(captured.values);
+            ran.warnings.extend(captured.warnings);
             RanResult::Response(exchange)
         }
         Err(err) => RanResult::NotSent(err),

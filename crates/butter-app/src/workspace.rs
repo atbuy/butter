@@ -20,14 +20,16 @@ use gpui_component::{
 use notify::Watcher as _;
 
 use crate::actions::{
-    self, CloseTab, CycleAppearance, FocusUrl, GoBack, GoForward, NewCollection, NewFolder,
-    NewRequest, NextTab, OpenCollection, PreviousTab, Quit, ReopenClosedTab, SaveRequest,
-    ToggleSidebar,
+    self, ChooseEnvironment, CloseTab, CycleAppearance, FocusUrl, GoBack, GoForward, NewCollection,
+    NewFolder, NewRequest, NextTab, OpenCollection, PreviousTab, Quit, ReopenClosedTab,
+    SaveRequest, SendRequest, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, confirm_unsaved};
+use crate::env_switcher::EnvSwitcher;
 use crate::paths::display_path;
 use crate::recent::Recent;
 use crate::request_view::RequestView;
+use crate::session::{Session, SessionEvent};
 use crate::settings::{Appearance, Settings};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
@@ -44,7 +46,7 @@ enum Screen {
     Start,
     /// A collection is being read; the start screen stays up meanwhile.
     Opening(PathBuf),
-    Collection(Open),
+    Collection(Box<Open>),
 }
 
 /// An open collection and what keeps it current.
@@ -52,10 +54,12 @@ struct Open {
     collection: Arc<Collection>,
     sidebar: Entity<Sidebar>,
     editor: Entity<Editor>,
+    session: Entity<Session>,
+    environments: Entity<EnvSwitcher>,
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
@@ -160,25 +164,34 @@ impl Workspace {
                 window.set_window_title(&format!("{} — Butter", collection.name));
                 let collection = Arc::new(collection);
                 let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&collection), cx));
+                let environment = self.recent.environment(&collection.root);
+                let session = cx.new(|_| Session::new(Arc::clone(&collection), environment));
+                let environments = cx.new(|cx| EnvSwitcher::new(session.clone(), cx));
+                let mode = self.settings.tab_mode;
                 let editor =
-                    cx.new(|_| Editor::new(Arc::clone(&collection), self.settings.tab_mode));
+                    cx.new(|_| Editor::new(Arc::clone(&collection), session.clone(), mode));
                 let subscriptions = [
                     cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
                     cx.subscribe_in(&editor, window, Self::on_editor_event),
+                    cx.subscribe(&session, |this, session, event, cx| {
+                        this.on_session_event(&session, event, cx);
+                    }),
                 ];
                 let (watcher, reloads) = Self::watch(&collection.root, window, cx);
                 sidebar.update(cx, |sidebar, cx| {
                     window.focus(&sidebar.focus_handle(cx), cx);
                 });
-                self.screen = Screen::Collection(Open {
+                self.screen = Screen::Collection(Box::new(Open {
                     collection,
                     sidebar,
                     editor,
+                    session,
+                    environments,
                     _watcher: watcher,
                     _reloads: reloads,
                     _subscriptions: subscriptions,
                     reload_generation: 0,
-                });
+                }));
             }
             Err(message) => {
                 self.screen = Screen::Start;
@@ -280,6 +293,9 @@ impl Workspace {
                         open.sidebar.update(cx, |sidebar, cx| {
                             sidebar.set_collection(Arc::clone(&collection), window, cx);
                         });
+                        open.session.update(cx, |session, cx| {
+                            session.set_collection(Arc::clone(&collection), cx);
+                        });
                         open.editor.update(cx, |editor, cx| {
                             editor.set_collection(collection, window, cx);
                         });
@@ -359,6 +375,15 @@ impl Workspace {
             && let Some(view) = open.editor.read(cx).active_view().cloned()
         {
             view.update(cx, |view, cx| view.focus_url(window, cx));
+        }
+    }
+
+    /// Sends the shown request, wherever the focus is.
+    fn on_send(&mut self, _: &SendRequest, _: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::Collection(open) = &self.screen
+            && let Some(view) = open.editor.read(cx).active_view().cloned()
+        {
+            view.update(cx, RequestView::send);
         }
     }
 
@@ -469,6 +494,34 @@ impl Workspace {
             this.update(cx, |this, cx| this.open(folder, window, cx))
                 .ok();
         });
+    }
+
+    /// Remembers the chosen environment for the next time the collection opens.
+    fn on_session_event(
+        &mut self,
+        session: &Entity<Session>,
+        event: &SessionEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let SessionEvent::EnvironmentChosen = event;
+        let session = session.read(cx);
+        self.recent
+            .set_environment(&session.collection().root, session.environment());
+        if let Err(err) = self.recent.save() {
+            log::warn!("can't save the recent collections: {err}");
+        }
+    }
+
+    fn on_choose_environment(
+        &mut self,
+        _: &ChooseEnvironment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Screen::Collection(open) = &self.screen {
+            open.environments
+                .update(cx, |switcher, cx| switcher.toggle(window, cx));
+        }
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
@@ -711,6 +764,7 @@ impl Workspace {
                     .child(collection.name.clone()),
             )
             .child(div().flex_1())
+            .child(open.environments.clone())
             .child(
                 Button::new("open")
                     .ghost()
@@ -868,6 +922,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_folder))
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_focus_url))
+            .on_action(cx.listener(Self::on_send))
+            .on_action(cx.listener(Self::on_choose_environment))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
