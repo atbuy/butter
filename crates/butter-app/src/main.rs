@@ -7,6 +7,7 @@ mod body_editor;
 mod code_editor;
 mod docs_editor;
 mod editor;
+mod headers;
 mod kv_table;
 mod new_collection;
 mod paths;
@@ -15,6 +16,8 @@ mod request_view;
 mod settings;
 mod sidebar;
 mod theme;
+mod var_input;
+mod var_scope;
 mod workspace;
 
 use std::path::PathBuf;

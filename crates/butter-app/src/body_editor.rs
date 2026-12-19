@@ -20,9 +20,10 @@ use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h
 
 use crate::actions::FormatBody;
 use crate::code_editor::{CodeEditor, CodeEditorEvent};
-use crate::kv_table::{KvTable, KvTableEvent, Shape};
+use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::paths::display_path;
 use crate::theme;
+use crate::var_scope::VarScope;
 
 pub const CONTEXT: &str = "BodyEditor";
 
@@ -119,6 +120,8 @@ enum Content {
 pub struct BodyEditor {
     /// The collection folder, for choosing files.
     root: PathBuf,
+    /// The request's variables, for the fields.
+    scope: Entity<VarScope>,
     body: Body,
     /// What was typed for the other types.
     stash: HashMap<Kind, Body>,
@@ -131,9 +134,16 @@ pub struct BodyEditor {
 impl EventEmitter<BodyEditorEvent> for BodyEditor {}
 
 impl BodyEditor {
-    pub fn new(root: PathBuf, body: Body, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: PathBuf,
+        body: Body,
+        scope: Entity<VarScope>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
             root,
+            scope,
             body,
             stash: HashMap::new(),
             content: Content::Nothing,
@@ -184,8 +194,9 @@ impl BodyEditor {
     /// Makes the editors for the current body type.
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.subscriptions.clear();
+        let scope = self.scope.clone();
         let mut code = |language: &'static str, text: &str, cx: &mut Context<Self>| {
-            cx.new(|cx| CodeEditor::new(language, text, window, cx))
+            cx.new(|cx| CodeEditor::new(language, text, Some(scope.clone()), window, cx))
         };
         self.content = match &self.body {
             Body::None | Body::Unknown(_) => Content::Nothing,
@@ -199,20 +210,15 @@ impl BodyEditor {
             Body::Form(fields) => {
                 let fields = fields.clone();
                 Content::Table(cx.new(|cx| {
-                    KvTable::new("form", Shape::Free, ["Name", "Value"], &fields, window, cx)
+                    let options = Options::new(Shape::Free, ["Name", "Value"]).vars(scope.clone());
+                    KvTable::new("form", options, &fields, window, cx)
                 }))
             }
             Body::Multipart(parts) => {
                 let pairs: Vec<KeyValue> = parts.iter().map(part_to_pair).collect();
                 Content::Table(cx.new(|cx| {
-                    KvTable::new(
-                        "multipart",
-                        Shape::Free,
-                        ["Name", "Value"],
-                        &pairs,
-                        window,
-                        cx,
-                    )
+                    let options = Options::new(Shape::Free, ["Name", "Value"]).vars(scope.clone());
+                    KvTable::new("multipart", options, &pairs, window, cx)
                 }))
             }
             Body::File(_) => Content::Files,

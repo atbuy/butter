@@ -29,6 +29,7 @@ use crate::request_view::{RequestView, RequestViewEvent};
 use crate::settings::TabMode;
 use crate::sidebar::method_label;
 use crate::theme;
+use crate::var_scope::CollectionVars;
 
 pub const TAB_BAR_HEIGHT: f32 = 36.0;
 /// How many closed tabs Ctrl+Shift+T can bring back.
@@ -51,6 +52,8 @@ struct OpenTab {
 
 pub struct Editor {
     collection: Arc<Collection>,
+    /// What the collection gives every request's variables.
+    vars: Arc<CollectionVars>,
     mode: TabMode,
     tabs: Vec<OpenTab>,
     active: Option<usize>,
@@ -66,6 +69,7 @@ impl EventEmitter<EditorEvent> for Editor {}
 impl Editor {
     pub fn new(collection: Arc<Collection>, mode: TabMode) -> Self {
         Self {
+            vars: Arc::new(CollectionVars::new(Arc::clone(&collection))),
             collection,
             mode,
             tabs: Vec::new(),
@@ -130,8 +134,8 @@ impl Editor {
             return;
         };
         let request = entry.request.clone();
-        let root = self.collection.root.clone();
-        let view = cx.new(|cx| RequestView::new(root, path.to_owned(), request, window, cx));
+        let vars = Arc::clone(&self.vars);
+        let view = cx.new(|cx| RequestView::new(vars, path.to_owned(), request, window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
         let tab = OpenTab {
             view,
@@ -325,9 +329,13 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.vars = Arc::new(CollectionVars::new(Arc::clone(&collection)));
         self.collection = collection;
         let mut gone = Vec::new();
         for tab in &self.tabs {
+            let vars = Arc::clone(&self.vars);
+            tab.view
+                .update(cx, |view, cx| view.set_collection_vars(vars, cx));
             let path = tab.view.read(cx).path().to_owned();
             match self.collection.find(&path) {
                 Some(Node::Request(entry)) => {

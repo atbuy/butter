@@ -1,0 +1,486 @@
+//! The variables a request can use, for highlighting, completion and hover.
+//!
+//! A name is known when something defines it: the request, its folders, an
+//! environment, the collection, the `.env` file, or something that sets it
+//! while requests run (variables taken from a response, `setVar` in a
+//! script). Values are shown as written; secrets never are.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use butter_core::collection::{Collection, Folder, Node};
+use butter_core::model::{Defaults, KeyValue, Request};
+use butter_core::vars::{dotenv, placeholders};
+use gpui::{App, HighlightStyle, Hsla, SharedString, UnderlineStyle, px};
+use gpui_component::ActiveTheme as _;
+use gpui_component::input::TextDecoration;
+
+use crate::theme;
+
+/// How secrets are shown.
+pub const MASK: &str = "••••••";
+
+/// The prefix that reads the `.env` file and the app's environment.
+const PROCESS_ENV: &str = "process.env.";
+
+/// One place a variable is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Definition {
+    /// Where: "Request", "Folder Orders", "Environment Local", ….
+    pub source: SharedString,
+    /// The value as written, [`MASK`] for a secret, `None` when it's only
+    /// known once requests run.
+    pub value: Option<String>,
+}
+
+/// What a collection contributes to every request in it. Made once per
+/// reading of the collection.
+pub struct CollectionVars {
+    collection: Arc<Collection>,
+    /// Names set while requests run, with where, and the request that sets
+    /// them when it's a request.
+    set_later: BTreeMap<String, Vec<(SharedString, Option<PathBuf>)>>,
+    /// The names in the collection's `.env` file.
+    dotenv: Vec<String>,
+}
+
+impl CollectionVars {
+    pub fn new(collection: Arc<Collection>) -> Self {
+        let mut set_later: BTreeMap<String, Vec<(SharedString, Option<PathBuf>)>> = BTreeMap::new();
+        let mut add = |name: &str, source: String, request: Option<&Path>| {
+            let list = set_later.entry(name.to_owned()).or_default();
+            let entry = (SharedString::from(source), request.map(Path::to_path_buf));
+            if !list.contains(&entry) {
+                list.push(entry);
+            }
+        };
+        let mut defaults = |defaults: &Defaults, place: &str| {
+            for pair in enabled(&defaults.vars_post_response) {
+                add(&pair.name, format!("After each response in {place}"), None);
+            }
+            for script in [
+                &defaults.script_pre_request,
+                &defaults.script_post_response,
+                &defaults.tests,
+            ] {
+                for name in script_sets(script.as_deref().unwrap_or_default()) {
+                    add(&name, format!("Script in {place}"), None);
+                }
+            }
+        };
+        defaults(&collection.defaults, "the collection");
+        visit_folders(&collection.items, &mut |folder| {
+            defaults(&folder.defaults, &format!("folder {}", folder.name));
+        });
+        for (_, entry) in collection.requests() {
+            let request = &entry.request;
+            let path = Some(entry.path.as_path());
+            for pair in enabled(&request.vars_post_response) {
+                add(&pair.name, format!("After {}", request.name), path);
+            }
+            for script in [
+                &request.script_pre_request,
+                &request.script_post_response,
+                &request.tests,
+            ] {
+                for name in script_sets(script.as_deref().unwrap_or_default()) {
+                    add(&name, format!("Script in {}", request.name), path);
+                }
+            }
+        }
+        let dotenv = dotenv(&collection.root)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        Self {
+            collection,
+            set_later,
+            dotenv,
+        }
+    }
+}
+
+impl CollectionVars {
+    pub fn root(&self) -> &Path {
+        &self.collection.root
+    }
+}
+
+/// Calls `f` on every folder, outer folders first.
+fn visit_folders(items: &[Node], f: &mut impl FnMut(&Folder)) {
+    for node in items {
+        if let Node::Folder(folder) = node {
+            f(folder);
+            visit_folders(&folder.items, f);
+        }
+    }
+}
+
+/// The folders a request at `path` is in, outer first.
+fn folders_of<'a>(items: &'a [Node], path: &Path) -> Vec<&'a Folder> {
+    let mut chain = Vec::new();
+    let mut items = items;
+    'down: loop {
+        for node in items {
+            if let Node::Folder(folder) = node
+                && path.starts_with(&folder.path)
+            {
+                chain.push(folder);
+                items = &folder.items;
+                continue 'down;
+            }
+        }
+        return chain;
+    }
+}
+
+fn enabled(pairs: &[KeyValue]) -> impl Iterator<Item = &KeyValue> {
+    pairs.iter().filter(|p| p.enabled && !p.name.is_empty())
+}
+
+/// The names a script sets with `setVar("name", …)` or `setEnvVar("name", …)`.
+pub fn script_sets(script: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for call in ["setVar(", "setEnvVar("] {
+        let mut rest = script;
+        while let Some(at) = rest.find(call) {
+            rest = &rest[at + call.len()..];
+            let arg = rest.trim_start();
+            let Some(quote) = arg.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) else {
+                continue;
+            };
+            let arg = &arg[1..];
+            if let Some(end) = arg.find(quote) {
+                let name = &arg[..end];
+                if !name.is_empty() && !names.iter().any(|n| n == name) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// The variables one request can use.
+pub struct VarScope {
+    shared: Arc<CollectionVars>,
+    /// Every name with where it's set, highest priority first.
+    vars: BTreeMap<String, Vec<Definition>>,
+}
+
+impl VarScope {
+    /// The scope of the request at `path` (relative to the collection root),
+    /// as `request` now reads.
+    pub fn new(shared: Arc<CollectionVars>, path: &Path, request: &Request) -> Self {
+        let mut vars: BTreeMap<String, Vec<Definition>> = BTreeMap::new();
+        let mut add = |name: &str, source: SharedString, value: Option<String>| {
+            vars.entry(name.to_owned())
+                .or_default()
+                .push(Definition { source, value });
+        };
+        let collection = &shared.collection;
+        // Highest priority first: set while running, the request, its folders
+        // from the inside out, the environments, the collection.
+        // This request's own entries are taken from `request`, which may
+        // have edits not yet saved.
+        for (name, sources) in &shared.set_later {
+            for (source, from) in sources {
+                if from.as_deref() != Some(path) {
+                    add(name, source.clone(), None);
+                }
+            }
+        }
+        for pair in enabled(&request.vars_post_response) {
+            add(&pair.name, "After this request".into(), None);
+        }
+        for name in [
+            &request.script_pre_request,
+            &request.script_post_response,
+            &request.tests,
+        ]
+        .into_iter()
+        .flat_map(|s| script_sets(s.as_deref().unwrap_or_default()))
+        {
+            add(&name, "Script in this request".into(), None);
+        }
+        for pair in enabled(&request.vars_pre_request) {
+            add(&pair.name, "Request".into(), Some(pair.value.clone()));
+        }
+        for folder in folders_of(&collection.items, path).into_iter().rev() {
+            for pair in enabled(&folder.defaults.vars_pre_request) {
+                let source = format!("Folder {}", folder.name).into();
+                add(&pair.name, source, Some(pair.value.clone()));
+            }
+        }
+        for env in &collection.environments {
+            for var in env.variables.iter().filter(|v| v.enabled) {
+                let value = if var.secret {
+                    MASK.to_owned()
+                } else {
+                    var.value.clone()
+                };
+                add(
+                    &var.name,
+                    format!("Environment {}", env.name).into(),
+                    Some(value),
+                );
+            }
+        }
+        for pair in enabled(&collection.defaults.vars_pre_request) {
+            add(&pair.name, "Collection".into(), Some(pair.value.clone()));
+        }
+        Self { shared, vars }
+    }
+
+    /// Where `name` is set, highest priority first. Empty when it isn't.
+    pub fn definitions(&self, name: &str) -> Vec<Definition> {
+        if let Some(key) = name.strip_prefix(PROCESS_ENV) {
+            let source = if self.shared.dotenv.iter().any(|n| n == key) {
+                ".env file"
+            } else if std::env::var_os(key).is_some() {
+                "App environment"
+            } else {
+                return Vec::new();
+            };
+            return vec![Definition {
+                source: source.into(),
+                value: Some(MASK.to_owned()),
+            }];
+        }
+        self.vars.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn is_known(&self, name: &str) -> bool {
+        !self.definitions(name).is_empty()
+    }
+
+    /// The names that complete `typed`: those starting with it first, then
+    /// those containing it, case ignored. With each, the definition that
+    /// wins.
+    pub fn complete(&self, typed: &str) -> Vec<(String, Definition)> {
+        let typed = typed.to_lowercase();
+        let dotenv = self
+            .shared
+            .dotenv
+            .iter()
+            .map(|n| format!("{PROCESS_ENV}{n}"));
+        let names: Vec<String> = self.vars.keys().cloned().chain(dotenv).collect();
+        let mut starts = Vec::new();
+        let mut contains = Vec::new();
+        let mut seen = HashSet::new();
+        for name in names {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let lower = name.to_lowercase();
+            if lower.starts_with(&typed) {
+                starts.push(name);
+            } else if lower.contains(&typed) {
+                contains.push(name);
+            }
+        }
+        starts
+            .into_iter()
+            .chain(contains)
+            .filter_map(|name| {
+                let defs = self.definitions(&name);
+                let winner = defs
+                    .iter()
+                    .find(|d| d.value.is_some())
+                    .or(defs.first())?
+                    .clone();
+                Some((name, winner))
+            })
+            .collect()
+    }
+}
+
+/// The colours of placeholders in `text`: known names in the variable
+/// colour, unknown ones also underlined.
+pub fn decorations(text: &str, scope: &VarScope, cx: &App) -> Vec<TextDecoration> {
+    let variable = theme::colors(cx).variable;
+    let warning = cx.theme().warning;
+    placeholders(text)
+        .into_iter()
+        .map(|p| {
+            let style = if scope.is_known(&p.name) {
+                known_style(variable)
+            } else {
+                unknown_style(variable, warning)
+            };
+            TextDecoration::new(p.range, style)
+        })
+        .collect()
+}
+
+fn known_style(color: Hsla) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(color),
+        ..HighlightStyle::default()
+    }
+}
+
+fn unknown_style(color: Hsla, warning: Hsla) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(color),
+        underline: Some(UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(warning),
+            wavy: true,
+        }),
+        ..HighlightStyle::default()
+    }
+}
+
+/// A value on one line, shortened for menus.
+pub fn short_value(value: &str) -> String {
+    const MAX: usize = 48;
+    let line: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if line.chars().count() > MAX {
+        let cut: String = line.chars().take(MAX - 1).collect();
+        format!("{cut}…")
+    } else {
+        line
+    }
+}
+
+/// The hover text for a variable, as Markdown.
+pub fn hover_markdown(name: &str, scope: &VarScope) -> String {
+    let defs = scope.definitions(name);
+    let mut text = format!("**{name}**\n\n");
+    if defs.is_empty() {
+        text.push_str("Not defined");
+        return text;
+    }
+    for (ix, def) in defs.iter().enumerate() {
+        let value = def.value.as_deref().map_or_else(
+            || "set while running".to_owned(),
+            |v| format!("`{}`", short_value(v)),
+        );
+        let note = if ix > 0 && def.value.is_some() && defs[..ix].iter().any(|d| d.value.is_some())
+        {
+            " (overridden)"
+        } else {
+            ""
+        };
+        let _ = writeln!(text, "- {}: {value}{note}", def.source);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use butter_core::model::KeyValue;
+
+    #[test]
+    fn script_calls_name_variables() {
+        let script = r#"
+            vars.setVar("token", res.body.token);
+            vars.setVar( 'userId' , 1);
+            vars.setEnvVar(`region`, "eu");
+            vars.setVar(name, 1);
+            vars.setVar("token", 2);
+        "#;
+        assert_eq!(script_sets(script), ["token", "userId", "region"]);
+    }
+
+    fn shop() -> (Arc<CollectionVars>, Arc<Collection>) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../butter-core/tests/fixtures/collections/shop-butter");
+        let collection = Arc::new(Collection::open(root).unwrap());
+        (
+            Arc::new(CollectionVars::new(Arc::clone(&collection))),
+            collection,
+        )
+    }
+
+    fn request(collection: &Collection, path: &str) -> Request {
+        collection
+            .requests()
+            .into_iter()
+            .find(|(_, e)| e.path == Path::new(path))
+            .unwrap()
+            .1
+            .request
+            .clone()
+    }
+
+    fn sources(scope: &VarScope, name: &str) -> Vec<(String, Option<String>)> {
+        scope
+            .definitions(name)
+            .into_iter()
+            .map(|d| (d.source.to_string(), d.value))
+            .collect()
+    }
+
+    #[test]
+    fn every_place_a_name_is_set_is_listed_by_priority() {
+        let (vars, collection) = shop();
+        let path = Path::new("orders/list-orders.butter");
+        let mut list = request(&collection, "orders/list-orders.butter");
+        list.vars_pre_request.push(KeyValue::new("pageSize", "10"));
+        let scope = VarScope::new(vars, path, &list);
+        assert_eq!(
+            sources(&scope, "pageSize"),
+            [
+                ("Request".into(), Some("10".into())),
+                ("Folder Orders".into(), Some("20".into())),
+                ("Collection".into(), Some("50".into())),
+            ]
+        );
+        // Secrets are never shown; values known only once requests run say so.
+        assert_eq!(
+            sources(&scope, "password"),
+            [
+                ("Environment local".into(), Some("dev-pass".into())),
+                ("Environment Staging".into(), Some(MASK.into())),
+            ]
+        );
+        assert_eq!(sources(&scope, "token"), [("After Log in".into(), None)]);
+        assert!(!scope.is_known("nope"));
+        // Disabled variables don't count.
+        assert!(!scope.is_known("debug"));
+    }
+
+    #[test]
+    fn a_request_s_own_response_variables_come_from_its_edits() {
+        let (vars, collection) = shop();
+        let path = Path::new("auth/login.butter");
+        let mut login = request(&collection, "auth/login.butter");
+        login.vars_post_response.clear();
+        let scope = VarScope::new(Arc::clone(&vars), path, &login);
+        assert!(!scope.is_known("token"));
+        // Other requests still see it.
+        let health = request(&collection, "health.butter");
+        let scope = VarScope::new(vars, Path::new("health.butter"), &health);
+        assert!(scope.is_known("token"));
+    }
+
+    #[test]
+    fn completion_puts_names_starting_with_the_text_first() {
+        let (vars, collection) = shop();
+        let health = request(&collection, "health.butter");
+        let scope = VarScope::new(vars, Path::new("health.butter"), &health);
+        let names: Vec<String> = scope.complete("e").into_iter().map(|(n, _)| n).collect();
+        // Nothing starts with "e"; every name containing it follows.
+        assert!(names.contains(&"username".to_owned()), "{names:?}");
+        assert!(names.contains(&"pageSize".to_owned()), "{names:?}");
+        let names: Vec<String> = scope.complete("p").into_iter().map(|(n, _)| n).collect();
+        assert_eq!(&names[..2], ["pageSize", "password"]);
+        assert!(names[2..].contains(&"apiVersion".to_owned()));
+    }
+
+    #[test]
+    fn long_values_are_cut_on_one_line() {
+        assert_eq!(short_value("a\nb"), "a b");
+        let long = "x".repeat(60);
+        assert_eq!(short_value(&long).chars().count(), 48);
+        assert!(short_value(&long).ends_with('…'));
+    }
+}

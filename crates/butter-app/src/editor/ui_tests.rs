@@ -640,3 +640,217 @@ fn the_bracket_beside_the_caret_and_its_match_are_framed(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_eq!(cx.read_entity(&code, |c, _| c.framed()), Some((7, 0)));
 }
+
+// ----- Variables and suggestions -----
+
+use crate::var_input::VarInput;
+
+impl Fixture {
+    fn url_var_input(&self, cx: &mut VisualTestContext) -> Entity<VarInput> {
+        let view = self.view(cx);
+        cx.read_entity(&view, |v, _| v.url_field())
+    }
+
+    fn menu(field: &Entity<VarInput>, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.read_entity(field, |v, _| v.menu_labels())
+    }
+}
+
+#[gpui::test]
+fn braces_in_the_url_offer_the_variables_in_scope(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.type_in_url("&size={{pag", cx);
+    let field = f.url_var_input(cx);
+    assert_eq!(Fixture::menu(&field, cx), ["pageSize"]);
+    // Enter takes the entry and closes the braces.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(Fixture::menu(&field, cx), Vec::<String>::new());
+    assert_eq!(
+        f.draft(cx).url,
+        "{{baseUrl}}/orders?status=open&size={{pageSize}}"
+    );
+    // Typing narrows the list; Escape closes it and leaves the text.
+    cx.simulate_input("{{");
+    cx.run_until_parked();
+    let all = Fixture::menu(&field, cx);
+    for name in ["baseUrl", "pageSize", "status", "token", "username"] {
+        assert!(all.iter().any(|n| n == name), "{name} missing from {all:?}");
+    }
+    cx.simulate_input("TOK");
+    cx.run_until_parked();
+    assert_eq!(Fixture::menu(&field, cx), ["token"]);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(Fixture::menu(&field, cx), Vec::<String>::new());
+    assert!(f.draft(cx).url.ends_with("{{TOK"));
+}
+
+#[gpui::test]
+fn known_variables_are_coloured_and_unknown_ones_underlined(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.type_in_url("&x={{nope}}", cx);
+    let input = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.url_input())
+    };
+    let marks: Vec<(String, bool)> = cx.read_entity(&input, |state, _| {
+        let text = state.value();
+        state
+            .decorations()
+            .iter()
+            .map(|d| {
+                (
+                    text[d.range.clone()].to_owned(),
+                    d.style.underline.is_some(),
+                )
+            })
+            .collect()
+    });
+    assert_eq!(
+        marks,
+        [
+            ("{{baseUrl}}".to_owned(), false),
+            ("{{nope}}".to_owned(), true)
+        ]
+    );
+}
+
+#[gpui::test]
+fn resting_on_a_variable_shows_where_it_is_set(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    let field = f.url_var_input(cx);
+    let input = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.url_input())
+    };
+    let at = cx
+        .read_entity(&input, |state, _| state.range_to_bounds(&(2..9)))
+        .expect("the URL is laid out")
+        .center();
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+    assert_eq!(
+        cx.read_entity(&field, |v, _| v.hovered_name().map(str::to_owned)),
+        None
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_entity(&field, |v, _| v.hovered_name().map(str::to_owned)),
+        Some("baseUrl".to_owned())
+    );
+    // Moving off the variable hides it.
+    let off = cx
+        .read_entity(&input, |state, _| state.range_to_bounds(&(13..15)))
+        .unwrap()
+        .center();
+    cx.simulate_mouse_move(off, None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_entity(&field, |v, _| v.hovered_name().map(str::to_owned)),
+        None
+    );
+}
+
+#[gpui::test]
+fn header_names_and_values_are_suggested(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.section(Section::Headers, cx);
+    let table = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.table_for_test(2))
+    };
+    let row = cx.read_entity(&table, |t, _| t.row_count() - 1);
+    let (name, value) = cx.read_entity(&table, |t, _| (t.cell(row, false), t.cell(row, true)));
+    let (name_cell, value_cell) = cx.read_entity(&table, |t, _| {
+        (t.cell_view(row, false), t.cell_view(row, true))
+    });
+    let focus = cx.read_entity(&name, gpui::Focusable::focus_handle);
+    Fixture::type_into(&focus, "content-t", cx);
+    assert_eq!(Fixture::menu(&name_cell, cx), ["Content-Type"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_entity(&name, |s, _| s.value().to_string()),
+        "Content-Type"
+    );
+    // Values follow the name.
+    let focus = cx.read_entity(&value, gpui::Focusable::focus_handle);
+    Fixture::type_into(&focus, "json", cx);
+    let values = Fixture::menu(&value_cell, cx);
+    assert_eq!(values[0], "application/json");
+    assert!(values.iter().all(|v| v.contains("json")), "{values:?}");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let headers = f.draft(cx).headers.clone();
+    assert_eq!(
+        headers.last(),
+        Some(&KeyValue::new("Content-Type", "application/json"))
+    );
+}
+
+#[gpui::test]
+fn a_variable_typed_in_the_vars_table_can_be_used_at_once(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.section(Section::Vars, cx);
+    let table = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.table_for_test(3))
+    };
+    let (name, value) = cx.read_entity(&table, |t, _| (t.cell(0, false), t.cell(0, true)));
+    let focus = cx.read_entity(&name, gpui::Focusable::focus_handle);
+    Fixture::type_into(&focus, "region", cx);
+    let focus = cx.read_entity(&value, gpui::Focusable::focus_handle);
+    Fixture::type_into(&focus, "eu-west", cx);
+    f.type_in_url("?r={{reg", cx);
+    let field = f.url_var_input(cx);
+    assert_eq!(Fixture::menu(&field, cx), ["region"]);
+}
+
+#[gpui::test]
+fn the_body_editor_completes_variables(cx: &mut TestAppContext) {
+    use crate::body_editor::Kind;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.section(Section::Body, cx);
+    let (body, _, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::Json, window, cx));
+    cx.run_until_parked();
+    let code = cx.read_entity(&body, |b, _| b.code().unwrap());
+    let handle = cx.read_entity(&code, CodeEditor::focus_handle);
+    Fixture::type_into(&handle, r#""size": {{pag"#, cx);
+    let state = cx.read_entity(&code, |c, _| c.state().clone());
+    let items: Vec<String> = cx.read_entity(&state, |s, _| {
+        let menu = s.completion_menu_state();
+        assert!(menu.open);
+        menu.items.iter().map(|i| i.label.clone()).collect()
+    });
+    assert_eq!(items, ["pageSize"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_entity(&code, CodeEditor::text),
+        r#""size": {{pageSize}}"#
+    );
+}
+
+#[gpui::test]
+fn focusing_the_url_selects_it_to_type_over(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    let view = f.view(cx);
+    view.update_in(cx, RequestView::focus_url);
+    cx.run_until_parked();
+    cx.simulate_input("{{baseUrl}}/health");
+    cx.run_until_parked();
+    assert_eq!(f.draft(cx).url, "{{baseUrl}}/health");
+}

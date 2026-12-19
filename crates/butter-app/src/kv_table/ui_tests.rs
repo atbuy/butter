@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::Root;
 
-use super::{KvTable, KvTableEvent, Shape};
+use super::{KvTable, KvTableEvent, Options, Shape};
 
 struct Fixture {
     table: Entity<KvTable>,
@@ -26,7 +26,15 @@ fn open<'a>(
     let mut table = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         crate::theme::apply(crate::settings::Appearance::Dark, window, cx);
-        let t = cx.new(|cx| KvTable::new("t", shape, ["Name", "Value"], pairs, window, cx));
+        let t = cx.new(|cx| {
+            KvTable::new(
+                "t",
+                Options::new(shape, ["Name", "Value"]),
+                pairs,
+                window,
+                cx,
+            )
+        });
         let seen = changes.clone();
         cx.subscribe(&t, move |_, _, KvTableEvent::Changed, _| {
             seen.set(seen.get() + 1);

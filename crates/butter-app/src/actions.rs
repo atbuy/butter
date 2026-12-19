@@ -59,6 +59,8 @@ actions!(
         GoForward,
         /// Reformat the JSON body.
         FormatBody,
+        /// Put the caret in the shown request's URL, with the URL selected.
+        FocusUrl,
     ]
 );
 
@@ -75,6 +77,7 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-s", SaveRequest, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-l", FocusUrl, Some(WORKSPACE)),
         KeyBinding::new(
             "ctrl-shift-f",
             FormatBody,

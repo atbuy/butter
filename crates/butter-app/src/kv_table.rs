@@ -16,10 +16,13 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
+use crate::headers;
 use crate::theme;
+use crate::var_input::{Suggestion, VarInput};
+use crate::var_scope::VarScope;
 
 pub const ROW_HEIGHT: f32 = 32.0;
 
@@ -33,6 +36,40 @@ pub enum Shape {
     FixedNames,
 }
 
+/// What a table holds and helps with.
+pub struct Options {
+    pub shape: Shape,
+    /// Shown in empty name and value fields.
+    pub placeholders: [&'static str; 2],
+    /// The variables values can use, for colours, completion and hover.
+    pub vars: Option<Entity<VarScope>>,
+    /// Suggests header names and common values.
+    pub headers: bool,
+}
+
+impl Options {
+    pub fn new(shape: Shape, placeholders: [&'static str; 2]) -> Self {
+        Self {
+            shape,
+            placeholders,
+            vars: None,
+            headers: false,
+        }
+    }
+
+    #[must_use]
+    pub fn vars(mut self, vars: Entity<VarScope>) -> Self {
+        self.vars = Some(vars);
+        self
+    }
+
+    #[must_use]
+    pub fn headers(mut self) -> Self {
+        self.headers = true;
+        self
+    }
+}
+
 pub enum KvTableEvent {
     /// The pairs changed by an edit in the table.
     Changed,
@@ -41,6 +78,8 @@ pub enum KvTableEvent {
 struct Row {
     name: Entity<InputState>,
     value: Entity<InputState>,
+    name_cell: Entity<VarInput>,
+    value_cell: Entity<VarInput>,
     enabled: bool,
     _subscriptions: [Subscription; 2],
 }
@@ -58,6 +97,8 @@ pub struct KvTable {
     bulk: Option<(Entity<TextareaState>, Subscription)>,
     name_placeholder: SharedString,
     value_placeholder: SharedString,
+    vars: Option<Entity<VarScope>>,
+    headers: bool,
 }
 
 impl EventEmitter<KvTableEvent> for KvTable {}
@@ -65,21 +106,23 @@ impl EventEmitter<KvTableEvent> for KvTable {}
 impl KvTable {
     pub fn new(
         id: impl Into<SharedString>,
-        shape: Shape,
-        [name_placeholder, value_placeholder]: [&str; 2],
+        options: Options,
         pairs: &[KeyValue],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let [name_placeholder, value_placeholder] = options.placeholders;
         let mut this = Self {
             id: id.into(),
             title: SharedString::default(),
-            shape,
+            shape: options.shape,
             rows: Vec::new(),
             pairs: Vec::new(),
             bulk: None,
-            name_placeholder: name_placeholder.to_owned().into(),
-            value_placeholder: value_placeholder.to_owned().into(),
+            name_placeholder: name_placeholder.into(),
+            value_placeholder: value_placeholder.into(),
+            vars: options.vars,
+            headers: options.headers,
         };
         this.set_pairs(pairs, window, cx);
         this
@@ -147,9 +190,49 @@ impl KvTable {
             })
         };
         let subscriptions = [watch(&name, cx), watch(&value, cx)];
+        let readonly = self.shape == Shape::FixedNames;
+        let name_suggest = self.headers.then(|| -> crate::var_input::Suggest {
+            std::rc::Rc::new(|text: &str, _: &App| {
+                headers::matching(headers::NAMES, text)
+                    .into_iter()
+                    .map(Suggestion::plain)
+                    .collect()
+            })
+        });
+        let value_suggest = self.headers.then(|| -> crate::var_input::Suggest {
+            let name = name.clone();
+            std::rc::Rc::new(move |text: &str, cx: &App| {
+                let list = headers::values(&name.read(cx).value());
+                headers::matching(list, text)
+                    .into_iter()
+                    .map(Suggestion::plain)
+                    .collect()
+            })
+        });
+        let name_cell = cx.new(|cx| {
+            let mut cell = VarInput::new(name.clone(), None, window, cx)
+                .plain()
+                .small();
+            cell.set_readonly(readonly);
+            match name_suggest {
+                Some(suggest) => cell.suggest(suggest),
+                None => cell,
+            }
+        });
+        let value_cell = cx.new(|cx| {
+            let cell = VarInput::new(value.clone(), self.vars.clone(), window, cx)
+                .plain()
+                .small();
+            match value_suggest {
+                Some(suggest) => cell.suggest(suggest),
+                None => cell,
+            }
+        });
         Row {
             name,
             value,
+            name_cell,
+            value_cell,
             enabled: true,
             _subscriptions: subscriptions,
         }
@@ -249,6 +332,16 @@ impl KvTable {
     }
 
     #[cfg(test)]
+    pub fn cell_view(&self, row: usize, value: bool) -> Entity<VarInput> {
+        let row = &self.rows[row];
+        if value {
+            row.value_cell.clone()
+        } else {
+            row.name_cell.clone()
+        }
+    }
+
+    #[cfg(test)]
     pub fn bulk_input(&self) -> Option<Entity<TextareaState>> {
         self.bulk.as_ref().map(|(input, _)| input.clone())
     }
@@ -296,19 +389,14 @@ impl KvTable {
                     .border_r_1()
                     .border_color(border)
                     .when(!row.enabled, |d| d.opacity(0.55))
-                    .child(
-                        Input::new(&row.name)
-                            .appearance(false)
-                            .small()
-                            .readonly(!free),
-                    ),
+                    .child(row.name_cell.clone()),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .when(!row.enabled, |d| d.opacity(0.55))
-                    .child(Input::new(&row.value).appearance(false).small()),
+                    .child(row.value_cell.clone()),
             )
             .child(
                 div()

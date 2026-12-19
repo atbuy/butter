@@ -1,18 +1,30 @@
 //! A multi-line code field for bodies: syntax colours, line numbers,
 //! brackets and quotes closed as they are typed, the bracket matching the one
-//! at the caret framed, and JSON formatting.
+//! at the caret framed, and JSON formatting. Given the request's variables,
+//! it also colours `{{variables}}`, completes their names after `{{` and
+//! shows where one is set when the pointer rests on it.
 
+use std::rc::Rc;
+
+use anyhow::Result;
+use butter_core::vars::{open_placeholder, placeholders};
 use gpui::AppContext as _;
 use gpui::{
     App, Context, Entity, EventEmitter, Focusable as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::input::{
-    Editor, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection,
-    RangeDecorationStyle,
+    CompletionProvider, Editor, EditorState, HoverProvider, InputEvent, RangeDecoration,
+    RangeDecorationCollection, RangeDecorationStyle, TextDecorationCollection,
+};
+use gpui_component::{Rope, RopeExt as _};
+use lsp_types::{
+    CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
+    Documentation, Hover, HoverContents, MarkupContent, MarkupKind, TextEdit,
 };
 
 use crate::theme;
+use crate::var_scope::{self, VarScope, short_value};
 
 pub enum CodeEditorEvent {
     /// The text was edited.
@@ -26,7 +38,9 @@ pub struct CodeEditor {
     brackets: RangeDecorationCollection,
     /// The bracket pair last framed, to skip redrawing when it hasn't moved.
     framed: Option<(usize, usize)>,
-    _subscriptions: [Subscription; 2],
+    /// The request's variables, and the colours of the placeholders.
+    vars: Option<(Entity<VarScope>, TextDecorationCollection)>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<CodeEditorEvent> for CodeEditor {}
@@ -37,6 +51,7 @@ impl CodeEditor {
     pub fn new(
         language: &'static str,
         text: &str,
+        scope: Option<Entity<VarScope>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -50,20 +65,48 @@ impl CodeEditor {
         let brackets = state.update(cx, |state, cx| {
             state.create_range_decorations_collection(Vec::new(), cx)
         });
-        let edits = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
+        let edits = cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.colour_variables(cx);
                 cx.emit(CodeEditorEvent::Changed);
             }
         });
         // The caret moving re-renders the editor: look for brackets then.
         let caret = cx.observe(&state, |this: &mut Self, _, cx| this.frame_brackets(cx));
-        Self {
+        let mut subscriptions = vec![edits, caret];
+        let vars = scope.map(|scope| {
+            state.update(cx, |state, _| {
+                let lsp = state.lsp_mut();
+                lsp.completion_provider = Some(Rc::new(VarCompletions(scope.clone())));
+                lsp.hover_provider = Some(Rc::new(VarHover(scope.clone())));
+            });
+            let colours = state.update(cx, |state, cx| {
+                state.create_decorations_collection(Vec::new(), cx)
+            });
+            subscriptions.push(cx.observe(&scope, |this: &mut Self, _, cx| {
+                this.colour_variables(cx);
+            }));
+            (scope, colours)
+        });
+        let mut this = Self {
             state,
             language,
             brackets,
             framed: None,
-            _subscriptions: [edits, caret],
-        }
+            vars,
+            _subscriptions: subscriptions,
+        };
+        this.colour_variables(cx);
+        this
+    }
+
+    fn colour_variables(&mut self, cx: &mut Context<Self>) {
+        let Some((scope, colours)) = &self.vars else {
+            return;
+        };
+        let text = self.state.read(cx).value();
+        let decorations = var_scope::decorations(&text, scope.read(cx), cx);
+        colours.set(decorations, cx);
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -76,6 +119,7 @@ impl CodeEditor {
         if self.text(cx) != text {
             self.state
                 .update(cx, |state, cx| state.set_value(text.to_owned(), window, cx));
+            self.colour_variables(cx);
         }
     }
 
@@ -125,6 +169,102 @@ impl CodeEditor {
     #[cfg(test)]
     pub fn framed(&self) -> Option<(usize, usize)> {
         self.framed
+    }
+
+    #[cfg(test)]
+    pub fn state(&self) -> &Entity<EditorState> {
+        &self.state
+    }
+}
+
+/// The line holding byte `offset`, as text, and where it starts.
+fn line_at(text: &Rope, offset: usize) -> (String, usize) {
+    let row = text.offset_to_point(offset).row;
+    (
+        text.slice_line(row).to_string(),
+        text.line_start_offset(row),
+    )
+}
+
+/// Variable names after `{{`.
+struct VarCompletions(Entity<VarScope>);
+
+impl CompletionProvider for VarCompletions {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: CompletionContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<CompletionResponse>> {
+        let (line, start) = line_at(text, offset);
+        let Some(open) = open_placeholder(&line, offset - start) else {
+            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+        };
+        let range = lsp_types::Range::new(
+            text.offset_to_position(start + open.replace.start),
+            text.offset_to_position(start + open.replace.end),
+        );
+        let items = self
+            .0
+            .read(cx)
+            .complete(&line[open.typed])
+            .into_iter()
+            .map(|(name, def)| CompletionItem {
+                kind: Some(CompletionItemKind::VARIABLE),
+                detail: Some(
+                    def.value
+                        .as_deref()
+                        .map_or_else(|| "set while running".to_owned(), short_value),
+                ),
+                documentation: Some(Documentation::String(def.source.to_string())),
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                    range,
+                    new_text: format!("{name}}}}}"),
+                })),
+                label: name,
+                ..CompletionItem::default()
+            })
+            .collect();
+        Task::ready(Ok(CompletionResponse::Array(items)))
+    }
+
+    fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
+        !new_text.is_empty()
+            && new_text
+                .chars()
+                .all(|c| c == '{' || c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '$'))
+    }
+}
+
+/// Where the variable under the pointer is set.
+struct VarHover(Entity<VarScope>);
+
+impl HoverProvider for VarHover {
+    fn hover(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Option<Hover>>> {
+        let (line, start) = line_at(text, offset);
+        let at = offset - start;
+        let hover = placeholders(&line)
+            .into_iter()
+            .find(|p| p.range.start <= at && at < p.range.end)
+            .map(|p| Hover {
+                contents: HoverContents::Markup(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: var_scope::hover_markdown(&p.name, self.0.read(cx)),
+                }),
+                range: Some(lsp_types::Range::new(
+                    text.offset_to_position(start + p.range.start),
+                    text.offset_to_position(start + p.range.end),
+                )),
+            });
+        Task::ready(Ok(hover))
     }
 }
 

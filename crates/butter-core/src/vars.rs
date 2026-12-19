@@ -28,6 +28,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::collection::{Collection, Folder};
@@ -385,20 +386,102 @@ pub fn environment_layer(env: &Environment, secrets: &dyn SecretStore) -> Layer 
 /// The collection's `.env` file on top of the process environment.
 fn process_env(root: &Path) -> HashMap<String, String> {
     let mut values: HashMap<String, String> = std::env::vars().collect();
-    if let Ok(iter) = dotenvy::from_path_iter(root.join(".env")) {
-        for (key, value) in iter.flatten() {
-            values.insert(key, value);
-        }
-    }
+    values.extend(dotenv(root));
     values
+}
+
+/// The pairs in the collection's `.env` file, in file order. Empty when
+/// there is no such file or it can't be read.
+pub fn dotenv(root: &Path) -> Vec<(String, String)> {
+    dotenvy::from_path_iter(root.join(".env"))
+        .map(|iter| iter.flatten().collect())
+        .unwrap_or_default()
+}
+
+/// A `{{name}}` placeholder found in some text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placeholder {
+    /// The bytes of the whole placeholder, braces included.
+    pub range: Range<usize>,
+    /// The variable's name, without the spaces around it.
+    pub name: String,
+}
+
+/// The placeholders in `text`, found the way [`Variables::resolve`] finds
+/// them: `{{{name}}}` holds the placeholder `{{name}}`, and text between the
+/// braces that isn't a name (`{{ a b }}`) is not a placeholder.
+pub fn placeholders(text: &str) -> Vec<Placeholder> {
+    let mut found = Vec::new();
+    let mut base = 0;
+    while let Some(mut start) = text[base..].find("{{").map(|i| base + i) {
+        while text[start + 2..].starts_with('{') {
+            start += 1;
+        }
+        let Some(len) = text[start + 2..].find("}}") else {
+            break;
+        };
+        let end = start + 2 + len + 2;
+        let name = text[start + 2..start + 2 + len].trim();
+        if is_name(name) {
+            found.push(Placeholder {
+                range: start..end,
+                name: name.to_owned(),
+            });
+        }
+        base = end;
+    }
+    found
+}
+
+/// A placeholder being typed: `{{na` with the caret after `na`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPlaceholder {
+    /// The part of the name before the caret.
+    pub typed: Range<usize>,
+    /// What a chosen name followed by `}}` replaces: the typed part, the rest
+    /// of the name after the caret and the closing braces, if they are there.
+    pub replace: Range<usize>,
+}
+
+/// The placeholder the caret at byte `cursor` is in, while its name is being
+/// typed: after `{{` on the same line, with only name characters between.
+pub fn open_placeholder(text: &str, cursor: usize) -> Option<OpenPlaceholder> {
+    if cursor > text.len() || !text.is_char_boundary(cursor) {
+        return None;
+    }
+    let before = &text[..cursor];
+    let name_start = before
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_name_char(c))
+        .last()
+        .map_or(cursor, |(i, _)| i);
+    if !before[..name_start].ends_with("{{") {
+        return None;
+    }
+    let after = &text[cursor..];
+    let rest = after
+        .char_indices()
+        .find(|&(_, c)| !is_name_char(c))
+        .map_or(after.len(), |(i, _)| i);
+    let end = if after[rest..].starts_with("}}") {
+        cursor + rest + 2
+    } else {
+        cursor + rest
+    };
+    Some(OpenPlaceholder {
+        typed: name_start..cursor,
+        replace: name_start..end,
+    })
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '$')
 }
 
 /// Whether text between `{{` and `}}` is a variable name.
 fn is_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '$'))
+    !name.is_empty() && name.chars().all(is_name_char)
 }
 
 fn note(out: &mut Resolved, issue: Issue) {

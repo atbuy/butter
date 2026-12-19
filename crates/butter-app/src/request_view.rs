@@ -5,6 +5,7 @@
 //! [`RequestFile::set_request`], which changes only the lines that differ.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use butter_core::collection::RequestFile;
 use butter_core::model::{Body, KeyValue, Method, Request};
@@ -17,7 +18,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{
@@ -27,8 +28,10 @@ use gpui_component::{
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
 use crate::body_editor::{BodyEditor, BodyEditorEvent};
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
-use crate::kv_table::{KvTable, KvTableEvent, Shape};
+use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::theme;
+use crate::var_input::VarInput;
+use crate::var_scope::{CollectionVars, VarScope};
 
 /// The parts of a request, each on its own tab under the URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +117,10 @@ pub enum RequestViewEvent {
 
 pub struct RequestView {
     root: PathBuf,
+    /// What the collection gives the request's variables.
+    collection_vars: Arc<CollectionVars>,
+    /// The variables the request can use, shared by its fields.
+    scope: Entity<VarScope>,
     /// The file, relative to the collection root.
     path: PathBuf,
     /// The request as it is on disk.
@@ -127,6 +134,7 @@ pub struct RequestView {
     saving: bool,
     section: Section,
     url: Entity<InputState>,
+    url_field: Entity<VarInput>,
     /// One table per [`List`], in that order.
     tables: [Entity<KvTable>; 5],
     body: Entity<BodyEditor>,
@@ -140,12 +148,14 @@ impl EventEmitter<RequestViewEvent> for RequestView {}
 
 impl RequestView {
     pub fn new(
-        root: PathBuf,
+        collection_vars: Arc<CollectionVars>,
         path: PathBuf,
         request: Request,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let root = collection_vars.root().to_path_buf();
+        let scope = cx.new(|_| VarScope::new(Arc::clone(&collection_vars), &path, &request));
         let url = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Enter a URL")
@@ -160,36 +170,21 @@ impl RequestView {
                     }
                 }),
             ];
+        let url_field = cx.new(|cx| VarInput::new(url.clone(), Some(scope.clone()), window, cx));
         let tables = List::ALL.map(|list| {
-            let (shape, placeholders) = match list {
-                List::Path => (Shape::FixedNames, ["Name", "Value"]),
-                List::Headers => (Shape::Free, ["Header", "Value"]),
-                _ => (Shape::Free, ["Name", "Value"]),
-            };
-            let pairs = list.of(&request).clone();
-            let id = format!("{list:?}").to_lowercase();
-            let title = match list {
-                List::Query => "Query",
-                List::Path => "Path",
-                List::Headers => "",
-                List::VarsBefore => "Before the request",
-                List::VarsAfter => "From the response",
-            };
-            let table = cx.new(|cx| {
-                let mut table = KvTable::new(id, shape, placeholders, &pairs, window, cx);
-                table.set_title(title);
-                table
-            });
-            subscriptions.push(cx.subscribe_in(
-                &table,
-                window,
-                move |this, _, KvTableEvent::Changed, window, cx| {
-                    this.table_edited(list, window, cx);
-                },
-            ));
+            let (table, subscription) = Self::make_table(list, &request, &scope, window, cx);
+            subscriptions.push(subscription);
             table
         });
-        let body = cx.new(|cx| BodyEditor::new(root.clone(), request.body.clone(), window, cx));
+        let body = cx.new(|cx| {
+            BodyEditor::new(
+                root.clone(),
+                request.body.clone(),
+                scope.clone(),
+                window,
+                cx,
+            )
+        });
         subscriptions.push(cx.subscribe_in(
             &body,
             window,
@@ -204,7 +199,7 @@ impl RequestView {
                 Self::edited(cx);
             },
         ));
-        let auth = cx.new(|cx| AuthEditor::new(request.auth.clone(), window, cx));
+        let auth = cx.new(|cx| AuthEditor::new(request.auth.clone(), scope.clone(), window, cx));
         subscriptions.push(cx.subscribe_in(
             &auth,
             window,
@@ -228,6 +223,8 @@ impl RequestView {
         ));
         Self {
             root,
+            collection_vars,
+            scope,
             path,
             saved: request.clone(),
             draft: request,
@@ -236,6 +233,7 @@ impl RequestView {
             saving: false,
             section: Section::Params,
             url,
+            url_field,
             tables,
             body,
             auth,
@@ -264,6 +262,11 @@ impl RequestView {
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn url_field(&self) -> Entity<VarInput> {
+        self.url_field.clone()
     }
 
     #[cfg(test)]
@@ -298,6 +301,44 @@ impl RequestView {
         !same_content(&self.draft, &self.saved)
     }
 
+    /// The table for `list`, and its subscription.
+    fn make_table(
+        list: List,
+        request: &Request,
+        scope: &Entity<VarScope>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<KvTable>, Subscription) {
+        let options = match list {
+            List::Path => Options::new(Shape::FixedNames, ["Name", "Value"]),
+            List::Headers => Options::new(Shape::Free, ["Header", "Value"]).headers(),
+            _ => Options::new(Shape::Free, ["Name", "Value"]),
+        }
+        .vars(scope.clone());
+        let pairs = list.of(request).clone();
+        let id = format!("{list:?}").to_lowercase();
+        let title = match list {
+            List::Query => "Query",
+            List::Path => "Path",
+            List::Headers => "",
+            List::VarsBefore => "Before the request",
+            List::VarsAfter => "From the response",
+        };
+        let table = cx.new(|cx| {
+            let mut table = KvTable::new(id, options, &pairs, window, cx);
+            table.set_title(title);
+            table
+        });
+        let subscription = cx.subscribe_in(
+            &table,
+            window,
+            move |this, _, KvTableEvent::Changed, window, cx| {
+                this.table_edited(list, window, cx);
+            },
+        );
+        (table, subscription)
+    }
+
     /// The file was renamed or moved.
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let folder = self
@@ -307,7 +348,30 @@ impl RequestView {
             .map_or_else(PathBuf::new, Path::to_path_buf);
         self.docs.update(cx, |docs, _| docs.set_folder(folder));
         self.path = path;
+        self.update_scope(cx);
         cx.notify();
+    }
+
+    /// Puts the caret in the URL, with the URL selected to type over.
+    pub fn focus_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.url.focus_handle(cx);
+        window.focus(&focus, cx);
+        self.url.update(cx, |url, cx| url.select_all(window, cx));
+    }
+
+    /// The collection as read again: its variables may have changed.
+    pub fn set_collection_vars(&mut self, vars: Arc<CollectionVars>, cx: &mut Context<Self>) {
+        self.collection_vars = vars;
+        self.update_scope(cx);
+    }
+
+    /// Works out the variables again, after the request's own changed.
+    fn update_scope(&mut self, cx: &mut Context<Self>) {
+        let scope = VarScope::new(Arc::clone(&self.collection_vars), &self.path, &self.draft);
+        self.scope.update(cx, |old, cx| {
+            *old = scope;
+            cx.notify();
+        });
     }
 
     /// The request as now read from disk. Without unsaved edits it simply
@@ -344,6 +408,7 @@ impl RequestView {
         for list in List::ALL {
             self.show_list(list, window, cx);
         }
+        self.update_scope(cx);
         let (body, auth, docs) = (
             self.draft.body.clone(),
             self.draft.auth.clone(),
@@ -397,6 +462,9 @@ impl RequestView {
         if list == List::Query {
             self.draft.url = url_with_query(&self.draft.url, &self.draft.query);
             self.show_url(window, cx);
+        }
+        if matches!(list, List::VarsBefore | List::VarsAfter) {
+            self.update_scope(cx);
         }
         Self::edited(cx);
     }
@@ -511,7 +579,7 @@ impl RequestView {
                         })
                     }),
             )
-            .child(div().flex_1().min_w_0().child(Input::new(&self.url)))
+            .child(div().flex_1().min_w_0().child(self.url_field.clone()))
             .child(Button::new("send").primary().label("Send").disabled(true))
     }
 

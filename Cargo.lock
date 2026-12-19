@@ -911,6 +911,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui_platform",
  "log",
+ "lsp-types",
  "notify",
  "serde",
  "serde_json",

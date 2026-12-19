@@ -20,8 +20,9 @@ use gpui_component::{
 use notify::Watcher as _;
 
 use crate::actions::{
-    self, CloseTab, CycleAppearance, GoBack, GoForward, NewCollection, NewFolder, NewRequest,
-    NextTab, OpenCollection, PreviousTab, Quit, ReopenClosedTab, SaveRequest, ToggleSidebar,
+    self, CloseTab, CycleAppearance, FocusUrl, GoBack, GoForward, NewCollection, NewFolder,
+    NewRequest, NextTab, OpenCollection, PreviousTab, Quit, ReopenClosedTab, SaveRequest,
+    ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, confirm_unsaved};
 use crate::paths::display_path;
@@ -350,6 +351,14 @@ impl Workspace {
     ) {
         if let Screen::Collection(open) = &self.screen {
             open.editor.update(cx, f);
+        }
+    }
+
+    fn on_focus_url(&mut self, _: &FocusUrl, window: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::Collection(open) = &self.screen
+            && let Some(view) = open.editor.read(cx).active_view().cloned()
+        {
+            view.update(cx, |view, cx| view.focus_url(window, cx));
         }
     }
 
@@ -858,6 +867,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_request))
             .on_action(cx.listener(Self::on_new_folder))
             .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_focus_url))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))

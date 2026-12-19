@@ -197,3 +197,51 @@ fn process_env_reads_the_collection_dotenv_file() {
         ["process.env.BUTTER_SURELY_UNSET_9F2"]
     );
 }
+
+#[test]
+fn placeholders_are_found_where_resolve_finds_them() {
+    use butter_core::vars::placeholders;
+    let text = "{{base}}/a/{{ id }}?q={{{x}}}&b={{not a name}}&c={{open";
+    let found: Vec<_> = placeholders(text)
+        .into_iter()
+        .map(|p| (&text[p.range], p.name))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("{{base}}", "base".to_owned()),
+            ("{{ id }}", "id".to_owned()),
+            ("{{x}}", "x".to_owned()),
+        ]
+    );
+    assert_eq!(placeholders("no braces"), []);
+}
+
+#[test]
+fn the_placeholder_being_typed_is_found_at_the_caret() {
+    use butter_core::vars::open_placeholder;
+    let at = |text: &str| {
+        let cursor = text.find('|').unwrap();
+        let text = text.replace('|', "");
+        open_placeholder(&text, cursor).map(|o| {
+            (
+                text[o.typed.clone()].to_owned(),
+                text[o.replace.clone()].to_owned(),
+            )
+        })
+    };
+    assert_eq!(at("x {{ba|"), Some(("ba".into(), "ba".into())));
+    assert_eq!(at("{{|}}"), Some((String::new(), "}}".into())));
+    assert_eq!(
+        at("{{ba|seUrl}}/x"),
+        Some(("ba".into(), "baseUrl}}".into()))
+    );
+    assert_eq!(
+        at("{{process.env.TO|"),
+        Some(("process.env.TO".into(), "process.env.TO".into()))
+    );
+    assert_eq!(at("{{a b|"), None);
+    assert_eq!(at("{a|"), None);
+    assert_eq!(at("{{a}}|"), None);
+    assert_eq!(at("é{{é|"), Some(("é".into(), "é".into())));
+}

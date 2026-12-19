@@ -13,12 +13,14 @@ use gpui::{
     Subscription, Window, div, px,
 };
 use gpui_component::button::Button;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::radio::{Radio, RadioGroup};
 use gpui_component::{Sizable as _, h_flex, v_flex};
 
 use crate::theme;
+use crate::var_input::VarInput;
+use crate::var_scope::VarScope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -99,10 +101,13 @@ pub enum AuthEditorEvent {
 struct Field {
     label: &'static str,
     input: Entity<InputState>,
+    cell: Entity<VarInput>,
 }
 
 pub struct AuthEditor {
     auth: Auth,
+    /// The request's variables, for the fields.
+    scope: Entity<VarScope>,
     stash: HashMap<Kind, Auth>,
     fields: Vec<Field>,
     subscriptions: Vec<Subscription>,
@@ -111,9 +116,15 @@ pub struct AuthEditor {
 impl EventEmitter<AuthEditorEvent> for AuthEditor {}
 
 impl AuthEditor {
-    pub fn new(auth: Auth, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        auth: Auth,
+        scope: Entity<VarScope>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
             auth,
+            scope,
             stash: HashMap::new(),
             fields: Vec::new(),
             subscriptions: Vec::new(),
@@ -176,18 +187,37 @@ impl AuthEditor {
             .iter()
             .zip(values)
             .map(|(&(label, secret), value)| {
+                let masked = secret && hides_a_secret(&value);
                 let input = cx.new(|cx| {
                     InputState::new(window, cx)
-                        .masked(secret)
+                        .masked(masked)
                         .default_value(value)
                 });
-                let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.fields_edited(cx);
-                    }
-                });
+                // Masking follows the text only when what it holds changes
+                // between a secret and a reference, so the show button keeps
+                // working while typing.
+                let mut hidden = masked;
+                let sub = cx.subscribe_in(
+                    &input,
+                    window,
+                    move |this, input, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let hide = secret && hides_a_secret(&input.read(cx).value());
+                            if hide != hidden {
+                                hidden = hide;
+                                input.update(cx, |i, cx| i.set_masked(hide, window, cx));
+                            }
+                            this.fields_edited(cx);
+                        }
+                    },
+                );
                 self.subscriptions.push(sub);
-                Field { label, input }
+                let scope = self.scope.clone();
+                let cell = cx.new(|cx| {
+                    let cell = VarInput::new(input.clone(), Some(scope), window, cx);
+                    if secret { cell.mask_toggle() } else { cell }
+                });
+                Field { label, input, cell }
             })
             .collect();
     }
@@ -240,6 +270,13 @@ impl AuthEditor {
     }
 }
 
+/// Whether a secret field's text is hidden: a literal secret is, a
+/// reference to a variable (`{{token}}`) isn't, since the variable keeps
+/// the secret.
+fn hides_a_secret(text: &str) -> bool {
+    !text.trim_start().starts_with("{{")
+}
+
 /// The values of the fields edited for `auth`, in field order.
 fn values(auth: &Auth) -> Vec<String> {
     match auth {
@@ -265,12 +302,10 @@ impl Render for AuthEditor {
                 .child(label)
         };
         let fields = self.fields.iter().map(|field| {
-            h_flex().gap_3().child(row(field.label)).child(
-                div()
-                    .flex_1()
-                    .max_w(px(520.0))
-                    .child(Input::new(&field.input).mask_toggle()),
-            )
+            h_flex()
+                .gap_3()
+                .child(row(field.label))
+                .child(div().flex_1().max_w(px(520.0)).child(field.cell.clone()))
         });
         let placement = match &self.auth {
             Auth::ApiKey { placement, .. } => Some(*placement),
