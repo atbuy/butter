@@ -3,6 +3,7 @@
 mod actions;
 mod assets;
 mod editor;
+mod kv_table;
 mod new_collection;
 mod paths;
 mod recent;

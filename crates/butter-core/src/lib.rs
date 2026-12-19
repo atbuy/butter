@@ -12,4 +12,5 @@ pub mod http;
 pub mod model;
 pub mod prepare;
 pub mod secrets;
+pub mod url_params;
 pub mod vars;

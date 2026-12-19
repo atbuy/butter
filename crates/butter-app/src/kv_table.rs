@@ -1,0 +1,488 @@
+//! An editable list of name/value pairs: query and path parameters,
+//! headers, variables.
+//!
+//! Each row has a switch to enable it, its name, its value, and a remove
+//! button. Typing in the blank row at the end adds a row. Bulk edit shows the
+//! whole list as text, one `name: value` per line, with `//` in front of the
+//! disabled ones.
+
+use butter_core::model::KeyValue;
+use gpui::AppContext as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    App, ClickEvent, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+
+use crate::theme;
+
+pub const ROW_HEIGHT: f32 = 32.0;
+
+/// What a table lets the person change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// Rows can be added, removed, renamed and switched off.
+    Free,
+    /// The names come from elsewhere (path parameters come from the URL):
+    /// only the values can be typed.
+    FixedNames,
+}
+
+pub enum KvTableEvent {
+    /// The pairs changed by an edit in the table.
+    Changed,
+}
+
+struct Row {
+    name: Entity<InputState>,
+    value: Entity<InputState>,
+    enabled: bool,
+    _subscriptions: [Subscription; 2],
+}
+
+pub struct KvTable {
+    id: SharedString,
+    /// Shown above the table, beside the bulk-edit switch.
+    title: SharedString,
+    shape: Shape,
+    rows: Vec<Row>,
+    /// The pairs as last reported, so a change that changes nothing (such as
+    /// the field reporting Enter) isn't reported again.
+    pairs: Vec<KeyValue>,
+    /// The text while bulk editing.
+    bulk: Option<(Entity<TextareaState>, Subscription)>,
+    name_placeholder: SharedString,
+    value_placeholder: SharedString,
+}
+
+impl EventEmitter<KvTableEvent> for KvTable {}
+
+impl KvTable {
+    pub fn new(
+        id: impl Into<SharedString>,
+        shape: Shape,
+        [name_placeholder, value_placeholder]: [&str; 2],
+        pairs: &[KeyValue],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            id: id.into(),
+            title: SharedString::default(),
+            shape,
+            rows: Vec::new(),
+            pairs: Vec::new(),
+            bulk: None,
+            name_placeholder: name_placeholder.to_owned().into(),
+            value_placeholder: value_placeholder.to_owned().into(),
+        };
+        this.set_pairs(pairs, window, cx);
+        this
+    }
+
+    pub fn set_title(&mut self, title: &str) {
+        self.title = title.to_owned().into();
+    }
+
+    pub fn pairs(&self) -> &[KeyValue] {
+        &self.pairs
+    }
+
+    /// Shows `pairs`, as when the request was changed elsewhere. Rows are
+    /// updated in place, so a field being typed in keeps its caret. Doesn't
+    /// report a change.
+    pub fn set_pairs(&mut self, pairs: &[KeyValue], window: &mut Window, cx: &mut Context<Self>) {
+        if self.pairs == pairs && self.rows.len() == self.wanted_rows(pairs.len()) {
+            return;
+        }
+        self.pairs = pairs.to_vec();
+        let wanted = self.wanted_rows(pairs.len());
+        self.rows.truncate(wanted);
+        while self.rows.len() < wanted {
+            let row = self.new_row(window, cx);
+            self.rows.push(row);
+        }
+        let blank = KeyValue::new("", "");
+        for (ix, row) in self.rows.iter_mut().enumerate() {
+            let pair = pairs.get(ix).unwrap_or(&blank);
+            row.enabled = pair.enabled;
+            for (input, text) in [(&row.name, &pair.name), (&row.value, &pair.value)] {
+                if input.read(cx).value() != text.as_str() {
+                    input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+                }
+            }
+        }
+        if let Some((bulk, _)) = &self.bulk {
+            let text = to_text(pairs);
+            if parse_text(&bulk.read(cx).value()) != pairs {
+                bulk.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Free tables keep a blank row at the end to type new pairs into.
+    fn wanted_rows(&self, pairs: usize) -> usize {
+        match self.shape {
+            Shape::Free => pairs + 1,
+            Shape::FixedNames => pairs,
+        }
+    }
+
+    fn new_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Row {
+        let name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(self.name_placeholder.clone()));
+        let value =
+            cx.new(|cx| InputState::new(window, cx).placeholder(self.value_placeholder.clone()));
+        let watch = |input: &Entity<InputState>, cx: &mut Context<Self>| {
+            cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.rows_edited(window, cx);
+                }
+            })
+        };
+        let subscriptions = [watch(&name, cx), watch(&value, cx)];
+        Row {
+            name,
+            value,
+            enabled: true,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The pairs as the rows now show them. The blank row at the end counts
+    /// once something is typed in it.
+    fn read_rows(&self, cx: &App) -> Vec<KeyValue> {
+        let mut pairs: Vec<KeyValue> = self
+            .rows
+            .iter()
+            .map(|row| KeyValue {
+                name: row.name.read(cx).value().to_string(),
+                value: row.value.read(cx).value().to_string(),
+                enabled: row.enabled,
+            })
+            .collect();
+        if self.shape == Shape::Free
+            && pairs
+                .last()
+                .is_some_and(|p| p.name.is_empty() && p.value.is_empty())
+        {
+            pairs.pop();
+        }
+        pairs
+    }
+
+    fn rows_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pairs = self.read_rows(cx);
+        // Typing in the blank row makes it a real one: add a new blank row.
+        if self.rows.len() < self.wanted_rows(pairs.len()) {
+            let row = self.new_row(window, cx);
+            self.rows.push(row);
+        }
+        self.report(pairs, cx);
+    }
+
+    fn report(&mut self, pairs: Vec<KeyValue>, cx: &mut Context<Self>) {
+        if pairs != self.pairs {
+            self.pairs = pairs;
+            cx.emit(KvTableEvent::Changed);
+        }
+        cx.notify();
+    }
+
+    fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get_mut(ix) else {
+            return;
+        };
+        row.enabled = !row.enabled;
+        let pairs = self.read_rows(cx);
+        self.report(pairs, cx);
+    }
+
+    fn remove(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.pairs.len() {
+            self.rows.remove(ix);
+            let pairs = self.read_rows(cx);
+            self.report(pairs, cx);
+        }
+    }
+
+    /// Switches between rows and text.
+    pub fn toggle_bulk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bulk.take().is_some() {
+            let pairs = self.pairs.clone();
+            self.pairs.clear();
+            self.set_pairs(&pairs, window, cx);
+            return;
+        }
+        let text = to_text(&self.pairs);
+        let input = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).auto_grow(4, 24);
+            state.set_value(text, window, cx);
+            state
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, input, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let pairs = parse_text(&input.read(cx).value());
+                this.report(pairs, cx);
+            }
+        });
+        let focus = input.focus_handle(cx);
+        window.focus(&focus, cx);
+        self.bulk = Some((input, subscription));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn cell(&self, row: usize, value: bool) -> Entity<InputState> {
+        let row = &self.rows[row];
+        if value {
+            row.value.clone()
+        } else {
+            row.name.clone()
+        }
+    }
+
+    #[cfg(test)]
+    pub fn bulk_input(&self) -> Option<Entity<TextareaState>> {
+        self.bulk.as_ref().map(|(input, _)| input.clone())
+    }
+
+    #[cfg(test)]
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn render_row(&self, ix: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().border;
+        let blank = ix >= self.pairs.len();
+        let free = self.shape == Shape::Free;
+        let group: SharedString = format!("{}-row-{ix}", self.id).into();
+        h_flex()
+            .id((self.id.clone(), ix))
+            .group(group.clone())
+            .h(px(ROW_HEIGHT))
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .w(px(32.0))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .debug_selector({
+                        let id = self.id.clone();
+                        move || format!("{id}-toggle-{ix}")
+                    })
+                    .when(!blank, |d| {
+                        d.child(
+                            Checkbox::new((self.id.clone(), ix))
+                                .checked(row.enabled)
+                                .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                                    this.toggle(ix, cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(220.0))
+                    .flex_none()
+                    .border_r_1()
+                    .border_color(border)
+                    .when(!row.enabled, |d| d.opacity(0.55))
+                    .child(
+                        Input::new(&row.name)
+                            .appearance(false)
+                            .small()
+                            .readonly(!free),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(!row.enabled, |d| d.opacity(0.55))
+                    .child(Input::new(&row.value).appearance(false).small()),
+            )
+            .child(
+                div()
+                    .w(px(32.0))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .debug_selector({
+                        let id = self.id.clone();
+                        move || format!("{id}-remove-{ix}")
+                    })
+                    .when(free && !blank, |d| {
+                        d.child(
+                            div()
+                                .invisible()
+                                .group_hover(group, gpui::Styled::visible)
+                                .child(
+                                    Button::new((
+                                        SharedString::from(format!("{}-remove", self.id)),
+                                        ix,
+                                    ))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _, cx| {
+                                            this.remove(ix, cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                    }),
+            )
+    }
+}
+
+impl Render for KvTable {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let secondary = theme::colors(cx).text_secondary;
+        let border = theme.border;
+        let radius = theme.radius;
+        let free = self.shape == Shape::Free;
+        let bulk = self.bulk.as_ref().map(|(input, _)| input.clone());
+        let toggle = Button::new(SharedString::from(format!("{}-bulk", self.id)))
+            .ghost()
+            .xsmall()
+            .label(if bulk.is_some() {
+                "Key/value"
+            } else {
+                "Bulk edit"
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_bulk(window, cx)));
+        let body = match bulk {
+            Some(input) => div()
+                .font_family("JetBrains Mono")
+                .text_size(px(12.5))
+                .child(Textarea::new(&input))
+                .into_any_element(),
+            None => v_flex()
+                .border_1()
+                .border_color(border)
+                .rounded(radius)
+                .overflow_hidden()
+                .children(
+                    self.rows
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, row)| self.render_row(ix, row, cx).into_any_element())
+                        .collect::<Vec<_>>(),
+                )
+                .into_any_element(),
+        };
+        let header = !self.title.is_empty() || free;
+        v_flex()
+            .gap_1()
+            .when(header, |d| {
+                d.child(
+                    h_flex()
+                        .h(px(24.0))
+                        .justify_between()
+                        .text_color(secondary)
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_semibold()
+                                .child(self.title.clone()),
+                        )
+                        .when(free, |d| d.child(toggle)),
+                )
+            })
+            .child(body)
+    }
+}
+
+/// The pairs as bulk-edit text.
+pub fn to_text(pairs: &[KeyValue]) -> String {
+    pairs
+        .iter()
+        .map(|p| {
+            let off = if p.enabled { "" } else { "//" };
+            format!("{off}{}: {}", p.name, p.value)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Pairs from bulk-edit text. A line without a colon is a name with an empty
+/// value; blank lines are skipped.
+pub fn parse_text(text: &str) -> Vec<KeyValue> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let line = line.trim_start();
+            let (enabled, line) = match line.strip_prefix("//") {
+                Some(rest) => (false, rest.trim_start()),
+                None => (true, line),
+            };
+            let (name, value) = line.split_once(':').unwrap_or((line, ""));
+            KeyValue {
+                name: name.trim().to_owned(),
+                value: value
+                    .strip_prefix(' ')
+                    .unwrap_or(value)
+                    .trim_end()
+                    .to_owned(),
+                enabled,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bulk_text_round_trips() {
+        let pairs = vec![
+            KeyValue::new("Accept", "application/json"),
+            KeyValue {
+                name: "X-Debug".into(),
+                value: "1".into(),
+                enabled: false,
+            },
+            KeyValue::new("Referer", "https://example.test:8080/a"),
+            KeyValue::new("Empty", ""),
+        ];
+        let text = to_text(&pairs);
+        assert_eq!(
+            text,
+            "Accept: application/json\n//X-Debug: 1\nReferer: https://example.test:8080/a\nEmpty: "
+        );
+        assert_eq!(parse_text(&text), pairs);
+    }
+
+    #[test]
+    fn bulk_text_is_forgiving() {
+        assert_eq!(
+            parse_text("  a:1\n\n// b :  two  \nc\n"),
+            [
+                KeyValue::new("a", "1"),
+                KeyValue {
+                    name: "b".into(),
+                    value: " two".into(),
+                    enabled: false
+                },
+                KeyValue::new("c", ""),
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod ui_tests;

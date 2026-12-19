@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use butter_core::collection::RequestFile;
 use butter_core::model::{Auth, Body, KeyValue, Method, Request};
+use butter_core::url_params::{path_params_from_url, query_from_url, url_with_query};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -23,6 +24,7 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
+use crate::kv_table::{KvTable, KvTableEvent, Shape};
 use crate::theme;
 
 /// The parts of a request, each on its own tab under the URL.
@@ -58,6 +60,46 @@ impl Section {
     }
 }
 
+/// The request's lists that are edited as tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum List {
+    Query,
+    Path,
+    Headers,
+    VarsBefore,
+    VarsAfter,
+}
+
+impl List {
+    const ALL: [List; 5] = [
+        List::Query,
+        List::Path,
+        List::Headers,
+        List::VarsBefore,
+        List::VarsAfter,
+    ];
+
+    fn of(self, request: &Request) -> &Vec<KeyValue> {
+        match self {
+            List::Query => &request.query,
+            List::Path => &request.path_params,
+            List::Headers => &request.headers,
+            List::VarsBefore => &request.vars_pre_request,
+            List::VarsAfter => &request.vars_post_response,
+        }
+    }
+
+    fn of_mut(self, request: &mut Request) -> &mut Vec<KeyValue> {
+        match self {
+            List::Query => &mut request.query,
+            List::Path => &mut request.path_params,
+            List::Headers => &mut request.headers,
+            List::VarsBefore => &mut request.vars_pre_request,
+            List::VarsAfter => &mut request.vars_post_response,
+        }
+    }
+}
+
 pub enum RequestViewEvent {
     /// The request was edited, saved, or replaced from disk: whether it has
     /// unsaved edits may have changed.
@@ -82,9 +124,8 @@ pub struct RequestView {
     saving: bool,
     section: Section,
     url: Entity<InputState>,
-    /// Set while the URL field is updated from the request, so that doesn't
-    /// count as an edit.
-    syncing: bool,
+    /// One table per [`List`], in that order.
+    tables: [Entity<KvTable>; 5],
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -104,14 +145,43 @@ impl RequestView {
                 .placeholder("Enter a URL")
                 .default_value(request.url.clone())
         });
-        let edits = cx.subscribe_in(&url, window, |this, input, event, _, cx| match event {
-            InputEvent::Change if !this.syncing => {
-                this.draft.url = input.read(cx).value().to_string();
-                cx.emit(RequestViewEvent::Engaged);
-                cx.emit(RequestViewEvent::Changed);
-                cx.notify();
-            }
-            _ => {}
+        let mut subscriptions =
+            vec![
+                cx.subscribe_in(&url, window, |this, input, event, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let url = input.read(cx).value().to_string();
+                        this.url_edited(url, window, cx);
+                    }
+                }),
+            ];
+        let tables = List::ALL.map(|list| {
+            let (shape, placeholders) = match list {
+                List::Path => (Shape::FixedNames, ["Name", "Value"]),
+                List::Headers => (Shape::Free, ["Header", "Value"]),
+                _ => (Shape::Free, ["Name", "Value"]),
+            };
+            let pairs = list.of(&request).clone();
+            let id = format!("{list:?}").to_lowercase();
+            let title = match list {
+                List::Query => "Query",
+                List::Path => "Path",
+                List::Headers => "",
+                List::VarsBefore => "Before the request",
+                List::VarsAfter => "From the response",
+            };
+            let table = cx.new(|cx| {
+                let mut table = KvTable::new(id, shape, placeholders, &pairs, window, cx);
+                table.set_title(title);
+                table
+            });
+            subscriptions.push(cx.subscribe_in(
+                &table,
+                window,
+                move |this, _, KvTableEvent::Changed, window, cx| {
+                    this.table_edited(list, window, cx);
+                },
+            ));
+            table
         });
         Self {
             root,
@@ -123,9 +193,9 @@ impl RequestView {
             saving: false,
             section: Section::Params,
             url,
-            syncing: false,
+            tables,
             focus: cx.focus_handle(),
-            _subscriptions: vec![edits],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -137,6 +207,22 @@ impl RequestView {
     #[cfg(test)]
     pub fn has_conflict(&self) -> bool {
         self.conflict.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn table_for_test(&self, ix: usize) -> Entity<KvTable> {
+        self.tables[ix].clone()
+    }
+
+    #[cfg(test)]
+    pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn draft(&self) -> &Request {
+        &self.draft
     }
 
     #[cfg(test)]
@@ -197,17 +283,62 @@ impl RequestView {
         self.saved = request.clone();
         self.draft = request;
         self.conflict = None;
-        self.sync_url(window, cx);
+        self.show_url(window, cx);
+        for list in List::ALL {
+            self.show_list(list, window, cx);
+        }
     }
 
-    fn sync_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn table(&self, list: List) -> &Entity<KvTable> {
+        &self.tables[List::ALL.iter().position(|l| *l == list).unwrap_or(0)]
+    }
+
+    /// Puts the draft's URL in the URL field. Setting a field's text doesn't
+    /// report a change, so this isn't taken for an edit.
+    fn show_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.draft.url.clone();
         if self.url.read(cx).value() != url {
-            self.syncing = true;
             self.url
                 .update(cx, |input, cx| input.set_value(url, window, cx));
-            self.syncing = false;
         }
+    }
+
+    fn show_list(&mut self, list: List, window: &mut Window, cx: &mut Context<Self>) {
+        let pairs = list.of(&self.draft).clone();
+        self.table(list)
+            .clone()
+            .update(cx, |table, cx| table.set_pairs(&pairs, window, cx));
+    }
+
+    /// The URL was typed in: its query string and `:path` segments update
+    /// the parameter tables.
+    fn url_edited(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if url == self.draft.url {
+            return;
+        }
+        self.draft.query = query_from_url(&self.draft.query, &url);
+        self.draft.path_params = path_params_from_url(&self.draft.path_params, &url);
+        self.draft.url = url;
+        self.show_list(List::Query, window, cx);
+        self.show_list(List::Path, window, cx);
+        Self::edited(cx);
+    }
+
+    /// A table was edited. Query parameters are written into the URL.
+    fn table_edited(&mut self, list: List, window: &mut Window, cx: &mut Context<Self>) {
+        let pairs = self.table(list).read(cx).pairs().to_vec();
+        *list.of_mut(&mut self.draft) = pairs;
+        if list == List::Query {
+            self.draft.url = url_with_query(&self.draft.url, &self.draft.query);
+            self.show_url(window, cx);
+        }
+        Self::edited(cx);
+    }
+
+    fn edited(cx: &mut Context<Self>) {
+        cx.emit(RequestViewEvent::Engaged);
+        cx.emit(RequestViewEvent::Changed);
+        cx.notify();
     }
 
     /// Discards the unsaved edits.
@@ -402,16 +533,17 @@ impl RequestView {
         let r = &self.draft;
         match self.section {
             Section::Params => {
-                let mut rows = pair_rows("Query", &r.query, cx);
-                rows.extend(pair_rows("Path", &r.path_params, cx));
-                list_or_empty(rows, cx)
+                let mut parts = vec![self.table(List::Query)];
+                if !r.path_params.is_empty() {
+                    parts.push(self.table(List::Path));
+                }
+                tables(parts)
             }
-            Section::Headers => list_or_empty(pair_rows("", &r.headers, cx), cx),
-            Section::Vars => {
-                let mut rows = pair_rows("Before the request", &r.vars_pre_request, cx);
-                rows.extend(pair_rows("From the response", &r.vars_post_response, cx));
-                list_or_empty(rows, cx)
-            }
+            Section::Headers => tables(vec![self.table(List::Headers)]),
+            Section::Vars => tables(vec![
+                self.table(List::VarsBefore),
+                self.table(List::VarsAfter),
+            ]),
             Section::Body => body_view(&r.body, cx),
             Section::Auth => auth_view(&r.auth, cx),
             Section::Docs => match &r.docs {
@@ -477,6 +609,16 @@ fn pair_rows(title: &str, pairs: &[KeyValue], cx: &App) -> Vec<AnyElement> {
         );
     }
     rows
+}
+
+/// Tables, one under the other.
+fn tables(parts: Vec<&Entity<KvTable>>) -> AnyElement {
+    v_flex()
+        .px_3()
+        .pb_3()
+        .gap_4()
+        .children(parts.into_iter().cloned())
+        .into_any_element()
 }
 
 fn list_or_empty(rows: Vec<AnyElement>, cx: &App) -> AnyElement {

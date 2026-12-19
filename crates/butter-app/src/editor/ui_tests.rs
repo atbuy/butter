@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::Collection;
+use butter_core::model::KeyValue;
 use gpui::{
     AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
     Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
@@ -226,7 +227,7 @@ fn without_tabs_unsaved_edits_are_kept_out_of_sight(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn saving_changes_only_the_edited_line(cx: &mut TestAppContext) {
+fn saving_changes_only_the_edited_lines(cx: &mut TestAppContext) {
     let (f, cx) = open(TabMode::Tabs, cx);
     let before = f.read(LIST);
     f.show(LIST, true, cx);
@@ -237,7 +238,12 @@ fn saving_changes_only_the_edited_line(cx: &mut TestAppContext) {
     let after = f.read(LIST);
     assert_eq!(
         after,
-        before.replace("status=open\"", "status=open&limit=5\""),
+        before
+            .replace("status=open\"", "status=open&limit=5\"")
+            .replace(
+                "enabled = false },\n]",
+                "enabled = false },\n  { name = \"limit\", value = \"5\" },\n]"
+            ),
     );
     // The reload that the save causes changes nothing.
     f.reload(cx);
@@ -324,4 +330,116 @@ fn tabs_follow_renames_and_moves(cx: &mut TestAppContext) {
     assert_eq!(f.tabs(cx), ["sales/list-orders.butter", HEALTH]);
     f.with_editor(cx, |e, _, cx| e.deleted(Path::new("sales"), cx));
     assert_eq!(f.tabs(cx), [HEALTH]);
+}
+
+// ----- Tables in the request view -----
+
+impl Fixture {
+    /// Types `text` at the end of a table cell of the shown request. Tables:
+    /// 0 query, 1 path, 2 headers, 3 vars before, 4 vars after.
+    fn type_in_table(
+        &self,
+        table: usize,
+        row: usize,
+        value: bool,
+        text: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        let input = cx.read_entity(&self.editor, |e, cx| {
+            let table = e.active_view().unwrap().read(cx).table_for_test(table);
+            table.read(cx).cell(row, value)
+        });
+        cx.update(|window, cx| {
+            let focus = input.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    fn draft(&self, cx: &mut VisualTestContext) -> butter_core::model::Request {
+        cx.read_entity(&self.editor, |e, cx| {
+            e.active_view().unwrap().read(cx).draft().clone()
+        })
+    }
+
+    fn url_field(&self, cx: &mut VisualTestContext) -> String {
+        cx.read_entity(&self.editor, |e, cx| {
+            let input = e.active_view().unwrap().read(cx).url_input();
+            input.read(cx).value().to_string()
+        })
+    }
+}
+
+#[gpui::test]
+fn typing_in_the_url_updates_the_params(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.type_in_url("&limit=5", cx);
+    let query: Vec<_> = f
+        .draft(cx)
+        .query
+        .iter()
+        .map(|p| (p.name.clone(), p.value.clone(), p.enabled))
+        .collect();
+    // The disabled `cursor` param stays where it was.
+    assert_eq!(
+        query,
+        [
+            ("status".into(), "open".into(), true),
+            ("cursor".into(), String::new(), false),
+            ("limit".into(), "5".into(), true),
+        ]
+    );
+}
+
+#[gpui::test]
+fn typing_in_the_params_updates_the_url(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.type_in_table(0, 0, true, "ed", cx);
+    assert_eq!(f.url_field(cx), "{{baseUrl}}/orders?status=opened");
+    // A new param in the blank row joins the URL.
+    f.type_in_table(0, 2, false, "page", cx);
+    f.type_in_table(0, 2, true, "2", cx);
+    assert_eq!(f.url_field(cx), "{{baseUrl}}/orders?status=opened&page=2");
+    assert_eq!(f.draft(cx).url, f.url_field(cx));
+}
+
+#[gpui::test]
+fn path_segments_get_value_rows(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.type_in_url("/:service", cx);
+    assert_eq!(f.draft(cx).path_params, [KeyValue::new("service", "")]);
+    f.type_in_table(1, 0, true, "db", cx);
+    assert_eq!(f.draft(cx).path_params, [KeyValue::new("service", "db")]);
+    // The URL keeps the placeholder; the value fills it when sending.
+    assert_eq!(f.url_field(cx), "{{baseUrl}}/health/:service");
+}
+
+#[gpui::test]
+fn table_edits_save_as_single_lines(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    let before = f.read(LIST);
+    f.show(LIST, true, cx);
+    let view = cx.read_entity(&f.editor, |e, _| e.active_view().unwrap().clone());
+    view.update_in(cx, |v, _, cx| {
+        v.show_section(crate::request_view::Section::Headers, cx);
+    });
+    cx.run_until_parked();
+    f.type_in_table(2, 0, false, "Accept", cx);
+    f.type_in_table(2, 0, true, "application/json", cx);
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    let after = f.read(LIST);
+    assert!(
+        after.contains("headers = [\n  { name = \"Accept\", value = \"application/json\" },\n]"),
+        "{after}"
+    );
+    // Everything that was there before is still there, unchanged.
+    for line in before.lines() {
+        assert!(after.contains(line), "lost {line:?}:\n{after}");
+    }
 }
