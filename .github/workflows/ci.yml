@@ -28,8 +28,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
 
-  # The core and the CLI support Rust 1.85. The desktop app needs what its UI
-  # toolkit needs (see crates/butter-app/Cargo.toml), which the job above covers.
+  # The core, the CLI and the Vim keys support Rust 1.85. The desktop app
+  # needs what its UI toolkit needs (see crates/butter-app/Cargo.toml), which
+  # the job above covers.
   msrv:
     name: Minimum Rust version
     runs-on: ubuntu-latest
@@ -43,8 +44,8 @@ jobs:
       # anyone using only the core or the CLI would.
       - name: Resolve without the app
         run: |
-          sed -i 's|^members = .*|members = ["crates/butter-core", "crates/butter-cli"]|; /^\[patch\.crates-io\]/,$d' Cargo.toml
+          sed -i 's|^members = .*|members = ["crates/butter-core", "crates/butter-cli", "crates/butter-vim"]|; /^\[patch\.crates-io\]/,$d' Cargo.toml
           rm -rf crates/butter-app
           cargo generate-lockfile
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p butter-core -p butter-cli
+      - run: cargo check -p butter-core -p butter-cli -p butter-vim

@@ -1,0 +1,17 @@
+[package]
+name = "butter-vim"
+description = "Vim keys for Butter's editors: modes, motions, operators, registers, macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+regex = "1.13.2"
+
+[dev-dependencies]
+serde_json = "1.0.157"
+
+[lints]
+workspace = true

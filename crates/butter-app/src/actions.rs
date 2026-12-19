@@ -77,6 +77,11 @@ actions!(
         CopySelection,
         /// Select all of the response text being shown.
         SelectAllText,
+        /// Leave the field being edited for the request view, where the
+        /// app's shortcuts work again.
+        LeaveEditor,
+        /// Put back the saved text of the field being edited, and leave it.
+        RevertEditor,
     ]
 );
 

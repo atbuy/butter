@@ -418,6 +418,15 @@ impl BodyEditor {
         cx.notify();
     }
 
+    /// The text editors shown, for finding the one with focus.
+    pub fn editors(&self) -> Vec<Entity<CodeEditor>> {
+        match &self.content {
+            Content::Code(e) => vec![e.clone()],
+            Content::GraphQl { query, variables } => vec![query.clone(), variables.clone()],
+            _ => Vec::new(),
+        }
+    }
+
     #[cfg(test)]
     pub fn code(&self) -> Option<Entity<CodeEditor>> {
         match &self.content {

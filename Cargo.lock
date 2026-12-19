@@ -906,6 +906,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "butter-core",
+ "butter-vim",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -964,6 +965,14 @@ dependencies = [
  "toml_edit 0.25.22+spec-1.1.0",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "butter-vim"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
 ]
 
 [[package]]

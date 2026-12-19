@@ -75,6 +75,8 @@ impl fmt::Display for SettingsError {
 pub struct Settings {
     pub appearance: Appearance,
     pub tab_mode: TabMode,
+    /// Vim keys in the code editors.
+    pub vim_mode: bool,
     /// Where the settings live; `None` when there is no home folder.
     path: Option<PathBuf>,
     /// The file as read, to write back with only our keys changed.
@@ -127,6 +129,13 @@ impl Settings {
             &mut settings.tab_mode,
             &mut problems,
         );
+        read_key(
+            &raw,
+            "vimMode",
+            "true or false",
+            &mut settings.vim_mode,
+            &mut problems,
+        );
         settings.raw = raw;
         let problem = (!problems.is_empty()).then(|| error(path, problems.join("; ")));
         (settings, problem)
@@ -150,6 +159,8 @@ impl Settings {
             "tabMode".to_owned(),
             serde_json::to_value(self.tab_mode).map_err(io::Error::other)?,
         );
+        self.raw
+            .insert("vimMode".to_owned(), Value::Bool(self.vim_mode));
         let mut text = serde_json::to_string_pretty(&self.raw).map_err(io::Error::other)?;
         text.push('\n');
         paths::write_atomic(path, text.as_bytes())
@@ -202,8 +213,18 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\"\n}\n"
+            "{\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false\n}\n"
         );
+    }
+
+    #[test]
+    fn vim_mode_is_off_unless_switched_on() {
+        let (_dir, path) = file(r#"{ "vimMode": true }"#);
+        assert!(Settings::load_from(&path).0.vim_mode);
+        let (_dir, path) = file(r#"{ "vimMode": "yes" }"#);
+        let (settings, problem) = Settings::load_from(&path);
+        assert!(!settings.vim_mode);
+        assert!(problem.unwrap().message.contains("true or false"));
     }
 
     #[test]

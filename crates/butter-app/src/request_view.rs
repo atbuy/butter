@@ -24,9 +24,10 @@ use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
-use crate::actions::{self, SendRequest};
+use crate::actions::{self, LeaveEditor, RevertEditor, SendRequest};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
 use crate::body_editor::{BodyEditor, BodyEditorEvent};
+use crate::code_editor::CodeEditor;
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::engine::{self, Sent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
@@ -560,6 +561,39 @@ impl RequestView {
         cx.notify();
     }
 
+    /// Puts back the saved body or docs, whichever is being edited.
+    fn revert_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_focus = |editor: &Entity<CodeEditor>, cx: &App| {
+            editor.read(cx).focus_handle(cx).is_focused(window)
+        };
+        if self
+            .body
+            .read(cx)
+            .editors()
+            .iter()
+            .any(|e| has_focus(e, cx))
+        {
+            let body = self.saved.body.clone();
+            self.draft.body = body.clone();
+            self.draft.kind = self.saved.kind;
+            self.body.update(cx, |e, cx| e.set_body(&body, window, cx));
+        } else if self
+            .docs
+            .read(cx)
+            .editor()
+            .is_some_and(|e| has_focus(&e, cx))
+        {
+            let docs = self.saved.docs.clone();
+            self.draft.docs.clone_from(&docs);
+            self.docs
+                .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
+        } else {
+            return;
+        }
+        cx.emit(RequestViewEvent::Changed);
+        cx.notify();
+    }
+
     /// Keeps the edits over a version changed on disk; saving overwrites it.
     fn keep_mine(&mut self, cx: &mut Context<Self>) {
         if let Some(disk) = self.conflict.take() {
@@ -827,6 +861,13 @@ impl Render for RequestView {
                 }
             }))
             .on_action(cx.listener(|this, _: &SendRequest, _, cx| this.send(cx)))
+            .on_action(cx.listener(|this, _: &LeaveEditor, window, cx| {
+                window.focus(&this.focus, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevertEditor, window, cx| {
+                this.revert_editor(window, cx);
+                window.focus(&this.focus, cx);
+            }))
             .child(self.render_bar(cx))
             .children(self.render_banner(cx))
             .child(

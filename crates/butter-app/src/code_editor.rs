@@ -3,16 +3,23 @@
 //! at the caret framed, and JSON formatting. Given the request's variables,
 //! it also colours `{{variables}}`, completes their names after `{{` and
 //! shows where one is set when the pointer rests on it.
+//!
+//! With Vim keys on, each editor has its own Vim: a block caret, the mode
+//! and the command line in the status bar, and `:w`, `:q` and `:q!` for
+//! saving and leaving.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use anyhow::Result;
 use butter_core::vars::{open_placeholder, placeholders};
+use butter_vim::{Buffer, Host, Key, Mode, Request, Vim};
 use gpui::AppContext as _;
 use gpui::{
-    App, Context, Entity, EventEmitter, Focusable as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Task, Window, div, px,
+    App, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, Hsla, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::input::{
     CompletionProvider, Editor, EditorState, HoverProvider, InputEvent, RangeDecoration,
     RangeDecorationCollection, RangeDecorationStyle, TextDecorationCollection,
@@ -23,8 +30,10 @@ use lsp_types::{
     Documentation, Hover, HoverContents, MarkupContent, MarkupKind, TextEdit,
 };
 
+use crate::actions::{LeaveEditor, RevertEditor, SaveRequest};
 use crate::theme;
 use crate::var_scope::{self, VarScope, short_value};
+use crate::vim_mode;
 
 pub enum CodeEditorEvent {
     /// The text was edited.
@@ -40,8 +49,20 @@ pub struct CodeEditor {
     framed: Option<(usize, usize)>,
     /// The request's variables, and the colours of the placeholders.
     vars: Option<(Entity<VarScope>, TextDecorationCollection)>,
+    /// Vim keys, when they are on.
+    vim: Option<VimState>,
     _subscriptions: Vec<Subscription>,
 }
+
+struct VimState {
+    vim: Vim,
+    /// The block caret, the visual selection and the search matches.
+    marks: RangeDecorationCollection,
+}
+
+/// Search matches shown at most, so a search for `.` in a large body
+/// doesn't slow typing.
+const MAX_MATCHES_SHOWN: usize = 5000;
 
 impl EventEmitter<CodeEditorEvent> for CodeEditor {}
 
@@ -88,16 +109,163 @@ impl CodeEditor {
             }));
             (scope, colours)
         });
+        let vim = vim_mode::is_on(cx).then(|| {
+            let focus = state.focus_handle(cx);
+            subscriptions.push(cx.on_focus_in(&focus, window, |this, window, cx| {
+                this.show_vim(window, cx);
+            }));
+            subscriptions.push(cx.on_focus_out(&focus, window, |this, _, window, cx| {
+                this.left(window, cx);
+            }));
+            vim_mode::register(cx.entity().downgrade(), cx);
+            let marks = state.update(cx, |state, cx| {
+                state.create_range_decorations_collection(Vec::new(), cx)
+            });
+            let mut vim = Vim::new();
+            vim.start(&Buffer::new(text, 0));
+            VimState { vim, marks }
+        });
         let mut this = Self {
             state,
             language,
             brackets,
             framed: None,
             vars,
+            vim,
             _subscriptions: subscriptions,
         };
         this.colour_variables(cx);
         this
+    }
+
+    /// Whether typing goes to the editor: in insert mode, or with Vim keys
+    /// off.
+    pub fn is_typing(&self) -> bool {
+        self.vim
+            .as_ref()
+            .is_none_or(|v| matches!(v.vim.mode(), Mode::Insert | Mode::Replace))
+    }
+
+    /// Handles a key with Vim. False when the editor should have it, as
+    /// typing in insert mode.
+    pub fn vim_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(vim) = &mut self.vim else {
+            return false;
+        };
+        let (text, cursor, selected, view) = {
+            let state = self.state.read(cx);
+            (
+                state.value().to_string(),
+                state.cursor(),
+                state.selected_range(),
+                state.visible_row_range(),
+            )
+        };
+        let mut buf = Buffer::new(text.clone(), cursor);
+        if !selected.is_empty() {
+            vim.vim.select(&mut buf, selected);
+        }
+        let mut host = EditorHost {
+            cx,
+            view: view.map(|rows| (rows.start, rows.end.saturating_sub(1))),
+            scroll: Scrolling::None,
+        };
+        let response = vim.vim.key(key, &mut buf, &mut host);
+        let scroll = host.scroll;
+        if response.pass_through {
+            return false;
+        }
+        let typing = matches!(vim.vim.mode(), Mode::Insert | Mode::Replace);
+        self.state.update(cx, |state, cx| {
+            if buf.text != text {
+                let (start, old_end, new_end) = butter_vim::diff(&text, &buf.text);
+                state.set_selected_range(start..old_end, cx);
+                state.replace(buf.text[start..new_end].to_owned(), window, cx);
+            }
+            state.set_selected_range(buf.cursor..buf.cursor, cx);
+            if !typing {
+                state.dismiss_completion_overlay(cx);
+            }
+            scroll.apply(state, cx);
+        });
+        if let Some(request) = response.request {
+            match request {
+                Request::Save => window.dispatch_action(Box::new(SaveRequest), cx),
+                Request::SaveAndLeave => {
+                    window.dispatch_action(Box::new(SaveRequest), cx);
+                    window.dispatch_action(Box::new(LeaveEditor), cx);
+                }
+                Request::Leave => window.dispatch_action(Box::new(LeaveEditor), cx),
+                Request::RevertAndLeave => window.dispatch_action(Box::new(RevertEditor), cx),
+            }
+        }
+        self.show_vim(window, cx);
+        true
+    }
+
+    /// Ends typing when the editor loses focus, so what was typed is one
+    /// change to undo, as when Escape is pressed.
+    fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_typing() {
+            self.show_vim(window, cx);
+            return;
+        }
+        let (text, cursor) = {
+            let state = self.state.read(cx);
+            (state.value().to_string(), state.cursor())
+        };
+        let Some(vim) = &mut self.vim else { return };
+        let mut buf = Buffer::new(text, cursor);
+        let mut host = EditorHost {
+            cx,
+            view: None,
+            scroll: Scrolling::None,
+        };
+        vim.vim.key(Key::Esc, &mut buf, &mut host);
+        self.state.update(cx, |state, cx| {
+            state.dismiss_completion_overlay(cx);
+            state.set_selected_range(buf.cursor..buf.cursor, cx);
+        });
+        self.show_vim(window, cx);
+    }
+
+    /// Draws the block caret, the selection and the search matches.
+    fn show_vim(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(vim) = &self.vim else { return };
+        let (text, cursor, focused) = {
+            let state = self.state.read(cx);
+            (
+                state.value(),
+                state.cursor(),
+                state.focus_handle(cx).is_focused(window),
+            )
+        };
+        let colors = theme::colors(cx);
+        let theme = cx.theme();
+        let mut marks: Vec<RangeDecoration> = vim
+            .vim
+            .highlights(&text)
+            .into_iter()
+            .take(MAX_MATCHES_SHOWN)
+            .map(|range| fill(range, colors.variable.opacity(0.3)))
+            .collect();
+        let buf = Buffer::new(text.to_string(), cursor);
+        if let Some(selection) = vim.vim.selection(&buf) {
+            marks.push(fill(selection, theme.selection));
+        }
+        if focused && !matches!(vim.vim.mode(), Mode::Insert | Mode::Replace) {
+            let end = text[cursor..]
+                .chars()
+                .next()
+                .map_or(cursor, |c| cursor + c.len_utf8().max(1));
+            if end > cursor {
+                marks.push(fill(cursor..end, theme.caret.opacity(0.45)));
+            }
+        }
+        vim.marks.set(marks, cx);
+        let status = focused.then(|| vim.vim.status());
+        vim_mode::show(cx.entity_id(), status, cx);
+        cx.notify();
     }
 
     fn colour_variables(&mut self, cx: &mut Context<Self>) {
@@ -265,6 +433,73 @@ impl HoverProvider for VarHover {
                 )),
             });
         Task::ready(Ok(hover))
+    }
+}
+
+fn fill(range: Range<usize>, color: Hsla) -> RangeDecoration {
+    RangeDecoration::new(range)
+        .with_style(RangeDecorationStyle::Fill)
+        .with_color(color)
+}
+
+/// Scrolling Vim asked for.
+enum Scrolling {
+    None,
+    /// `zt`, `zz` or `zb` on a line.
+    Reveal(usize, char),
+    By(isize),
+}
+
+impl Scrolling {
+    fn apply(self, state: &mut EditorState, cx: &mut Context<EditorState>) {
+        let Some(line_height) = state.line_height() else {
+            return;
+        };
+        let line = f64::from(f32::from(line_height));
+        let shown = state.visible_row_range().map_or(0, |rows| rows.len());
+        #[allow(clippy::cast_precision_loss, reason = "line numbers are small")]
+        match self {
+            Scrolling::None => {}
+            Scrolling::Reveal(row, place) => {
+                let above = match place {
+                    't' => 0.0,
+                    'b' => shown.saturating_sub(1) as f64,
+                    _ => (shown / 2) as f64,
+                };
+                state.set_scroll_y_f64(-((row as f64 - above).max(0.0) * line), cx);
+            }
+            Scrolling::By(rows) => state.scroll_by_y_f64(-(rows as f64) * line, cx),
+        }
+    }
+}
+
+/// The clipboard and the view, for Vim.
+struct EditorHost<'a> {
+    cx: &'a mut App,
+    view: Option<(usize, usize)>,
+    scroll: Scrolling,
+}
+
+impl Host for EditorHost<'_> {
+    fn clipboard(&mut self) -> Option<String> {
+        self.cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    fn set_clipboard(&mut self, text: &str) {
+        self.cx
+            .write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    }
+
+    fn view(&self) -> Option<(usize, usize)> {
+        self.view
+    }
+
+    fn reveal(&mut self, line: usize, place: char) {
+        self.scroll = Scrolling::Reveal(line, place);
+    }
+
+    fn scroll_by(&mut self, lines: isize) {
+        self.scroll = Scrolling::By(lines);
     }
 }
 

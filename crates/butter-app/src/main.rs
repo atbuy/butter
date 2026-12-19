@@ -24,6 +24,7 @@ mod sidebar;
 mod theme;
 mod var_input;
 mod var_scope;
+mod vim_mode;
 mod workspace;
 
 use std::path::PathBuf;
@@ -119,6 +120,7 @@ fn main() -> ExitCode {
                 return;
             }
             actions::init(cx);
+            vim_mode::init(settings.vim_mode, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

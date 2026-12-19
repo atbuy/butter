@@ -46,6 +46,11 @@ impl DocsEditor {
         self.docs.as_deref()
     }
 
+    /// The text editor, while editing.
+    pub fn editor(&self) -> Option<Entity<CodeEditor>> {
+        self.editing.as_ref().map(|(editor, _)| editor.clone())
+    }
+
     pub fn set_folder(&mut self, folder: PathBuf) {
         self.folder = folder;
     }

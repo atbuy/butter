@@ -33,6 +33,7 @@ use crate::session::{Session, SessionEvent};
 use crate::settings::{Appearance, Settings};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
+use crate::vim_mode;
 
 const HEADER_HEIGHT: f32 = 46.0;
 const STATUS_HEIGHT: f32 = 28.0;
@@ -103,7 +104,7 @@ impl Workspace {
             notice: notice.map(Into::into),
             open_generation: 0,
             focus,
-            _subscriptions: vec![follow_desktop],
+            _subscriptions: vec![follow_desktop, vim_mode::observe(cx)],
         };
         if let Some(path) = open {
             this.open(path, window, cx);
@@ -744,6 +745,63 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The collection's folder and counts, or while a Vim editor has focus,
+    /// its command line and mode.
+    fn render_status_bar(collection: &Collection, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme::colors(cx);
+        let requests = collection.requests().len();
+        let vim = vim_mode::shown(cx).cloned();
+        // A command being typed, or what the last one said, takes the place
+        // of the collection's details, as Vim's command line does.
+        let vim_line = vim
+            .as_ref()
+            .and_then(|s| s.command_line.clone().or_else(|| s.message.clone()));
+        h_flex()
+            .h(px(STATUS_HEIGHT))
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .text_size(px(11.5))
+            .text_color(colors.text_secondary)
+            .bg(colors.panel)
+            .border_t_1()
+            .border_color(theme.border)
+            .map(|bar| match vim_line {
+                Some(line) => {
+                    let error = line.starts_with('E') && line[1..].starts_with(char::is_numeric);
+                    let typing = vim.as_ref().is_some_and(|s| s.command_line.is_some());
+                    let color = if error {
+                        colors.status_client_error
+                    } else if typing {
+                        theme.foreground
+                    } else {
+                        colors.text_secondary
+                    };
+                    bar.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family("JetBrains Mono")
+                            .text_color(color)
+                            .child(line),
+                    )
+                }
+                None => bar
+                    .child(div().truncate().child(display_path(&collection.root)))
+                    .child("·")
+                    .child(plural(requests, "request", "requests"))
+                    .child("·")
+                    .child(plural(
+                        collection.environments.len(),
+                        "environment",
+                        "environments",
+                    )),
+            })
+            .children(vim.map(|s| render_vim_status(s, cx)))
+    }
+
     fn render_collection(&self, open: &Open, cx: &Context<Self>) -> AnyElement {
         let collection = &open.collection;
         let theme = cx.theme();
@@ -789,26 +847,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_h_0().child(open.editor.clone()));
 
-        let requests = collection.requests().len();
-        let status = h_flex()
-            .h(px(STATUS_HEIGHT))
-            .flex_none()
-            .px_2()
-            .gap_2()
-            .text_size(px(11.5))
-            .text_color(colors.text_secondary)
-            .bg(colors.panel)
-            .border_t_1()
-            .border_color(theme.border)
-            .child(div().truncate().child(display_path(&collection.root)))
-            .child("·")
-            .child(plural(requests, "request", "requests"))
-            .child("·")
-            .child(plural(
-                collection.environments.len(),
-                "environment",
-                "environments",
-            ));
+        let status = Self::render_status_bar(collection, cx);
 
         v_flex()
             .size_full()
@@ -833,6 +872,37 @@ impl Workspace {
             .child(status)
             .into_any_element()
     }
+}
+
+/// The right of the status bar while a Vim editor has focus: the keys of an
+/// unfinished command, a macro being recorded, and the mode.
+fn render_vim_status(status: butter_vim::Status, cx: &App) -> impl IntoElement {
+    let colors = theme::colors(cx);
+    let mode = match status.mode {
+        butter_vim::Mode::Normal if status.one_command => "(INSERT)",
+        butter_vim::Mode::Normal => "NORMAL",
+        butter_vim::Mode::Insert => "INSERT",
+        butter_vim::Mode::Replace => "REPLACE",
+        butter_vim::Mode::Visual => "VISUAL",
+        butter_vim::Mode::VisualLine => "VISUAL LINE",
+    };
+    h_flex()
+        .ml_auto()
+        .flex_none()
+        .gap_3()
+        .font_family("JetBrains Mono")
+        // While a command line is typed it shows on the left, keys and all.
+        .when(
+            !status.keys.is_empty() && status.command_line.is_none(),
+            |this| this.child(status.keys),
+        )
+        .children(status.recording.map(|r| format!("recording @{r}")))
+        .child(
+            div()
+                .font_semibold()
+                .text_color(colors.accent_text)
+                .child(mode),
+        )
 }
 
 /// Asks about unsaved edits before the window closes or Butter quits.

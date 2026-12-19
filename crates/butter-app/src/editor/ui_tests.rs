@@ -625,6 +625,50 @@ fn docs_can_be_added_and_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn vim_keys_edit_the_docs_and_q_bang_puts_them_back(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.update(|_, cx| crate::vim_mode::init(true, cx));
+    f.show(HEALTH, true, cx);
+    f.section(Section::Docs, cx);
+    let (_, _, docs) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    docs.update_in(cx, DocsEditor::toggle_editing);
+    cx.run_until_parked();
+    let code = cx.read_entity(&docs, |d, _| d.editor().unwrap());
+    let docs_text = |cx: &mut VisualTestContext| f.draft(cx).docs;
+    // Normal mode first: typed letters are commands, not text.
+    cx.simulate_keystrokes("x");
+    assert_eq!(docs_text(cx), None);
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("hello world");
+    cx.simulate_keystrokes("escape 0 c w");
+    cx.simulate_input("Hi");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(docs_text(cx).as_deref(), Some("Hi world"));
+    assert!(!cx.read_entity(&code, |c, _| c.is_typing()));
+    cx.simulate_keystrokes("u");
+    assert_eq!(docs_text(cx).as_deref(), Some("hello world"));
+    cx.simulate_keystrokes("ctrl-r");
+    assert_eq!(docs_text(cx).as_deref(), Some("Hi world"));
+    // Control-W deletes a word as it types; the tab stays open.
+    cx.simulate_keystrokes("A ctrl-w escape");
+    cx.run_until_parked();
+    assert_eq!(docs_text(cx).as_deref(), Some("Hi "));
+    assert_eq!(f.tabs(cx).len(), 1);
+    // `:q!` puts back the saved docs and leaves the editor.
+    cx.simulate_keystrokes(": q ! enter");
+    cx.run_until_parked();
+    assert_eq!(docs_text(cx), None);
+    assert_eq!(cx.read_entity(&code, CodeEditor::text), "");
+    let focused = cx
+        .update(|window, cx| cx.read_entity(&code, |c, cx| c.focus_handle(cx).is_focused(window)));
+    assert!(!focused);
+}
+
+#[gpui::test]
 fn the_bracket_beside_the_caret_and_its_match_are_framed(cx: &mut TestAppContext) {
     use crate::body_editor::Kind;
     let (f, cx) = open(TabMode::Tabs, cx);
