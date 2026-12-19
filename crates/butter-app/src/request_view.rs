@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use butter_core::collection::RequestFile;
-use butter_core::model::{Auth, Body, KeyValue, Method, Request};
+use butter_core::model::{Body, KeyValue, Method, Request};
 use butter_core::url_params::{path_params_from_url, query_from_url, url_with_query};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -24,6 +24,9 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
+use crate::auth_editor::{AuthEditor, AuthEditorEvent};
+use crate::body_editor::{BodyEditor, BodyEditorEvent};
+use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::kv_table::{KvTable, KvTableEvent, Shape};
 use crate::theme;
 
@@ -126,6 +129,9 @@ pub struct RequestView {
     url: Entity<InputState>,
     /// One table per [`List`], in that order.
     tables: [Entity<KvTable>; 5],
+    body: Entity<BodyEditor>,
+    auth: Entity<AuthEditor>,
+    docs: Entity<DocsEditor>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -183,6 +189,43 @@ impl RequestView {
             ));
             table
         });
+        let body = cx.new(|cx| BodyEditor::new(root.clone(), request.body.clone(), window, cx));
+        subscriptions.push(cx.subscribe_in(
+            &body,
+            window,
+            |this, body, BodyEditorEvent::Changed, _, cx| {
+                this.draft.body = body.read(cx).body().clone();
+                // A GraphQL body makes a GraphQL request.
+                this.draft.kind = if matches!(this.draft.body, Body::GraphQl { .. }) {
+                    butter_core::model::RequestKind::GraphQl
+                } else {
+                    butter_core::model::RequestKind::Http
+                };
+                Self::edited(cx);
+            },
+        ));
+        let auth = cx.new(|cx| AuthEditor::new(request.auth.clone(), window, cx));
+        subscriptions.push(cx.subscribe_in(
+            &auth,
+            window,
+            |this, auth, AuthEditorEvent::Changed, _, cx| {
+                this.draft.auth = auth.read(cx).auth().clone();
+                Self::edited(cx);
+            },
+        ));
+        let folder = root
+            .join(&path)
+            .parent()
+            .map_or_else(PathBuf::new, Path::to_path_buf);
+        let docs = cx.new(|_| DocsEditor::new(folder, request.docs.clone()));
+        subscriptions.push(cx.subscribe_in(
+            &docs,
+            window,
+            |this, docs, DocsEditorEvent::Changed, _, cx| {
+                this.draft.docs = docs.read(cx).docs().map(str::to_owned);
+                Self::edited(cx);
+            },
+        ));
         Self {
             root,
             path,
@@ -194,6 +237,9 @@ impl RequestView {
             section: Section::Params,
             url,
             tables,
+            body,
+            auth,
+            docs,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -218,6 +264,11 @@ impl RequestView {
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn editors(&self) -> (Entity<BodyEditor>, Entity<AuthEditor>, Entity<DocsEditor>) {
+        (self.body.clone(), self.auth.clone(), self.docs.clone())
     }
 
     #[cfg(test)]
@@ -249,6 +300,12 @@ impl RequestView {
 
     /// The file was renamed or moved.
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let folder = self
+            .root
+            .join(&path)
+            .parent()
+            .map_or_else(PathBuf::new, Path::to_path_buf);
+        self.docs.update(cx, |docs, _| docs.set_folder(folder));
         self.path = path;
         cx.notify();
     }
@@ -287,6 +344,15 @@ impl RequestView {
         for list in List::ALL {
             self.show_list(list, window, cx);
         }
+        let (body, auth, docs) = (
+            self.draft.body.clone(),
+            self.draft.auth.clone(),
+            self.draft.docs.clone(),
+        );
+        self.body.update(cx, |e, cx| e.set_body(&body, window, cx));
+        self.auth.update(cx, |e, cx| e.set_auth(&auth, window, cx));
+        self.docs
+            .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
     }
 
     fn table(&self, list: List) -> &Entity<KvTable> {
@@ -529,7 +595,7 @@ impl RequestView {
             })
     }
 
-    fn render_section(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_section(&self, _: &mut Context<Self>) -> AnyElement {
         let r = &self.draft;
         match self.section {
             Section::Params => {
@@ -544,12 +610,9 @@ impl RequestView {
                 self.table(List::VarsBefore),
                 self.table(List::VarsAfter),
             ]),
-            Section::Body => body_view(&r.body, cx),
-            Section::Auth => auth_view(&r.auth, cx),
-            Section::Docs => match &r.docs {
-                Some(docs) => mono_block(docs, cx),
-                None => empty("No docs", cx),
-            },
+            Section::Body => self.body.clone().into_any_element(),
+            Section::Auth => self.auth.clone().into_any_element(),
+            Section::Docs => self.docs.clone().into_any_element(),
         }
     }
 }
@@ -565,52 +628,6 @@ fn same_content(a: &Request, b: &Request) -> bool {
     strip(a) == strip(b)
 }
 
-fn pair_rows(title: &str, pairs: &[KeyValue], cx: &App) -> Vec<AnyElement> {
-    if pairs.is_empty() {
-        return Vec::new();
-    }
-    let colors = theme::colors(cx);
-    let mut rows = Vec::new();
-    if !title.is_empty() {
-        rows.push(
-            div()
-                .pt_2()
-                .pb_1()
-                .text_size(px(11.5))
-                .font_semibold()
-                .text_color(colors.text_secondary)
-                .child(title.to_owned())
-                .into_any_element(),
-        );
-    }
-    for pair in pairs {
-        rows.push(
-            h_flex()
-                .gap_3()
-                .py_1()
-                .when(!pair.enabled, |d| d.opacity(0.5))
-                .child(
-                    div()
-                        .w(px(220.0))
-                        .flex_none()
-                        .truncate()
-                        .child(pair.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family("JetBrains Mono")
-                        .text_size(px(12.5))
-                        .child(pair.value.clone()),
-                )
-                .into_any_element(),
-        );
-    }
-    rows
-}
-
 /// Tables, one under the other.
 fn tables(parts: Vec<&Entity<KvTable>>) -> AnyElement {
     v_flex()
@@ -619,133 +636,6 @@ fn tables(parts: Vec<&Entity<KvTable>>) -> AnyElement {
         .gap_4()
         .children(parts.into_iter().cloned())
         .into_any_element()
-}
-
-fn list_or_empty(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
-    if rows.is_empty() {
-        return empty("Nothing here yet", cx);
-    }
-    v_flex().px_3().children(rows).into_any_element()
-}
-
-fn empty(message: &str, cx: &App) -> AnyElement {
-    div()
-        .p_3()
-        .text_color(theme::colors(cx).text_secondary)
-        .child(message.to_owned())
-        .into_any_element()
-}
-
-fn mono_block(text: &str, cx: &App) -> AnyElement {
-    div()
-        .id("section-text")
-        .mx_3()
-        .p_3()
-        .rounded(cx.theme().radius)
-        .bg(theme::colors(cx).field)
-        .font_family("JetBrains Mono")
-        .text_size(px(12.5))
-        .overflow_y_scroll()
-        .whitespace_normal()
-        .children(
-            text.lines()
-                .map(|l| div().min_h(px(16.0)).child(l.to_owned())),
-        )
-        .into_any_element()
-}
-
-fn body_view(body: &Body, cx: &App) -> AnyElement {
-    match body {
-        Body::None => empty("No body", cx),
-        Body::Json(t) | Body::Text(t) | Body::Xml(t) | Body::Sparql(t) => mono_block(t, cx),
-        Body::GraphQl { query, variables } => {
-            let mut text = query.clone();
-            if !variables.is_empty() {
-                text.push_str("\n\n");
-                text.push_str(variables);
-            }
-            mono_block(&text, cx)
-        }
-        Body::Form(fields) => list_or_empty(pair_rows("", fields, cx), cx),
-        Body::Multipart(parts) => {
-            let pairs: Vec<KeyValue> = parts
-                .iter()
-                .map(|p| KeyValue {
-                    name: p.name.clone(),
-                    value: match &p.value {
-                        butter_core::model::PartValue::Text(t) => t.clone(),
-                        butter_core::model::PartValue::Files(f) => f
-                            .iter()
-                            .map(|p| p.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    },
-                    enabled: p.enabled,
-                })
-                .collect();
-            list_or_empty(pair_rows("", &pairs, cx), cx)
-        }
-        Body::File(files) => {
-            let pairs: Vec<KeyValue> = files
-                .iter()
-                .map(|f| KeyValue {
-                    name: f.content_type.clone().unwrap_or_default(),
-                    value: f.path.display().to_string(),
-                    enabled: f.enabled,
-                })
-                .collect();
-            list_or_empty(pair_rows("", &pairs, cx), cx)
-        }
-        Body::Unknown(kind) => empty(&format!("Body type “{kind}”"), cx),
-    }
-}
-
-fn auth_view(auth: &Auth, cx: &App) -> AnyElement {
-    let masked = |s: &str| {
-        if s.is_empty() {
-            String::new()
-        } else {
-            "••••••".to_owned()
-        }
-    };
-    let (kind, fields): (&str, Vec<(&str, String)>) = match auth {
-        Auth::None => ("No auth", vec![]),
-        Auth::Inherit => ("From the folder or collection", vec![]),
-        Auth::Basic { username, password } => (
-            "Basic",
-            vec![
-                ("Username", username.clone()),
-                ("Password", masked(password)),
-            ],
-        ),
-        Auth::Bearer { token } => ("Bearer token", vec![("Token", masked(token))]),
-        Auth::ApiKey { key, value, .. } => (
-            "API key",
-            vec![("Key", key.clone()), ("Value", masked(value))],
-        ),
-        other => (auth_name(other), vec![]),
-    };
-    let pairs: Vec<KeyValue> = fields
-        .into_iter()
-        .map(|(k, v)| KeyValue::new(k, v))
-        .collect();
-    v_flex()
-        .px_3()
-        .gap_1()
-        .child(div().font_medium().child(kind.to_owned()))
-        .children(pair_rows("", &pairs, cx))
-        .into_any_element()
-}
-
-fn auth_name(auth: &Auth) -> &'static str {
-    match auth {
-        Auth::Digest { .. } => "Digest",
-        Auth::Ntlm { .. } => "NTLM",
-        Auth::Wsse { .. } => "WSSE",
-        Auth::AwsV4 { .. } => "AWS Signature v4",
-        Auth::OAuth2 { .. } => "OAuth 2.0",
-        _ => "Other",
-    }
 }
 
 impl Focusable for RequestView {

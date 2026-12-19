@@ -18,7 +18,7 @@ async-channel = "2.5.0"
 butter-core = { version = "0.1.0", path = "../butter-core" }
 # The UI toolkit is pinned to exact versions and upgraded on purpose.
 gpui = "=0.3.0"
-gpui-component = "=1.0.0"
+gpui-component = { version = "=1.0.0", features = ["tree-sitter", "tree-sitter-graphql", "tree-sitter-html"] }
 gpui-kit-assets = "=1.0.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 log = "0.4.35"

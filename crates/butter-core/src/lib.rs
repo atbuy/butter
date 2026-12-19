@@ -9,6 +9,7 @@ pub mod butter;
 pub mod capture;
 pub mod collection;
 pub mod http;
+pub mod json_format;
 pub mod model;
 pub mod prepare;
 pub mod secrets;

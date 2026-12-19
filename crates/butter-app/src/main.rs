@@ -2,6 +2,10 @@
 
 mod actions;
 mod assets;
+mod auth_editor;
+mod body_editor;
+mod code_editor;
+mod docs_editor;
 mod editor;
 mod kv_table;
 mod new_collection;

@@ -57,6 +57,8 @@ actions!(
         GoBack,
         /// Undo a Go Back.
         GoForward,
+        /// Reformat the JSON body.
+        FormatBody,
     ]
 );
 
@@ -73,6 +75,11 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-s", SaveRequest, Some(WORKSPACE)),
+        KeyBinding::new(
+            "ctrl-shift-f",
+            FormatBody,
+            Some(crate::body_editor::CONTEXT),
+        ),
         KeyBinding::new("ctrl-w", CloseTab, Some(WORKSPACE)),
         KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE)),
         KeyBinding::new("ctrl-pagedown", NextTab, Some(WORKSPACE)),

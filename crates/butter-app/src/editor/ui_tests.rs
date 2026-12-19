@@ -443,3 +443,200 @@ fn table_edits_save_as_single_lines(cx: &mut TestAppContext) {
         assert!(after.contains(line), "lost {line:?}:\n{after}");
     }
 }
+
+// ----- Body, auth and docs -----
+
+use crate::body_editor::BodyEditor;
+use crate::code_editor::CodeEditor;
+use crate::docs_editor::DocsEditor;
+use crate::request_view::{RequestView, Section};
+
+impl Fixture {
+    fn view(&self, cx: &mut VisualTestContext) -> Entity<RequestView> {
+        cx.read_entity(&self.editor, |e, _| e.active_view().unwrap().clone())
+    }
+
+    fn section(&self, section: Section, cx: &mut VisualTestContext) {
+        let view = self.view(cx);
+        view.update_in(cx, |v, _, cx| v.show_section(section, cx));
+        cx.run_until_parked();
+    }
+
+    /// Focuses `handle` and types `text`.
+    fn type_into(handle: &gpui::FocusHandle, text: &str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.focus(handle, cx));
+        cx.run_until_parked();
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_json_body_can_be_typed_formatted_and_saved(cx: &mut TestAppContext) {
+    use crate::body_editor::Kind;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.section(Section::Body, cx);
+    let (body, _, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::Json, window, cx));
+    cx.run_until_parked();
+    let code = cx.read_entity(&body, |b, _| b.code().unwrap());
+    let handle = cx.read_entity(&code, CodeEditor::focus_handle);
+    Fixture::type_into(&handle, r#""id":{{orderId}},"tags":["a"]"#, cx);
+    // Wrap it in braces without relying on auto-closing.
+    let text = format!("{{{}}}", cx.read_entity(&code, CodeEditor::text));
+    code.update_in(cx, |c, window, cx| c.set_text(&text, window, cx));
+    body.update_in(cx, BodyEditor::format);
+    cx.run_until_parked();
+    let formatted = cx.read_entity(&code, CodeEditor::text);
+    assert_eq!(
+        formatted,
+        "{\n  \"id\": {{orderId}},\n  \"tags\": [\n    \"a\"\n  ]\n}"
+    );
+    assert_eq!(
+        f.draft(cx).body,
+        butter_core::model::Body::Json(formatted.clone())
+    );
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    let saved = f.read(LIST);
+    assert!(saved.contains("[body]\ntype = \"json\""), "{saved}");
+    assert!(saved.contains("{{orderId}}"), "{saved}");
+}
+
+#[gpui::test]
+fn a_broken_body_is_left_alone_by_format(cx: &mut TestAppContext) {
+    use crate::body_editor::Kind;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.section(Section::Body, cx);
+    let (body, _, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::Json, window, cx));
+    let code = cx.read_entity(&body, |b, _| b.code().unwrap());
+    code.update_in(cx, |c, window, cx| {
+        c.set_text("{\n  \"a\": [1\n}", window, cx);
+    });
+    body.update_in(cx, BodyEditor::format);
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&code, CodeEditor::text), "{\n  \"a\": [1\n}");
+    let problem = cx.read_entity(&body, |b, _| b.problem().map(str::to_owned));
+    assert_eq!(
+        problem.as_deref(),
+        Some("Can't format: line 3 closes a bracket that isn't open.")
+    );
+}
+
+#[gpui::test]
+fn switching_body_type_and_back_keeps_the_text(cx: &mut TestAppContext) {
+    use crate::body_editor::Kind;
+    use butter_core::model::Body;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.section(Section::Body, cx);
+    let (body, _, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::Text, window, cx));
+    let code = cx.read_entity(&body, |b, _| b.code().unwrap());
+    let handle = cx.read_entity(&code, CodeEditor::focus_handle);
+    Fixture::type_into(&handle, "hello", cx);
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::Form, window, cx));
+    assert_eq!(f.draft(cx).body, Body::Form(Vec::new()));
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::Text, window, cx));
+    assert_eq!(f.draft(cx).body, Body::Text("hello".into()));
+    // GraphQL makes the request a GraphQL one.
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::GraphQl, window, cx));
+    assert_eq!(f.draft(cx).kind, butter_core::model::RequestKind::GraphQl);
+}
+
+#[gpui::test]
+fn auth_can_be_switched_typed_and_saved(cx: &mut TestAppContext) {
+    use crate::auth_editor::Kind;
+    use butter_core::model::Auth;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.section(Section::Auth, cx);
+    let (_, auth, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    auth.update_in(cx, |a, window, cx| a.set_kind(Kind::Bearer, window, cx));
+    cx.run_until_parked();
+    let token = cx.read_entity(&auth, |a, _| a.field(0));
+    let handle = cx.read_entity(&token, gpui::Focusable::focus_handle);
+    Fixture::type_into(&handle, "{{token}}", cx);
+    assert_eq!(
+        f.draft(cx).auth,
+        Auth::Bearer {
+            token: "{{token}}".into()
+        }
+    );
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    let saved = f.read(HEALTH);
+    assert!(
+        saved.ends_with("[auth]\ntype = \"bearer\"\ntoken = \"{{token}}\"\n"),
+        "{saved}"
+    );
+    // Back to inherit removes the auth table: inherit is the default.
+    auth.update_in(cx, |a, window, cx| a.set_kind(Kind::Inherit, window, cx));
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    assert!(!f.read(HEALTH).contains("[auth]"), "{}", f.read(HEALTH));
+}
+
+#[gpui::test]
+fn docs_can_be_added_and_saved(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.section(Section::Docs, cx);
+    let (_, _, docs) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    docs.update_in(cx, DocsEditor::toggle_editing);
+    cx.run_until_parked();
+    // Editing focuses the text: type straight away.
+    cx.simulate_input("# Health\n\nAlways **200**.");
+    cx.run_until_parked();
+    assert_eq!(
+        f.draft(cx).docs.as_deref(),
+        Some("# Health\n\nAlways **200**.")
+    );
+    docs.update_in(cx, DocsEditor::toggle_editing);
+    cx.run_until_parked();
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    assert!(
+        f.read(HEALTH)
+            .contains("docs = '''\n# Health\n\nAlways **200**.\n'''"),
+        "{}",
+        f.read(HEALTH)
+    );
+}
+
+#[gpui::test]
+fn the_bracket_beside_the_caret_and_its_match_are_framed(cx: &mut TestAppContext) {
+    use crate::body_editor::Kind;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.section(Section::Body, cx);
+    let (body, _, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::Json, window, cx));
+    let code = cx.read_entity(&body, |b, _| b.code().unwrap());
+    let handle = cx.read_entity(&code, CodeEditor::focus_handle);
+    // The editor closes the brace itself; the caret sits between the two.
+    Fixture::type_into(&handle, "{", cx);
+    assert_eq!(cx.read_entity(&code, CodeEditor::text), "{}");
+    // The bracket at the caret comes first, then its match.
+    assert_eq!(cx.read_entity(&code, |c, _| c.framed()), Some((1, 0)));
+    cx.simulate_input("\"a\": 1");
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&code, |c, _| c.framed()), Some((7, 0)));
+}
