@@ -65,12 +65,12 @@ impl std::error::Error for FileError {
 #[derive(Debug, Clone)]
 pub struct RequestFile {
     path: PathBuf,
-    doc: Doc,
+    pub(super) doc: Doc,
     saved: String,
 }
 
 #[derive(Debug, Clone)]
-enum Doc {
+pub(super) enum Doc {
     Bru(Document),
     Butter(TomlFile),
 }

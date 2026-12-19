@@ -45,6 +45,13 @@ pub enum SidebarEvent {
     Changed,
     /// Something went wrong; show it.
     Notice(String),
+    /// Show this request. `keep` is false for a single click, which only
+    /// previews it when previews are on.
+    Open { path: PathBuf, keep: bool },
+    /// A request or folder was renamed or moved: open tabs follow it.
+    Moved { old: PathBuf, new: PathBuf },
+    /// A request or folder was deleted.
+    Deleted(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +119,8 @@ pub struct Sidebar {
     /// An edit is running; others wait until the collection is reloaded.
     busy: bool,
     pending: Pending,
+    /// Events from an edit that finished, sent with its reload.
+    events: Vec<SidebarEvent>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
 }
@@ -138,6 +147,7 @@ impl Sidebar {
             dragging: None,
             busy: false,
             pending: Pending::default(),
+            events: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
         };
@@ -348,8 +358,31 @@ impl Sidebar {
 
     fn on_toggle_folder(&mut self, _: &ToggleFolder, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected_row() {
+            if self.rows[ix].kind == RowKind::Request {
+                cx.emit(SidebarEvent::Open {
+                    path: self.rows[ix].path.clone(),
+                    keep: true,
+                });
+                return;
+            }
             let open = !self.rows[ix].expanded;
             self.set_expanded(ix, open, cx);
+        }
+    }
+
+    /// Selects the row of `path`, opening the folders above it, as when its
+    /// tab is shown.
+    pub fn show(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(path) {
+            return;
+        }
+        self.reveal(path);
+        self.rebuild_rows();
+        if let Some(ix) = self.row_of(path) {
+            self.select_row(ix, cx);
+        } else {
+            self.selected = Some(path.to_owned());
+            cx.notify();
         }
     }
 
@@ -372,7 +405,12 @@ impl Sidebar {
             let result = cx.background_spawn(async move { edit(&collection) }).await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(value) => done(this, value),
+                    Ok(value) => {
+                        done(this, value);
+                        for event in std::mem::take(&mut this.events) {
+                            cx.emit(event);
+                        }
+                    }
                     Err(err) => {
                         this.busy = false;
                         cx.emit(SidebarEvent::Notice(sentence(&err.to_string())));
@@ -534,9 +572,13 @@ impl Sidebar {
                     let path = path.clone();
                     let next = next.clone();
                     this.update(cx, |this, cx| {
+                        let deleted = path.clone();
                         this.run_edit(
                             move |c| c.delete(&path),
-                            move |this, ()| this.pending.select = next,
+                            move |this, ()| {
+                                this.events.push(SidebarEvent::Deleted(deleted));
+                                this.pending.select = next;
+                            },
                             cx,
                         );
                     })
@@ -564,6 +606,10 @@ impl Sidebar {
         if old == new {
             return;
         }
+        self.events.push(SidebarEvent::Moved {
+            old: old.to_owned(),
+            new: new.to_owned(),
+        });
         let remap =
             |p: &Path| -> Option<PathBuf> { p.strip_prefix(old).ok().map(|rest| new.join(rest)) };
         self.expanded = self
@@ -771,6 +817,14 @@ impl Sidebar {
                 if kind == RowKind::Folder && event.click_count() == 1 {
                     let open = !this.rows[ix].expanded;
                     this.set_expanded(ix, open, cx);
+                }
+                if kind == RowKind::Request
+                    && let Some(row) = this.rows.get(ix)
+                {
+                    cx.emit(SidebarEvent::Open {
+                        path: row.path.clone(),
+                        keep: event.click_count() > 1,
+                    });
                 }
                 cx.notify();
             }));
@@ -1090,7 +1144,7 @@ impl Render for DragPreview {
 }
 
 /// The method as the tree shows it: short enough for a narrow column.
-fn method_label(method: Method) -> &'static str {
+pub(crate) fn method_label(method: Method) -> &'static str {
     match method {
         Method::Delete => "DEL",
         Method::Options => "OPT",
@@ -1258,7 +1312,7 @@ impl Render for Sidebar {
 }
 
 #[cfg(test)]
-mod ui_tests;
+pub(crate) mod ui_tests;
 
 #[cfg(test)]
 mod tests {

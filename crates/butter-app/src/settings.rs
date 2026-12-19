@@ -44,6 +44,20 @@ impl Appearance {
     }
 }
 
+/// How open requests are shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabMode {
+    /// Every request opened gets a tab.
+    #[default]
+    Tabs,
+    /// A single click shows the request in a preview tab that the next click
+    /// replaces; editing it, or a double click, keeps it.
+    Preview,
+    /// One request at a time, with Back and Forward. Unsaved edits are kept.
+    None,
+}
+
 /// A settings file that couldn't be used.
 #[derive(Debug)]
 pub struct SettingsError {
@@ -60,6 +74,7 @@ impl fmt::Display for SettingsError {
 #[derive(Debug, Default)]
 pub struct Settings {
     pub appearance: Appearance,
+    pub tab_mode: TabMode,
     /// Where the settings live; `None` when there is no home folder.
     path: Option<PathBuf>,
     /// The file as read, to write back with only our keys changed.
@@ -97,21 +112,23 @@ impl Settings {
             }
             Err(err) => return (settings.read_only(), Some(error(path, err.to_string()))),
         };
-        let mut problem = None;
-        if let Some(value) = raw.get("appearance") {
-            match Appearance::deserialize(value) {
-                Ok(appearance) => settings.appearance = appearance,
-                Err(_) => {
-                    problem = Some(error(
-                        path,
-                        format!(
-                            "\"appearance\" must be \"system\", \"light\" or \"dark\", not {value}"
-                        ),
-                    ));
-                }
-            }
-        }
+        let mut problems = Vec::new();
+        read_key(
+            &raw,
+            "appearance",
+            "\"system\", \"light\" or \"dark\"",
+            &mut settings.appearance,
+            &mut problems,
+        );
+        read_key(
+            &raw,
+            "tabMode",
+            "\"tabs\", \"preview\" or \"none\"",
+            &mut settings.tab_mode,
+            &mut problems,
+        );
         settings.raw = raw;
+        let problem = (!problems.is_empty()).then(|| error(path, problems.join("; ")));
         (settings, problem)
     }
 
@@ -129,9 +146,30 @@ impl Settings {
             "appearance".to_owned(),
             serde_json::to_value(self.appearance).map_err(io::Error::other)?,
         );
+        self.raw.insert(
+            "tabMode".to_owned(),
+            serde_json::to_value(self.tab_mode).map_err(io::Error::other)?,
+        );
         let mut text = serde_json::to_string_pretty(&self.raw).map_err(io::Error::other)?;
         text.push('\n');
         paths::write_atomic(path, text.as_bytes())
+    }
+}
+
+/// Reads one setting, keeping the default and noting a problem when the
+/// value isn't one of the allowed ones.
+fn read_key<T: for<'de> Deserialize<'de>>(
+    raw: &Map<String, Value>,
+    key: &str,
+    allowed: &str,
+    into: &mut T,
+    problems: &mut Vec<String>,
+) {
+    if let Some(value) = raw.get(key) {
+        match T::deserialize(value) {
+            Ok(v) => *into = v,
+            Err(_) => problems.push(format!("\"{key}\" must be {allowed}, not {value}")),
+        }
     }
 }
 
@@ -164,7 +202,7 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"appearance\": \"dark\"\n}\n"
+            "{\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\"\n}\n"
         );
     }
 
@@ -198,6 +236,20 @@ mod tests {
         assert_eq!(settings.appearance, Appearance::System);
         let message = problem.unwrap().message;
         assert!(message.contains("\"purple\""), "{message}");
+    }
+
+    #[test]
+    fn tab_mode_is_read_and_bad_values_are_reported() {
+        let (_dir, path) = file(r#"{ "tabMode": "preview" }"#);
+        assert_eq!(Settings::load_from(&path).0.tab_mode, TabMode::Preview);
+        let (_dir, path) = file(r#"{ "tabMode": "stacked", "appearance": "pink" }"#);
+        let (settings, problem) = Settings::load_from(&path);
+        assert_eq!(settings.tab_mode, TabMode::Tabs);
+        let message = problem.unwrap().message;
+        assert!(
+            message.contains("\"stacked\"") && message.contains("\"pink\""),
+            "{message}"
+        );
     }
 
     #[test]

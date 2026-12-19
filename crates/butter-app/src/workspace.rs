@@ -19,9 +19,14 @@ use gpui_component::{
 };
 use notify::Watcher as _;
 
-use crate::actions::{self, CycleAppearance, NewFolder, NewRequest, OpenCollection, ToggleSidebar};
+use crate::actions::{
+    self, CloseTab, CycleAppearance, GoBack, GoForward, NewFolder, NewRequest, NextTab,
+    OpenCollection, PreviousTab, Quit, ReopenClosedTab, SaveRequest, ToggleSidebar,
+};
+use crate::editor::{Editor, EditorEvent, confirm_unsaved};
 use crate::paths::display_path;
 use crate::recent::Recent;
+use crate::request_view::RequestView;
 use crate::settings::{Appearance, Settings};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
@@ -45,10 +50,11 @@ enum Screen {
 struct Open {
     collection: Arc<Collection>,
     sidebar: Entity<Sidebar>,
+    editor: Entity<Editor>,
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
@@ -109,12 +115,14 @@ impl Workspace {
         self.screen = Screen::Opening(path.clone());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
+            let target = path.clone();
             let result = cx
                 .background_spawn(async move { read_collection(&path) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 if this.open_generation == generation {
                     this.opened(result, window, cx);
+                    this.show_file(&target, window, cx);
                 }
             })
             .ok();
@@ -137,7 +145,12 @@ impl Workspace {
                 window.set_window_title(&format!("{} — Butter", collection.name));
                 let collection = Arc::new(collection);
                 let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&collection), cx));
-                let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
+                let editor =
+                    cx.new(|_| Editor::new(Arc::clone(&collection), self.settings.tab_mode));
+                let subscriptions = [
+                    cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
+                    cx.subscribe_in(&editor, window, Self::on_editor_event),
+                ];
                 let (watcher, reloads) = Self::watch(&collection.root, window, cx);
                 sidebar.update(cx, |sidebar, cx| {
                     window.focus(&sidebar.focus_handle(cx), cx);
@@ -145,9 +158,10 @@ impl Workspace {
                 self.screen = Screen::Collection(Open {
                     collection,
                     sidebar,
+                    editor,
                     _watcher: watcher,
                     _reloads: reloads,
-                    _subscription: subscription,
+                    _subscriptions: subscriptions,
                     reload_generation: 0,
                 });
             }
@@ -157,6 +171,26 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// When the collection was opened from one of its requests, shows it.
+    fn show_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let Some(relative) = path.canonicalize().ok().and_then(|p| {
+            Some(
+                p.strip_prefix(open.collection.root.canonicalize().ok()?)
+                    .ok()?
+                    .to_owned(),
+            )
+        }) else {
+            return;
+        };
+        if path.is_file() {
+            open.editor
+                .update(cx, |editor, cx| editor.open(&relative, true, window, cx));
+        }
     }
 
     /// Watches the collection folder and reloads when files change, such as
@@ -229,7 +263,10 @@ impl Workspace {
                         }
                         open.collection = Arc::clone(&collection);
                         open.sidebar.update(cx, |sidebar, cx| {
-                            sidebar.set_collection(collection, window, cx);
+                            sidebar.set_collection(Arc::clone(&collection), window, cx);
+                        });
+                        open.editor.update(cx, |editor, cx| {
+                            editor.set_collection(collection, window, cx);
                         });
                     }
                     Err(err) => {
@@ -257,6 +294,91 @@ impl Workspace {
                 self.notice = Some(message.clone().into());
                 cx.notify();
             }
+            SidebarEvent::Open { path, keep } => {
+                self.with_editor(cx, |editor, cx| editor.open(path, *keep, window, cx));
+            }
+            SidebarEvent::Moved { old, new } => {
+                self.with_editor(cx, |editor, cx| editor.moved(old, new, cx));
+            }
+            SidebarEvent::Deleted(path) => {
+                self.with_editor(cx, |editor, cx| editor.deleted(path, cx));
+            }
+        }
+    }
+
+    fn on_editor_event(
+        &mut self,
+        _: &Entity<Editor>,
+        event: &EditorEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EditorEvent::Shown(Some(path)) => {
+                if let Screen::Collection(open) = &self.screen {
+                    open.sidebar
+                        .update(cx, |sidebar, cx| sidebar.show(path, cx));
+                }
+            }
+            EditorEvent::Shown(None) => {}
+            EditorEvent::Notice(message) => {
+                self.notice = Some(message.clone().into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Runs `f` on the open collection's editor, if there is one.
+    fn with_editor(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Editor, &mut Context<Editor>),
+    ) {
+        if let Screen::Collection(open) = &self.screen {
+            open.editor.update(cx, f);
+        }
+    }
+
+    fn on_save(&mut self, _: &SaveRequest, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, super::editor::Editor::save_active);
+    }
+
+    fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, |editor, cx| editor.close_active(window, cx));
+    }
+
+    fn on_next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, super::editor::Editor::next_tab);
+    }
+
+    fn on_previous_tab(&mut self, _: &PreviousTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, super::editor::Editor::previous_tab);
+    }
+
+    fn on_reopen(&mut self, _: &ReopenClosedTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, |editor, cx| editor.reopen_closed(window, cx));
+    }
+
+    fn on_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, |editor, cx| editor.go_back(window, cx));
+    }
+
+    fn on_forward(&mut self, _: &GoForward, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, |editor, cx| editor.go_forward(window, cx));
+    }
+
+    /// Requests with unsaved edits.
+    pub fn unsaved(&self, cx: &App) -> Vec<Entity<RequestView>> {
+        match &self.screen {
+            Screen::Collection(open) => open.editor.read(cx).dirty(cx),
+            _ => Vec::new(),
+        }
+    }
+
+    fn on_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.unsaved(cx);
+        if may_close(unsaved, window, cx, |_, cx| cx.quit()) {
+            cx.quit();
         }
     }
 
@@ -552,17 +674,11 @@ impl Workspace {
         let main = v_flex()
             .flex_1()
             .min_w_0()
-            .p_3()
-            .gap_3()
-            .children(self.render_notice(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(img("logo.svg").size(px(96.0)).opacity(0.12)),
-            );
+            .children(
+                self.render_notice(cx)
+                    .map(|notice| div().p_3().pb_0().child(notice)),
+            )
+            .child(div().flex_1().min_h_0().child(open.editor.clone()));
 
         let requests = collection.requests().len();
         let status = h_flex()
@@ -608,6 +724,28 @@ impl Workspace {
             .child(status)
             .into_any_element()
     }
+}
+
+/// Asks about unsaved edits before the window closes or Butter quits.
+/// Returns whether it may go ahead now; when not, `then` runs once the
+/// person has chosen to save or not.
+pub fn may_close(
+    unsaved: Vec<Entity<RequestView>>,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl Fn(&mut Window, &mut App) + 'static,
+) -> bool {
+    let title = match unsaved.as_slice() {
+        [] => return true,
+        [one] => format!("Save changes to “{}”?", one.read(cx).name()),
+        many => format!("Save changes to {} requests?", many.len()),
+    };
+    confirm_unsaved(&title, unsaved, window, cx, move |go, window, cx| {
+        if go {
+            then(window, cx);
+        }
+    });
+    false
 }
 
 pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
@@ -672,6 +810,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_cycle_appearance))
             .on_action(cx.listener(Self::on_new_request))
             .on_action(cx.listener(Self::on_new_folder))
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_close_tab))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_previous_tab))
+            .on_action(cx.listener(Self::on_reopen))
+            .on_action(cx.listener(Self::on_back))
+            .on_action(cx.listener(Self::on_forward))
+            .on_action(cx.listener(Self::on_quit))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)

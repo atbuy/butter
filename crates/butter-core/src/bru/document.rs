@@ -191,6 +191,22 @@ impl Document {
         self.items.push(Item::Block(block));
     }
 
+    /// Adds a block right before the first block named `before`, followed by
+    /// a blank line, or at the end when there is no such block.
+    pub fn insert_block_before(&mut self, before: &str, mut block: Block) {
+        let Some(index) = self
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Block(b) if b.name == before))
+        else {
+            return self.push_block(block);
+        };
+        block.set_newline(self.newline);
+        let nl = self.newline.as_str().to_owned();
+        self.items.insert(index, Item::Trivia(nl));
+        self.items.insert(index, Item::Block(block));
+    }
+
     /// Removes the first block with this name, and the blank line after it.
     pub fn remove_block(&mut self, name: &str) -> Option<Block> {
         let index = self
@@ -535,6 +551,19 @@ impl Dict {
             DictLine::Entry(entry) => entry,
             DictLine::Other(_) => unreachable!("an entry was just inserted here"),
         }
+    }
+
+    /// Keeps the first `len` entries and removes the rest. Lines that aren't
+    /// entries, such as comments, stay.
+    pub fn truncate(&mut self, len: usize) {
+        let mut seen = 0;
+        self.lines.retain(|line| match line {
+            DictLine::Entry(_) => {
+                seen += 1;
+                seen <= len
+            }
+            DictLine::Other(_) => true,
+        });
     }
 
     /// Removes every entry with this key and returns how many there were.

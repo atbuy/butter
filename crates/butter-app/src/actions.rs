@@ -39,8 +39,22 @@ actions!(
         CollapseOrParent,
         /// Open the selected folder, or go to its first item.
         ExpandOrChild,
-        /// Open or close the selected folder.
+        /// Open or close the selected folder, or open the selected request.
         ToggleFolder,
+        /// Save the request in the active tab.
+        SaveRequest,
+        /// Close the active tab.
+        CloseTab,
+        /// Show the tab to the right.
+        NextTab,
+        /// Show the tab to the left.
+        PreviousTab,
+        /// Open the tab closed last.
+        ReopenClosedTab,
+        /// Show the request seen before this one.
+        GoBack,
+        /// Undo a Go Back.
+        GoForward,
     ]
 );
 
@@ -55,6 +69,15 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-o", OpenCollection, Some(WORKSPACE)),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("ctrl-s", SaveRequest, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-w", CloseTab, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-pagedown", NextTab, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-pageup", PreviousTab, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-shift-t", ReopenClosedTab, Some(WORKSPACE)),
+        KeyBinding::new("alt-left", GoBack, Some(WORKSPACE)),
+        KeyBinding::new("alt-right", GoForward, Some(WORKSPACE)),
         KeyBinding::new("ctrl-n", NewRequest, Some(WORKSPACE)),
         KeyBinding::new("ctrl-shift-n", NewFolder, Some(WORKSPACE)),
         KeyBinding::new("f2", RenameItem, Some(SIDEBAR)),

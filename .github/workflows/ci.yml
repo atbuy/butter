@@ -38,5 +38,13 @@ jobs:
       - name: Install system libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@1.85
+      # The app's toolkit needs newer dependencies than Rust 1.85 can build,
+      # and the lockfile is shared. Leave the app out and resolve again, as
+      # anyone using only the core or the CLI would.
+      - name: Resolve without the app
+        run: |
+          sed -i 's|^members = .*|members = ["crates/butter-core", "crates/butter-cli"]|; /^\[patch\.crates-io\]/,$d' Cargo.toml
+          rm -rf crates/butter-app
+          cargo generate-lockfile
       - uses: Swatinem/rust-cache@v2
       - run: cargo check -p butter-core -p butter-cli

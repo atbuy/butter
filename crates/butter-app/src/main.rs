@@ -2,8 +2,10 @@
 
 mod actions;
 mod assets;
+mod editor;
 mod paths;
 mod recent;
+mod request_view;
 mod settings;
 mod sidebar;
 mod theme;
@@ -127,6 +129,14 @@ fn open_window(settings: Settings, notice: Option<String>, open: Option<PathBuf>
     };
     cx.open_window(options, |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(settings, notice, open, window, cx));
+        // Closing the window with unsaved edits asks first.
+        let guard = workspace.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let unsaved = guard
+                .upgrade()
+                .map_or_default(|workspace| workspace.read(cx).unsaved(cx));
+            workspace::may_close(unsaved, window, cx, |window, _| window.remove_window())
+        });
         cx.new(|cx| Root::new(workspace, window, cx))
     })
     .detach_and_log_err(cx);

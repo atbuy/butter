@@ -21,6 +21,8 @@ use crate::settings::Appearance;
 struct Harness {
     sidebar: Entity<Sidebar>,
     notices: Vec<String>,
+    /// Open, move and delete events, in order.
+    events: Vec<String>,
     _subscription: Subscription,
 }
 
@@ -39,12 +41,23 @@ impl Harness {
                     sidebar.update(cx, |s, cx| s.set_collection(collection, window, cx));
                 }
                 SidebarEvent::Notice(message) => this.notices.push(message.clone()),
+                SidebarEvent::Open { path, keep } => {
+                    this.events.push(format!("open {} {keep}", path.display()));
+                }
+                SidebarEvent::Moved { old, new } => {
+                    this.events
+                        .push(format!("move {} {}", old.display(), new.display()));
+                }
+                SidebarEvent::Deleted(path) => {
+                    this.events.push(format!("delete {}", path.display()));
+                }
             },
         );
         window.focus(&sidebar.focus_handle(cx), cx);
         Self {
             sidebar,
             notices: Vec::new(),
+            events: Vec::new(),
             _subscription: subscription,
         }
     }
@@ -92,7 +105,7 @@ fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     (fixture, cx)
 }
 
-fn copy_dir(from: &Path, to: &Path) {
+pub(crate) fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -135,6 +148,10 @@ impl Fixture {
 
     fn notices(&self, cx: &mut VisualTestContext) -> Vec<String> {
         cx.read_entity(&self.harness, |h, _| h.notices.clone())
+    }
+
+    fn events(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.read_entity(&self.harness, |h, _| h.events.clone())
     }
 
     fn read(&self, path: &str) -> String {
@@ -212,6 +229,15 @@ fn clicking_selects_and_opens_or_closes_folders(cx: &mut TestAppContext) {
     );
     cx.simulate_click(row_point(0, 0.5), Modifiers::none());
     assert_eq!(f.rows(cx).len(), START.len() - 1);
+    // A click on a request previews it; Enter keeps it open.
+    cx.simulate_keystrokes("end enter");
+    assert_eq!(
+        f.events(cx),
+        [
+            "open orders/list-orders.butter false",
+            "open health.butter true"
+        ]
+    );
 }
 
 #[gpui::test]
@@ -223,6 +249,7 @@ fn f2_renames_the_file_and_the_request(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(f.read("auth/sign-in.butter").contains("name = \"Sign in\""));
     assert!(!f.root.join("auth/login.butter").exists());
+    assert_eq!(f.events(cx), ["move auth/login.butter auth/sign-in.butter"]);
     assert_eq!(f.rows(cx)[1], "  Sign in");
     assert_eq!(
         f.selected(cx).as_deref(),
@@ -330,6 +357,10 @@ fn delete_asks_first_then_selects_the_next_row(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(!f.root.join("orders/list-orders.butter").exists());
+    assert_eq!(
+        f.events(cx).last().map(String::as_str),
+        Some("delete orders/list-orders.butter")
+    );
     assert_eq!(
         f.selected(cx).as_deref(),
         Some(Path::new("orders/create-order.butter"))
