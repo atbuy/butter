@@ -5,6 +5,7 @@ mod assets;
 mod paths;
 mod recent;
 mod settings;
+mod sidebar;
 mod theme;
 mod workspace;
 

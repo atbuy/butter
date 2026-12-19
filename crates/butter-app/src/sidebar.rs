@@ -1,0 +1,1329 @@
+//! The collection tree: folders and requests, with selection, keyboard
+//! navigation, right-click menus, inline renaming and drag and drop.
+//!
+//! Only the rows on screen are drawn, so a collection with thousands of
+//! requests scrolls as smoothly as a small one. Changes go to disk through
+//! [`butter_core::collection::Collection`]'s edit functions, off the UI
+//! thread; the workspace then reloads the collection and hands it back here.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use butter_core::collection::{Collection, Kind, Node};
+use butter_core::model::Method;
+use gpui::AppContext as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    div, px, uniform_list,
+};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt, WindowExt as _, h_flex, v_flex,
+};
+
+use crate::actions::{
+    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, NewFolder, NewRequest,
+    RenameItem, RevealItem, SelectFirst, SelectLast, SelectNext, SelectPrevious, ToggleFolder,
+};
+use crate::theme::{self, Colors};
+
+const ROW_HEIGHT: f32 = 28.0;
+const INDENT: f32 = 14.0;
+const TOOLBAR_HEIGHT: f32 = 36.0;
+
+/// What the sidebar asks the workspace to do.
+pub enum SidebarEvent {
+    /// Files changed on disk: read the collection again.
+    Changed,
+    /// Something went wrong; show it.
+    Notice(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    Folder,
+    Request,
+    /// A request file that couldn't be read. Shown so the problem is visible
+    /// where the file is, but it can't be moved or renamed until fixed.
+    Broken,
+}
+
+struct Row {
+    path: PathBuf,
+    depth: usize,
+    kind: RowKind,
+    name: SharedString,
+    method: Option<Method>,
+    /// Requests inside a folder, at any depth.
+    count: usize,
+    expanded: bool,
+    /// Problems with this file, one per line.
+    problems: Option<SharedString>,
+}
+
+/// A row being dragged.
+#[derive(Clone)]
+struct Dragged {
+    path: PathBuf,
+    kind: Kind,
+    name: SharedString,
+    method: Option<Method>,
+}
+
+/// Where a drop would go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropTarget {
+    Before(usize),
+    After(usize),
+    Into(usize),
+    /// The end of the top level, below the last row.
+    End,
+}
+
+struct Renaming {
+    path: PathBuf,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+/// What to do once the reloaded collection arrives.
+#[derive(Default)]
+struct Pending {
+    select: Option<PathBuf>,
+    rename: bool,
+}
+
+pub struct Sidebar {
+    collection: Arc<Collection>,
+    rows: Vec<Row>,
+    expanded: HashSet<PathBuf>,
+    selected: Option<PathBuf>,
+    renaming: Option<Renaming>,
+    drop: Option<DropTarget>,
+    dragging: Option<PathBuf>,
+    /// An edit is running; others wait until the collection is reloaded.
+    busy: bool,
+    pending: Pending,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<SidebarEvent> for Sidebar {}
+
+impl Sidebar {
+    pub fn new(collection: Arc<Collection>, cx: &mut Context<Self>) -> Self {
+        // Top-level folders start open, so the tree isn't a column of closed
+        // folders the first time.
+        let expanded = collection
+            .items
+            .iter()
+            .filter(|n| matches!(n, Node::Folder(_)))
+            .map(|n| n.path().to_path_buf())
+            .collect();
+        let mut this = Self {
+            collection,
+            rows: Vec::new(),
+            expanded,
+            selected: None,
+            renaming: None,
+            drop: None,
+            dragging: None,
+            busy: false,
+            pending: Pending::default(),
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+        };
+        this.rebuild_rows();
+        this
+    }
+
+    /// Takes the collection as it now is on disk, keeping what is open and
+    /// selected where those still exist.
+    pub fn set_collection(
+        &mut self,
+        collection: Arc<Collection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.collection = collection;
+        self.busy = false;
+        let pending = std::mem::take(&mut self.pending);
+        if let Some(path) = pending.select {
+            self.reveal(&path);
+            self.selected = Some(path);
+        }
+        self.rebuild_rows();
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|p| self.row_of(p).is_none())
+        {
+            self.selected = None;
+        }
+        if let Some(renaming) = &self.renaming
+            && self.row_of(&renaming.path).is_none()
+        {
+            self.renaming = None;
+        }
+        if let Some(ix) = self.selected_row() {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            if pending.rename {
+                self.start_rename(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The rows to show, from the collection and what is expanded.
+    fn rebuild_rows(&mut self) {
+        let collection = Arc::clone(&self.collection);
+        let problems = attribute_problems(&collection);
+        let mut rows = Vec::new();
+        self.walk(&collection.items, Path::new(""), 0, &problems, &mut rows);
+        self.rows = rows;
+    }
+
+    fn walk(
+        &self,
+        items: &[Node],
+        dir: &Path,
+        depth: usize,
+        problems: &Problems,
+        rows: &mut Vec<Row>,
+    ) {
+        for item in items {
+            match item {
+                Node::Folder(folder) => {
+                    let expanded = self.expanded.contains(&folder.path);
+                    rows.push(Row {
+                        path: folder.path.clone(),
+                        depth,
+                        kind: RowKind::Folder,
+                        name: folder.name.clone().into(),
+                        method: None,
+                        count: count_requests(&folder.items),
+                        expanded,
+                        problems: problems.on.get(&folder.path).map(|p| p.join("\n").into()),
+                    });
+                    if expanded {
+                        self.walk(&folder.items, &folder.path, depth + 1, problems, rows);
+                    }
+                }
+                Node::Request(entry) => rows.push(Row {
+                    path: entry.path.clone(),
+                    depth,
+                    kind: RowKind::Request,
+                    name: entry.request.name.clone().into(),
+                    method: entry.request.method,
+                    count: 0,
+                    expanded: false,
+                    problems: problems.on.get(&entry.path).map(|p| p.join("\n").into()),
+                }),
+            }
+        }
+        if let Some(broken) = problems.broken.get(dir) {
+            for (path, messages) in broken {
+                rows.push(Row {
+                    path: path.clone(),
+                    depth,
+                    kind: RowKind::Broken,
+                    name: path
+                        .file_stem()
+                        .map_or_default(|s| s.to_string_lossy().into_owned())
+                        .into(),
+                    method: None,
+                    count: 0,
+                    expanded: false,
+                    problems: Some(messages.join("\n").into()),
+                });
+            }
+        }
+    }
+
+    fn row_of(&self, path: &Path) -> Option<usize> {
+        self.rows.iter().position(|r| r.path == path)
+    }
+
+    fn selected_row(&self) -> Option<usize> {
+        self.selected.as_deref().and_then(|p| self.row_of(p))
+    }
+
+    /// Opens every folder above `path`, so its row is shown.
+    fn reveal(&mut self, path: &Path) {
+        for dir in path.ancestors().skip(1) {
+            if dir.as_os_str().is_empty() {
+                break;
+            }
+            self.expanded.insert(dir.to_path_buf());
+        }
+    }
+
+    fn select_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get(ix) {
+            self.selected = Some(row.path.clone());
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn set_expanded(&mut self, ix: usize, open: bool, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(ix) else {
+            return;
+        };
+        if row.kind != RowKind::Folder || row.expanded == open {
+            return;
+        }
+        if open {
+            self.expanded.insert(row.path.clone());
+        } else {
+            self.expanded.remove(&row.path);
+        }
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    // ----- Keyboard -----
+
+    fn on_select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.selected_row().map_or(0, |ix| ix.saturating_sub(1));
+        self.select_row(ix, cx);
+    }
+
+    fn on_select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        let ix = self
+            .selected_row()
+            .map_or(0, |ix| (ix + 1).min(self.rows.len().saturating_sub(1)));
+        self.select_row(ix, cx);
+    }
+
+    fn on_select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_row(0, cx);
+    }
+
+    fn on_select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_row(self.rows.len().saturating_sub(1), cx);
+    }
+
+    fn on_collapse_or_parent(
+        &mut self,
+        _: &CollapseOrParent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.selected_row() else {
+            return;
+        };
+        let row = &self.rows[ix];
+        if row.kind == RowKind::Folder && row.expanded {
+            self.set_expanded(ix, false, cx);
+        } else if let Some(parent) = row.path.parent().and_then(|p| self.row_of(p)) {
+            self.select_row(parent, cx);
+        }
+    }
+
+    fn on_expand_or_child(&mut self, _: &ExpandOrChild, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected_row() else {
+            return;
+        };
+        let row = &self.rows[ix];
+        if row.kind != RowKind::Folder {
+            return;
+        }
+        if row.expanded {
+            if self.rows.get(ix + 1).is_some_and(|r| r.depth > row.depth) {
+                self.select_row(ix + 1, cx);
+            }
+        } else {
+            self.set_expanded(ix, true, cx);
+        }
+    }
+
+    fn on_toggle_folder(&mut self, _: &ToggleFolder, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected_row() {
+            let open = !self.rows[ix].expanded;
+            self.set_expanded(ix, open, cx);
+        }
+    }
+
+    // ----- Edits -----
+
+    /// Runs a change to the files off the UI thread, then asks for a reload.
+    /// `done` turns the result into what to select afterwards.
+    fn run_edit<T: Send + 'static>(
+        &mut self,
+        edit: impl FnOnce(&Collection) -> Result<T, butter_core::collection::EditError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let collection = Arc::clone(&self.collection);
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { edit(&collection) }).await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(value) => done(this, value),
+                    Err(err) => {
+                        this.busy = false;
+                        cx.emit(SidebarEvent::Notice(sentence(&err.to_string())));
+                    }
+                }
+                // Reload either way: a failed change may have done part of
+                // its work.
+                cx.emit(SidebarEvent::Changed);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The folder new items go in: the selected folder, or the one holding
+    /// the selected request.
+    fn target_dir(&self) -> PathBuf {
+        match self.selected_row().map(|ix| &self.rows[ix]) {
+            Some(row) if row.kind == RowKind::Folder => row.path.clone(),
+            Some(row) => row.path.parent().map_or_default(Path::to_path_buf),
+            None => PathBuf::new(),
+        }
+    }
+
+    /// Adds a request or folder and starts renaming it.
+    pub fn new_item(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        let dir = self.target_dir();
+        if !dir.as_os_str().is_empty() {
+            self.expanded.insert(dir.clone());
+        }
+        self.run_edit(
+            move |c| match kind {
+                Kind::Request => c.create_request(&dir, "New request"),
+                Kind::Folder => c.create_folder(&dir, "New folder"),
+            },
+            |this, path| {
+                this.pending = Pending {
+                    select: Some(path),
+                    rename: true,
+                };
+            },
+            cx,
+        );
+    }
+
+    fn on_rename(&mut self, _: &RenameItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_rename(window, cx);
+    }
+
+    fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row().map(|ix| &self.rows[ix]) else {
+            return;
+        };
+        if row.kind == RowKind::Broken {
+            return;
+        }
+        let path = row.path.clone();
+        let name = row.name.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.finish_rename(true, window, cx);
+                }
+                _ => {}
+            });
+        self.renaming = Some(Renaming {
+            path,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        window.focus(&self.focus, cx);
+        cx.notify();
+        let name = renaming.input.read(cx).value().trim().to_owned();
+        let unchanged = self
+            .row_of(&renaming.path)
+            .is_some_and(|ix| self.rows[ix].name.as_ref() == name);
+        if !keep || name.is_empty() || unchanged {
+            return;
+        }
+        let old = renaming.path;
+        let from = old.clone();
+        self.run_edit(
+            move |c| c.rename(&from, &name),
+            move |this, new: PathBuf| {
+                this.moved(&old, &new);
+                this.pending.select = Some(new);
+            },
+            cx,
+        );
+    }
+
+    fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.is_some() {
+            self.finish_rename(false, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn on_duplicate(&mut self, _: &DuplicateItem, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.editable_selection() else {
+            return;
+        };
+        self.run_edit(
+            move |c| c.duplicate(&path),
+            |this, copy| this.pending.select = Some(copy),
+            cx,
+        );
+    }
+
+    fn on_delete(&mut self, _: &DeleteItem, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected_row() else {
+            return;
+        };
+        let row = &self.rows[ix];
+        if row.kind == RowKind::Broken {
+            return;
+        }
+        let path = row.path.clone();
+        let title = match row.kind {
+            RowKind::Folder if row.count > 0 => format!(
+                "Delete “{}” and the {} in it?",
+                row.name,
+                crate::workspace::plural(row.count, "request", "requests")
+            ),
+            _ => format!("Delete “{}”?", row.name),
+        };
+        // Afterwards, select the row that takes this one's place.
+        let next = self
+            .rows
+            .iter()
+            .skip(ix + 1)
+            .find(|r| !r.path.starts_with(&path))
+            .or_else(|| ix.checked_sub(1).map(|i| &self.rows[i]))
+            .map(|r| r.path.clone());
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let path = path.clone();
+            let next = next.clone();
+            alert
+                .title(title.clone())
+                .show_cancel(true)
+                .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let path = path.clone();
+                    let next = next.clone();
+                    this.update(cx, |this, cx| {
+                        this.run_edit(
+                            move |c| c.delete(&path),
+                            move |this, ()| this.pending.select = next,
+                            cx,
+                        );
+                    })
+                    .ok();
+                    true
+                })
+        });
+    }
+
+    fn on_reveal(&mut self, _: &RevealItem, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = &self.selected {
+            cx.reveal_path(&self.collection.root.join(path));
+        }
+    }
+
+    /// The selected path, if it can be renamed, moved or copied.
+    fn editable_selection(&self) -> Option<PathBuf> {
+        let ix = self.selected_row()?;
+        let row = &self.rows[ix];
+        (row.kind != RowKind::Broken).then(|| row.path.clone())
+    }
+
+    /// Carries open folders and the selection over to an item's new path.
+    fn moved(&mut self, old: &Path, new: &Path) {
+        if old == new {
+            return;
+        }
+        let remap =
+            |p: &Path| -> Option<PathBuf> { p.strip_prefix(old).ok().map(|rest| new.join(rest)) };
+        self.expanded = self
+            .expanded
+            .iter()
+            .map(|p| remap(p).unwrap_or_else(|| p.clone()))
+            .collect();
+        if let Some(selected) = &self.selected
+            && let Some(path) = remap(selected)
+        {
+            self.selected = Some(path);
+        }
+    }
+
+    // ----- Drag and drop -----
+
+    fn drag_moved(&mut self, event: &DragMoveEvent<Dragged>, cx: &mut Context<Self>) {
+        let bounds = event.bounds;
+        let position = event.event.position;
+        let target = if bounds.contains(&position) {
+            let offset = self.scroll.0.borrow().base_handle.offset().y;
+            let y = f32::from(position.y - bounds.top() - offset);
+            let dragged = event.drag(cx);
+            self.drop_target(dragged, y)
+        } else {
+            None
+        };
+        if target != self.drop {
+            self.drop = target;
+            cx.notify();
+        }
+    }
+
+    /// Where `dragged` would land with the pointer `y` pixels from the top
+    /// of the list, or `None` where it can't go.
+    fn drop_target(&self, dragged: &Dragged, y: f32) -> Option<DropTarget> {
+        if y < 0.0 {
+            return None;
+        }
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "y is positive and far below usize::MAX rows"
+        )]
+        let ix = (y / ROW_HEIGHT) as usize;
+        let Some(row) = self.rows.get(ix) else {
+            return Some(DropTarget::End);
+        };
+        #[allow(clippy::cast_precision_loss, reason = "row indexes are small")]
+        let within = (y - ix as f32 * ROW_HEIGHT) / ROW_HEIGHT;
+        let target = match (dragged.kind, row.kind) {
+            (Kind::Request, RowKind::Request) if within < 0.5 => DropTarget::Before(ix),
+            (Kind::Request, RowKind::Request) => DropTarget::After(ix),
+            (Kind::Folder, RowKind::Folder) if within < 0.25 => DropTarget::Before(ix),
+            (Kind::Folder, RowKind::Folder) if within > 0.75 && !row.expanded => {
+                DropTarget::After(ix)
+            }
+            (_, RowKind::Folder) => DropTarget::Into(ix),
+            _ => return None,
+        };
+        let dir = match target {
+            DropTarget::Into(_) => row.path.as_path(),
+            _ => row.path.parent().unwrap_or(Path::new("")),
+        };
+        let onto_itself = row.path == dragged.path;
+        let into_itself = dragged.kind == Kind::Folder && dir.starts_with(&dragged.path);
+        (!onto_itself && !into_itself).then_some(target)
+    }
+
+    fn dropped(&mut self, dragged: &Dragged, cx: &mut Context<Self>) {
+        let target = self.drop.take();
+        self.dragging = None;
+        cx.notify();
+        let Some(target) = target else {
+            return;
+        };
+        let (dir, index) = match target {
+            DropTarget::End => (PathBuf::new(), usize::MAX),
+            DropTarget::Into(ix) => (self.rows[ix].path.clone(), usize::MAX),
+            DropTarget::Before(ix) | DropTarget::After(ix) => {
+                let row = &self.rows[ix];
+                let dir = row.path.parent().map_or_default(Path::to_path_buf);
+                let siblings: Vec<&Path> = self
+                    .collection
+                    .items_in(&dir)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|n| n.kind() == dragged.kind && n.path() != dragged.path)
+                    .map(Node::path)
+                    .collect();
+                let at = siblings.iter().position(|p| *p == row.path).unwrap_or(0);
+                let index = if matches!(target, DropTarget::After(_)) {
+                    at + 1
+                } else {
+                    at
+                };
+                (dir, index)
+            }
+        };
+        if !dir.as_os_str().is_empty() {
+            self.expanded.insert(dir.clone());
+        }
+        let item = dragged.path.clone();
+        self.run_edit(
+            move |c| c.place(&item, &dir, index),
+            {
+                let old = dragged.path.clone();
+                move |this, new: PathBuf| {
+                    this.moved(&old, &new);
+                    this.pending.select = Some(new);
+                }
+            },
+            cx,
+        );
+    }
+
+    // ----- Drawing -----
+
+    fn render_rows(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        range
+            .filter(|ix| *ix < self.rows.len())
+            .map(|ix| self.render_row(ix, window, cx))
+            .collect()
+    }
+
+    fn render_row(&self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let row = &self.rows[ix];
+        let secondary = theme::colors(cx).text_secondary;
+        let label = self.render_label(row, secondary, cx);
+        let theme = cx.theme();
+        let colors = theme::colors(cx);
+        let selected = self.selected.as_ref() == Some(&row.path);
+        let drop = if cx.has_active_drag() {
+            self.drop
+        } else {
+            None
+        };
+        let into = drop == Some(DropTarget::Into(ix));
+        let line_before = drop == Some(DropTarget::Before(ix));
+        let line_after = drop == Some(DropTarget::After(ix));
+        let dimmed = cx.has_active_drag() && self.dragging.as_ref() == Some(&row.path);
+
+        #[allow(clippy::cast_precision_loss, reason = "depths are small")]
+        let indent = px(6.0 + row.depth as f32 * INDENT);
+        let leading = row_leading(row, theme.muted_foreground, colors);
+
+        let trailing = row_trailing(ix, row, theme.muted_foreground, colors);
+
+        let path = row.path.clone();
+        let kind = row.kind;
+        let element = div()
+            .id(("row", ix))
+            .h(px(ROW_HEIGHT))
+            .px(px(6.0))
+            .relative()
+            .child(
+                h_flex()
+                    .size_full()
+                    .pl(indent)
+                    .pr(px(8.0))
+                    .gap(px(6.0))
+                    .rounded(theme.radius)
+                    .text_color(if selected {
+                        theme.foreground
+                    } else {
+                        colors.text_secondary
+                    })
+                    .when(selected || into, |d| d.bg(colors.selected))
+                    .when(!selected && !into, |d| d.hover(|s| s.bg(colors.raised)))
+                    .when(into, |d| d.border_1().border_color(colors.accent_text))
+                    .when(dimmed, |d| d.opacity(0.4))
+                    .child(leading)
+                    .child(label)
+                    .children(trailing),
+            )
+            .when(line_before || line_after, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(indent + px(6.0))
+                        .right(px(6.0))
+                        .h(px(2.0))
+                        .rounded_full()
+                        .bg(colors.accent_text)
+                        .when(line_before, |l| l.top(px(-1.0)))
+                        .when(line_after, |l| l.bottom(px(-1.0))),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.selected = Some(path.clone());
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.selected = this.rows.get(ix).map(|r| r.path.clone());
+                if kind == RowKind::Folder && event.click_count() == 1 {
+                    let open = !this.rows[ix].expanded;
+                    this.set_expanded(ix, open, cx);
+                }
+                cx.notify();
+            }));
+
+        let element = self.draggable(element, row, cx);
+
+        let focus = self.focus.clone();
+        let broken = row.kind == RowKind::Broken;
+        element
+            .context_menu(move |menu, _, _| row_menu(menu, &focus, broken))
+            .into_any_element()
+    }
+
+    /// The row's name, or the field to rename it in.
+    fn render_label(&self, row: &Row, secondary: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let renaming = self
+            .renaming
+            .as_ref()
+            .filter(|r| r.path == row.path)
+            .map(|r| r.input.clone());
+        match renaming {
+            Some(input) => div()
+                .flex_1()
+                .min_w_0()
+                .on_action(cx.listener(Self::on_escape))
+                .map(keep_tree_keys_out)
+                .child(Input::new(&input).xsmall())
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(row.kind == RowKind::Folder, StyledExt::font_medium)
+                .when(row.kind == RowKind::Broken, |d| d.text_color(secondary))
+                .child(row.name.clone())
+                .into_any_element(),
+        }
+    }
+
+    /// Lets a row be dragged, unless it is being renamed or can't be moved.
+    fn draggable(
+        &self,
+        element: Stateful<Div>,
+        row: &Row,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if self.renaming.is_none() && row.kind != RowKind::Broken {
+            let dragged = Dragged {
+                path: row.path.clone(),
+                kind: if row.kind == RowKind::Folder {
+                    Kind::Folder
+                } else {
+                    Kind::Request
+                },
+                name: row.name.clone(),
+                method: row.method,
+            };
+            let this = cx.entity().downgrade();
+            return element.on_drag(dragged, move |dragged, _, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.dragging = Some(dragged.path.clone());
+                    cx.notify();
+                })
+                .ok();
+                let dragged = dragged.clone();
+                cx.new(|_| DragPreview(dragged))
+            });
+        }
+
+        element
+    }
+
+    fn render_toolbar(cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme::colors(cx);
+        h_flex()
+            .h(px(TOOLBAR_HEIGHT))
+            .flex_none()
+            .pl(px(14.0))
+            .pr(px(6.0))
+            .gap_1()
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(11.5))
+                    .font_semibold()
+                    .text_color(colors.text_secondary)
+                    .child("Requests"),
+            )
+            .child(
+                Button::new("new-request")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .tooltip_with_action("New request", &NewRequest, Some(actions::WORKSPACE))
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(NewRequest), cx);
+                    }),
+            )
+            .child(
+                Button::new("new-folder")
+                    .ghost()
+                    .small()
+                    .icon(Icon::empty().path("icons/folder-plus.svg"))
+                    .tooltip_with_action("New folder", &NewFolder, Some(actions::WORKSPACE))
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(NewFolder), cx);
+                    }),
+            )
+            .text_color(theme.foreground)
+    }
+
+    fn render_problems(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let problems = &self.collection.problems;
+        if problems.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let colors = theme::colors(cx);
+        let message: SharedString = problems
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
+        let files: HashSet<&Path> = problems.iter().map(|p| p.path.as_path()).collect();
+        Some(
+            h_flex()
+                .id("problems")
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .text_size(px(12.0))
+                .text_color(colors.status_client_error)
+                .child(Icon::new(IconName::TriangleAlert).small())
+                .child(crate::workspace::plural(
+                    files.len(),
+                    "file with problems",
+                    "files with problems",
+                ))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(message.clone()).build(window, cx)
+                })
+                .into_any_element(),
+        )
+    }
+}
+
+/// While a name is being typed, keys the field doesn't use itself (Enter,
+/// the arrows, Delete, Ctrl+D…) must not also act on the tree around it.
+fn keep_tree_keys_out(field: Div) -> Div {
+    field
+        .on_action(|_: &SelectPrevious, _, _| {})
+        .on_action(|_: &SelectNext, _, _| {})
+        .on_action(|_: &SelectFirst, _, _| {})
+        .on_action(|_: &SelectLast, _, _| {})
+        .on_action(|_: &CollapseOrParent, _, _| {})
+        .on_action(|_: &ExpandOrChild, _, _| {})
+        .on_action(|_: &ToggleFolder, _, _| {})
+        .on_action(|_: &RenameItem, _, _| {})
+        .on_action(|_: &DuplicateItem, _, _| {})
+        .on_action(|_: &DeleteItem, _, _| {})
+}
+
+/// The chevron and folder icon, or the request's method.
+fn row_leading(row: &Row, muted: Hsla, colors: &Colors) -> AnyElement {
+    match row.kind {
+        RowKind::Folder => h_flex()
+            .flex_none()
+            .gap_1()
+            .text_color(muted)
+            .child(
+                Icon::new(if row.expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .xsmall(),
+            )
+            .child(
+                Icon::new(if row.expanded {
+                    IconName::FolderOpen
+                } else {
+                    IconName::Folder
+                })
+                .small(),
+            )
+            .into_any_element(),
+        RowKind::Request | RowKind::Broken => div()
+            .flex_none()
+            .w(px(40.0))
+            .ml(px(18.0))
+            .text_size(px(10.5))
+            .font_bold()
+            .font_family("JetBrains Mono")
+            .text_color(match (row.kind, row.method) {
+                (RowKind::Broken, _) => colors.status_client_error,
+                (_, Some(m)) => colors.method(m),
+                (_, None) => colors.method_other,
+            })
+            .child(match (row.kind, row.method) {
+                (RowKind::Broken, _) | (_, None) => "—",
+                (_, Some(m)) => method_label(m),
+            })
+            .into_any_element(),
+    }
+}
+
+/// A problem marker, or a folder's request count.
+fn row_trailing(ix: usize, row: &Row, muted: Hsla, colors: &Colors) -> Option<AnyElement> {
+    if let Some(problems) = row.problems.clone() {
+        Some(
+            div()
+                .id(("problem", ix))
+                .flex_none()
+                .text_color(colors.status_client_error)
+                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(problems.clone()).build(window, cx)
+                })
+                .into_any_element(),
+        )
+    } else if row.kind == RowKind::Folder {
+        Some(
+            div()
+                .flex_none()
+                .text_size(px(11.5))
+                .text_color(muted)
+                .child(row.count.to_string())
+                .into_any_element(),
+        )
+    } else {
+        None
+    }
+}
+
+/// The right-click menu of a row. Its items are the sidebar's actions, so
+/// they show their keys and work on the row just selected.
+fn row_menu(menu: PopupMenu, focus: &FocusHandle, broken: bool) -> PopupMenu {
+    let menu = menu.action_context(focus.clone());
+    let reveal = PopupMenuItem::new("Show in file manager")
+        .icon(IconName::FolderOpen)
+        .action(Box::new(RevealItem));
+    if broken {
+        return menu.item(reveal);
+    }
+    menu.item(
+        PopupMenuItem::new("New request")
+            .icon(IconName::Plus)
+            .action(Box::new(NewRequest)),
+    )
+    .item(
+        PopupMenuItem::new("New folder")
+            .icon(Icon::empty().path("icons/folder-plus.svg"))
+            .action(Box::new(NewFolder)),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::new("Rename")
+            .icon(Icon::empty().path("icons/pencil.svg"))
+            .action(Box::new(RenameItem)),
+    )
+    .item(
+        PopupMenuItem::new("Duplicate")
+            .icon(IconName::Copy)
+            .action(Box::new(DuplicateItem)),
+    )
+    .item(reveal)
+    .separator()
+    .item(
+        PopupMenuItem::new("Delete")
+            .icon(Icon::empty().path("icons/trash.svg"))
+            .action(Box::new(DeleteItem))
+            .danger(),
+    )
+}
+
+/// What follows the pointer while a row is dragged.
+struct DragPreview(Dragged);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme::colors(cx);
+        h_flex()
+            .h(px(ROW_HEIGHT))
+            .px_2()
+            .gap(px(6.0))
+            .rounded(theme.radius)
+            .bg(colors.raised)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .text_color(theme.foreground)
+            .font_family(theme.font_family.clone())
+            .text_size(theme.font_size)
+            .map(|d| match (self.0.kind, self.0.method) {
+                (Kind::Folder, _) => d.child(
+                    Icon::new(IconName::Folder)
+                        .small()
+                        .text_color(theme.muted_foreground),
+                ),
+                (Kind::Request, method) => d.child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_bold()
+                        .font_family("JetBrains Mono")
+                        .text_color(method.map_or(colors.method_other, |m| colors.method(m)))
+                        .child(method.map_or("—", method_label)),
+                ),
+            })
+            .child(self.0.name.clone())
+    }
+}
+
+/// The method as the tree shows it: short enough for a narrow column.
+fn method_label(method: Method) -> &'static str {
+    match method {
+        Method::Delete => "DEL",
+        Method::Options => "OPT",
+        Method::Connect => "CONN",
+        other => other.as_str(),
+    }
+}
+
+fn count_requests(items: &[Node]) -> usize {
+    items
+        .iter()
+        .map(|n| match n {
+            Node::Folder(f) => count_requests(&f.items),
+            Node::Request(_) => 1,
+        })
+        .sum()
+}
+
+/// The collection's problems, placed on the rows they belong to.
+#[derive(Default)]
+struct Problems {
+    /// Problems with a request or folder in the tree, by its path.
+    on: HashMap<PathBuf, Vec<String>>,
+    /// Request files that couldn't be read at all, by the folder they are in.
+    broken: HashMap<PathBuf, Vec<(PathBuf, Vec<String>)>>,
+}
+
+fn attribute_problems(collection: &Collection) -> Problems {
+    let mut problems = Problems::default();
+    let ext = collection.format.extension();
+    for problem in &collection.problems {
+        let path = problem.path.as_path();
+        let dir = path.parent().unwrap_or(Path::new(""));
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let message = match problem.line {
+            Some(line) => format!("Line {line}: {}", sentence(&problem.message)),
+            None => sentence(&problem.message),
+        };
+        let in_tree = |p: &Path| collection.find(p).is_some();
+        let target = if in_tree(path) {
+            Some(path.to_path_buf())
+        } else if file.as_deref() == Some(collection.format.folder_file()) && in_tree(dir) {
+            Some(dir.to_path_buf())
+        } else {
+            script_owner(path, ext).filter(|p| in_tree(p))
+        };
+        if let Some(target) = target {
+            problems.on.entry(target).or_default().push(message);
+            continue;
+        }
+        let is_request_file = path.extension().is_some_and(|e| e == ext)
+            && file.as_deref() != Some(collection.format.folder_file())
+            && !(dir.as_os_str().is_empty()
+                && file.as_deref() == Some(collection.format.collection_file()))
+            && !path.starts_with("environments");
+        let dir_shown = dir.as_os_str().is_empty() || in_tree(dir);
+        if is_request_file && dir_shown {
+            let broken = problems.broken.entry(dir.to_path_buf()).or_default();
+            match broken.iter_mut().find(|(p, _)| p == path) {
+                Some((_, messages)) => messages.push(message),
+                None => broken.push((path.to_path_buf(), vec![message])),
+            }
+        }
+    }
+    for list in problems.broken.values_mut() {
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    problems
+}
+
+/// The request a script file such as `get-user.pre.js` belongs to.
+fn script_owner(path: &Path, ext: &str) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let (stem, rest) = name.split_once('.')?;
+    let known = [
+        "pre.js", "post.js", "test.js", "pre.py", "post.py", "test.py",
+    ];
+    known
+        .contains(&rest)
+        .then(|| path.with_file_name(format!("{stem}.{ext}")))
+}
+
+/// A message from the core as a sentence: capital first letter, full stop.
+fn sentence(message: &str) -> String {
+    let mut chars = message.chars();
+    let mut out: String = chars
+        .next()
+        .map_or_default(|c| c.to_uppercase().chain(chars).collect());
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
+impl Focusable for Sidebar {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme::colors(cx);
+        if !cx.has_active_drag() {
+            self.drop = None;
+            self.dragging = None;
+        }
+        let at_end = self.drop == Some(DropTarget::End);
+        let empty = self.rows.is_empty();
+
+        let list = uniform_list(
+            "sidebar-rows",
+            self.rows.len(),
+            cx.processor(Self::render_rows),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+
+        v_flex()
+            .key_context(actions::SIDEBAR)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_select_previous))
+            .on_action(cx.listener(Self::on_select_next))
+            .on_action(cx.listener(Self::on_select_first))
+            .on_action(cx.listener(Self::on_select_last))
+            .on_action(cx.listener(Self::on_collapse_or_parent))
+            .on_action(cx.listener(Self::on_expand_or_child))
+            .on_action(cx.listener(Self::on_toggle_folder))
+            .on_action(cx.listener(Self::on_rename))
+            .on_action(cx.listener(Self::on_duplicate))
+            .on_action(cx.listener(Self::on_delete))
+            .on_action(cx.listener(Self::on_reveal))
+            .size_full()
+            .bg(colors.panel)
+            .child(Self::render_toolbar(cx))
+            .child(
+                div()
+                    .id("sidebar-tree")
+                    .flex_1()
+                    .min_h_0()
+                    .pb_2()
+                    .when(at_end, |d| d.bg(colors.selected))
+                    .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Dragged>, _, cx| {
+                        this.drag_moved(event, cx);
+                    }))
+                    .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
+                        this.dropped(dragged, cx);
+                    }))
+                    .when(empty, |d| {
+                        d.child(
+                            v_flex()
+                                .items_center()
+                                .pt_8()
+                                .gap_3()
+                                .text_color(colors.text_secondary)
+                                .child("No requests"),
+                        )
+                    })
+                    .when(!empty, |d| d.child(list)),
+            )
+            .children(self.render_problems(cx))
+            .text_color(theme.foreground)
+    }
+}
+
+#[cfg(test)]
+mod ui_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use butter_core::collection::Format;
+
+    fn fixture(name: &str) -> Collection {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../butter-core/tests/fixtures/collections")
+            .join(name);
+        Collection::open(root).unwrap()
+    }
+
+    #[test]
+    fn messages_read_as_sentences() {
+        assert_eq!(sentence("the name is empty"), "The name is empty.");
+        assert_eq!(sentence("Done."), "Done.");
+    }
+
+    #[test]
+    fn scripts_belong_to_their_request() {
+        assert_eq!(
+            script_owner(Path::new("a/get-user.pre.js"), "butter"),
+            Some(PathBuf::from("a/get-user.butter"))
+        );
+        assert_eq!(script_owner(Path::new("a/notes.txt"), "butter"), None);
+    }
+
+    #[test]
+    fn broken_files_show_in_their_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("c");
+        std::fs::create_dir_all(root.join("orders")).unwrap();
+        std::fs::write(root.join("collection.butter"), "name = \"C\"\n").unwrap();
+        std::fs::write(
+            root.join("orders/ok.butter"),
+            "name = \"Ok\"\nmethod = \"GET\"\nurl = \"\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("orders/bad.butter"), "name = \n").unwrap();
+        std::fs::write(
+            root.join("orders/no-method.butter"),
+            "name = \"No method\"\n",
+        )
+        .unwrap();
+        let collection = Collection::open(&root).unwrap();
+        assert_eq!(collection.format, Format::Butter);
+        let problems = attribute_problems(&collection);
+        let broken = &problems.broken[Path::new("orders")];
+        assert_eq!(broken.len(), 1);
+        assert_eq!(broken[0].0, Path::new("orders/bad.butter"));
+        assert!(broken[0].1[0].starts_with("Line 1: "), "{:?}", broken[0].1);
+        assert!(
+            problems
+                .on
+                .contains_key(Path::new("orders/no-method.butter"))
+        );
+    }
+
+    #[test]
+    fn counts_requests_at_any_depth() {
+        let collection = fixture("shop-butter");
+        assert_eq!(
+            count_requests(&collection.items),
+            collection.requests().len()
+        );
+    }
+}

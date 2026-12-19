@@ -1,0 +1,421 @@
+//! The sidebar driven as a person would: keys, clicks and drags in a
+//! headless window, with the results checked on disk.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use butter_core::collection::{Collection, Kind};
+use gpui::{
+    AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers, MouseButton,
+    ParentElement as _, Point, Render, Styled as _, Subscription, TestAppContext,
+    VisualTestContext, Window, div, point, px, size,
+};
+use gpui_component::Root;
+
+use super::{ROW_HEIGHT, Sidebar, SidebarEvent, TOOLBAR_HEIGHT};
+use crate::settings::Appearance;
+
+/// The sidebar alone, reloading the collection whenever it asks, as the
+/// workspace does.
+struct Harness {
+    sidebar: Entity<Sidebar>,
+    notices: Vec<String>,
+    _subscription: Subscription,
+}
+
+impl Harness {
+    fn new(root: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::theme::apply(Appearance::Dark, window, cx);
+        let collection = Arc::new(Collection::open(root).unwrap());
+        let sidebar = cx.new(|cx| Sidebar::new(collection, cx));
+        let root = root.to_path_buf();
+        let subscription = cx.subscribe_in(
+            &sidebar,
+            window,
+            move |this, sidebar, event, window, cx| match event {
+                SidebarEvent::Changed => {
+                    let collection = Arc::new(Collection::open(&root).unwrap());
+                    sidebar.update(cx, |s, cx| s.set_collection(collection, window, cx));
+                }
+                SidebarEvent::Notice(message) => this.notices.push(message.clone()),
+            },
+        );
+        window.focus(&sidebar.focus_handle(cx), cx);
+        Self {
+            sidebar,
+            notices: Vec::new(),
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for Harness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.sidebar.clone())
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    harness: Entity<Harness>,
+}
+
+/// A copy of the Butter-format test collection, open in a sidebar.
+fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::theme::init(cx).unwrap();
+        crate::actions::init(cx);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("shop");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../butter-core/tests/fixtures/collections/shop-butter"),
+        &root,
+    );
+    let mut harness = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Harness::new(&root, window, cx));
+        harness = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(size(px(300.), px(600.)));
+    cx.run_until_parked();
+    let fixture = Fixture {
+        _dir: dir,
+        root,
+        harness: harness.unwrap(),
+    };
+    (fixture, cx)
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+impl Fixture {
+    fn sidebar(&self, cx: &mut VisualTestContext) -> Entity<Sidebar> {
+        cx.read_entity(&self.harness, |h, _| h.sidebar.clone())
+    }
+
+    /// The rows as shown: indented names, folders with a slash.
+    fn rows(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        let sidebar = self.sidebar(cx);
+        cx.read_entity(&sidebar, |s, _| {
+            s.rows
+                .iter()
+                .map(|r| {
+                    let slash = if r.kind == super::RowKind::Folder {
+                        "/"
+                    } else {
+                        ""
+                    };
+                    format!("{}{}{slash}", "  ".repeat(r.depth), r.name)
+                })
+                .collect()
+        })
+    }
+
+    fn selected(&self, cx: &mut VisualTestContext) -> Option<PathBuf> {
+        let sidebar = self.sidebar(cx);
+        cx.read_entity(&sidebar, |s, _| s.selected.clone())
+    }
+
+    fn notices(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.read_entity(&self.harness, |h, _| h.notices.clone())
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.root.join(path)).unwrap()
+    }
+}
+
+/// The middle of row `ix`, or a point `fraction` of the way down it.
+fn row_point(ix: usize, fraction: f32) -> Point<gpui::Pixels> {
+    #[allow(clippy::cast_precision_loss)]
+    let y = TOOLBAR_HEIGHT + (ix as f32 + fraction) * ROW_HEIGHT;
+    point(px(120.), px(y))
+}
+
+fn drag(cx: &mut VisualTestContext, from: Point<gpui::Pixels>, to: Point<gpui::Pixels>) {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    for step in 1..=4_u8 {
+        let t = f32::from(step) / 4.0;
+        let at = point(from.x, from.y + (to.y - from.y) * t);
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    }
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+const START: [&str; 7] = [
+    "Authentication/",
+    "  Log in",
+    "Orders/",
+    "  fulfilment/",
+    "  List orders",
+    "  Create order",
+    "Health check",
+];
+
+#[gpui::test]
+fn shows_the_tree_with_top_level_folders_open(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    assert_eq!(f.rows(cx), START);
+}
+
+#[gpui::test]
+fn arrow_keys_move_the_selection_and_open_and_close_folders(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("auth")));
+    cx.simulate_keystrokes("left");
+    assert_eq!(f.rows(cx)[..2], ["Authentication/", "Orders/"]);
+    cx.simulate_keystrokes("right");
+    assert_eq!(f.rows(cx), START);
+    cx.simulate_keystrokes("right");
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("auth/login.butter"))
+    );
+    cx.simulate_keystrokes("left");
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("auth")));
+    cx.simulate_keystrokes("end");
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("health.butter")));
+    cx.simulate_keystrokes("home down down down enter");
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("orders/fulfilment"))
+    );
+    assert_eq!(f.rows(cx)[4], "    Mark as shipped");
+}
+
+#[gpui::test]
+fn clicking_selects_and_opens_or_closes_folders(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_click(row_point(4, 0.5), Modifiers::none());
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("orders/list-orders.butter"))
+    );
+    cx.simulate_click(row_point(0, 0.5), Modifiers::none());
+    assert_eq!(f.rows(cx).len(), START.len() - 1);
+}
+
+#[gpui::test]
+fn f2_renames_the_file_and_the_request(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down down f2");
+    cx.simulate_input("Sign in");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(f.read("auth/sign-in.butter").contains("name = \"Sign in\""));
+    assert!(!f.root.join("auth/login.butter").exists());
+    assert_eq!(f.rows(cx)[1], "  Sign in");
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("auth/sign-in.butter"))
+    );
+}
+
+#[gpui::test]
+fn escape_cancels_a_rename(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down down f2");
+    cx.simulate_input("Nope");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(f.root.join("auth/login.butter").exists());
+    assert_eq!(f.rows(cx), START);
+    // The keys work on the tree again.
+    cx.simulate_keystrokes("down");
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("orders")));
+}
+
+#[gpui::test]
+fn tree_keys_dont_act_while_a_name_is_typed(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down down f2 down up ctrl-d");
+    cx.simulate_input("Sign in");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(f.rows(cx)[..3], ["Authentication/", "  Sign in", "Orders/"]);
+    assert!(!f.root.join("auth/login-copy.butter").exists());
+}
+
+#[gpui::test]
+fn renaming_a_folder_keeps_it_open_and_selected(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down down down f2");
+    cx.simulate_input("Purchases");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("purchases")));
+    assert_eq!(f.rows(cx)[2..4], ["Purchases/", "  fulfilment/"]);
+}
+
+#[gpui::test]
+fn a_new_request_goes_in_the_selected_folder_and_is_named_right_away(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down down down");
+    let sidebar = f.sidebar(cx);
+    sidebar.update(cx, |s, cx| s.new_item(Kind::Request, cx));
+    cx.run_until_parked();
+    assert!(f.root.join("orders/new-request.butter").exists());
+    cx.simulate_input("Get order");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        f.read("orders/get-order.butter")
+            .contains("name = \"Get order\"")
+    );
+    assert_eq!(f.rows(cx)[6], "  Get order");
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("orders/get-order.butter"))
+    );
+}
+
+#[gpui::test]
+fn a_new_folder_next_to_a_request_goes_in_its_folder(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_click(row_point(4, 0.5), Modifiers::none());
+    let sidebar = f.sidebar(cx);
+    sidebar.update(cx, |s, cx| s.new_item(Kind::Folder, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        f.read("orders/new-folder/folder.butter")
+            .contains("New folder")
+    );
+    assert_eq!(f.rows(cx)[4], "  New folder/");
+}
+
+#[gpui::test]
+fn ctrl_d_duplicates_after_the_original(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_click(row_point(4, 0.5), Modifiers::none());
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    assert_eq!(f.rows(cx)[5], "  List orders copy");
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("orders/list-orders-copy.butter"))
+    );
+}
+
+#[gpui::test]
+fn delete_asks_first_then_selects_the_next_row(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_click(row_point(4, 0.5), Modifiers::none());
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert!(
+        f.root.join("orders/list-orders.butter").exists(),
+        "deleted without asking"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!f.root.join("orders/list-orders.butter").exists());
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("orders/create-order.butter"))
+    );
+}
+
+#[gpui::test]
+fn deleting_can_be_cancelled(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_click(row_point(2, 0.5), Modifiers::none());
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(f.root.join("orders").exists());
+}
+
+#[gpui::test]
+fn dragging_onto_a_folder_moves_the_file_into_it(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    drag(cx, row_point(6, 0.5), row_point(0, 0.5));
+    assert!(f.root.join("auth/health.butter").exists());
+    assert!(!f.root.join("health.butter").exists());
+    assert_eq!(
+        f.rows(cx)[..3],
+        ["Authentication/", "  Log in", "  Health check"]
+    );
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("auth/health.butter"))
+    );
+}
+
+#[gpui::test]
+fn dragging_between_requests_reorders_them(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    drag(cx, row_point(5, 0.5), row_point(4, 0.2));
+    assert_eq!(f.rows(cx)[4..6], ["  Create order", "  List orders"]);
+    assert!(f.read("orders/create-order.butter").contains("order = 1"));
+    assert!(f.read("orders/list-orders.butter").contains("order = 2"));
+}
+
+#[gpui::test]
+fn dragging_below_the_last_row_moves_to_the_top_level(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    drag(cx, row_point(1, 0.5), row_point(10, 0.5));
+    assert!(f.root.join("login.butter").exists());
+    assert_eq!(f.rows(cx).last().map(String::as_str), Some("Log in"));
+}
+
+#[gpui::test]
+fn a_folder_cant_be_dropped_into_itself(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    drag(cx, row_point(2, 0.5), row_point(3, 0.5));
+    assert_eq!(f.rows(cx), START);
+    assert_eq!(f.notices(cx), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn right_click_selects_the_row(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_mouse_down(row_point(5, 0.5), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(row_point(5, 0.5), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("orders/create-order.butter"))
+    );
+}
+
+#[gpui::test]
+fn files_changed_elsewhere_show_after_a_reload(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down down");
+    fs::remove_file(f.root.join("auth/login.butter")).unwrap();
+    fs::write(
+        f.root.join("ping.butter"),
+        "name = \"Ping\"\nmethod = \"HEAD\"\n",
+    )
+    .unwrap();
+    let sidebar = f.sidebar(cx);
+    let collection = Arc::new(Collection::open(&f.root).unwrap());
+    cx.update(|window, cx| sidebar.update(cx, |s, cx| s.set_collection(collection, window, cx)));
+    let rows = f.rows(cx);
+    assert_eq!(rows[..2], ["Authentication/", "Orders/"]);
+    assert!(rows.contains(&"Ping".to_owned()));
+    // The deleted request was selected; nothing is now.
+    assert_eq!(f.selected(cx), None);
+}

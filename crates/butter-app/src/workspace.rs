@@ -1,38 +1,57 @@
 //! The main window's contents: the start screen, or an open collection.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
-use butter_core::collection::{Collection, Node};
+use butter_core::collection::{Collection, Kind};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FocusHandle, Focusable, Hsla, InteractiveElement as _,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, img, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex,
     v_flex,
 };
+use notify::Watcher as _;
 
-use crate::actions::{self, CycleAppearance, OpenCollection, ToggleSidebar};
+use crate::actions::{self, CycleAppearance, NewFolder, NewRequest, OpenCollection, ToggleSidebar};
 use crate::paths::display_path;
 use crate::recent::Recent;
 use crate::settings::{Appearance, Settings};
-use crate::theme::{self, Colors};
+use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::theme;
 
 const HEADER_HEIGHT: f32 = 46.0;
 const STATUS_HEIGHT: f32 = 28.0;
 const SIDEBAR_WIDTH: f32 = 260.0;
-const TREE_INDENT: f32 = 14.0;
+/// How long to wait after a file changes before reading the collection
+/// again, so a `git pull` touching many files causes one reload.
+const RELOAD_DELAY: Duration = Duration::from_millis(150);
 
 /// What the window shows.
 enum Screen {
     Start,
     /// A collection is being read; the start screen stays up meanwhile.
     Opening(PathBuf),
-    Collection(Box<Collection>),
+    Collection(Open),
+}
+
+/// An open collection and what keeps it current.
+struct Open {
+    collection: Arc<Collection>,
+    sidebar: Entity<Sidebar>,
+    /// Reports changes to the collection's files; `None` if watching failed.
+    _watcher: Option<notify::RecommendedWatcher>,
+    _reloads: Task<()>,
+    _subscription: Subscription,
+    /// Counts reloads, so a slow one that finishes after a newer one is
+    /// ignored.
+    reload_generation: u64,
 }
 
 pub struct Workspace {
@@ -116,7 +135,21 @@ impl Workspace {
                     log::warn!("can't save the recent collections: {err}");
                 }
                 window.set_window_title(&format!("{} — Butter", collection.name));
-                self.screen = Screen::Collection(Box::new(collection));
+                let collection = Arc::new(collection);
+                let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&collection), cx));
+                let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
+                let (watcher, reloads) = Self::watch(&collection.root, window, cx);
+                sidebar.update(cx, |sidebar, cx| {
+                    window.focus(&sidebar.focus_handle(cx), cx);
+                });
+                self.screen = Screen::Collection(Open {
+                    collection,
+                    sidebar,
+                    _watcher: watcher,
+                    _reloads: reloads,
+                    _subscription: subscription,
+                    reload_generation: 0,
+                });
             }
             Err(message) => {
                 self.screen = Screen::Start;
@@ -124,6 +157,124 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// Watches the collection folder and reloads when files change, such as
+    /// after a `git pull` or an edit in another program.
+    fn watch(
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<notify::RecommendedWatcher>, Task<()>) {
+        let (tx, rx) = async_channel::unbounded::<()>();
+        let base = root.to_path_buf();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else {
+                return;
+            };
+            if matches!(event.kind, notify::EventKind::Access(_)) {
+                return;
+            }
+            if event.paths.iter().any(|p| affects_collection(&base, p)) {
+                let _ = tx.try_send(());
+            }
+        })
+        .and_then(|mut watcher| {
+            watcher.watch(root, notify::RecursiveMode::Recursive)?;
+            Ok(watcher)
+        });
+        let watcher = match watcher {
+            Ok(watcher) => Some(watcher),
+            Err(err) => {
+                log::warn!("can't watch {} for changes: {err}", root.display());
+                None
+            }
+        };
+        let reloads = cx.spawn_in(window, async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                cx.background_executor().timer(RELOAD_DELAY).await;
+                while rx.try_recv().is_ok() {}
+                if this.update_in(cx, Self::reload).is_err() {
+                    break;
+                }
+            }
+        });
+        (watcher, reloads)
+    }
+
+    /// Reads the open collection again, off the UI thread.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &mut self.screen else {
+            return;
+        };
+        open.reload_generation += 1;
+        let generation = open.reload_generation;
+        let root = open.collection.root.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { Collection::open(&root) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let Screen::Collection(open) = &mut this.screen else {
+                    return;
+                };
+                if open.reload_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(collection) => {
+                        let collection = Arc::new(collection);
+                        if collection.name != open.collection.name {
+                            window.set_window_title(&format!("{} — Butter", collection.name));
+                        }
+                        open.collection = Arc::clone(&collection);
+                        open.sidebar.update(cx, |sidebar, cx| {
+                            sidebar.set_collection(collection, window, cx);
+                        });
+                    }
+                    Err(err) => {
+                        this.notice =
+                            Some(format!("Couldn't read the collection again: {err}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn on_sidebar_event(
+        &mut self,
+        _: &Entity<Sidebar>,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::Changed => self.reload(window, cx),
+            SidebarEvent::Notice(message) => {
+                self.notice = Some(message.clone().into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_new_request(&mut self, _: &NewRequest, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_item(Kind::Request, cx);
+    }
+
+    fn on_new_folder(&mut self, _: &NewFolder, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_item(Kind::Folder, cx);
+    }
+
+    fn new_item(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if let Screen::Collection(open) = &self.screen {
+            self.sidebar_open = true;
+            open.sidebar
+                .update(cx, |sidebar, cx| sidebar.new_item(kind, cx));
+            cx.notify();
+        }
     }
 
     #[allow(
@@ -363,7 +514,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_collection(&self, collection: &Collection, cx: &Context<Self>) -> AnyElement {
+    fn render_collection(&self, open: &Open, cx: &Context<Self>) -> AnyElement {
+        let collection = &open.collection;
         let theme = cx.theme();
         let colors = theme::colors(cx);
         let header = h_flex()
@@ -442,7 +594,14 @@ impl Workspace {
                     .min_h_0()
                     .items_stretch()
                     .when(self.sidebar_open, |this| {
-                        this.child(render_sidebar(collection, cx))
+                        this.child(
+                            div()
+                                .w(px(SIDEBAR_WIDTH))
+                                .flex_none()
+                                .border_r_1()
+                                .border_color(theme.border)
+                                .child(open.sidebar.clone()),
+                        )
                     })
                     .child(main),
             )
@@ -451,122 +610,21 @@ impl Workspace {
     }
 }
 
-/// The collection tree. A plain list for now; the sidebar proper (selection,
-/// menus, drag and drop, only visible rows drawn) replaces it.
-fn render_sidebar(collection: &Collection, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let colors = theme::colors(cx);
-    let mut rows = Vec::new();
-    tree_rows(
-        &collection.items,
-        0,
-        colors,
-        theme.muted_foreground,
-        &mut rows,
-    );
-    let problems = collection.problems.len();
-    v_flex()
-        .w(px(SIDEBAR_WIDTH))
-        .flex_none()
-        .bg(colors.panel)
-        .border_r_1()
-        .border_color(theme.border)
-        .child(
-            v_flex()
-                .id("tree")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .py_2()
-                .px_2()
-                .children(rows),
-        )
-        .when(problems > 0, |this| {
-            let message = collection
-                .problems
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n");
-            this.child(
-                h_flex()
-                    .id("problems")
-                    .flex_none()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_size(px(12.0))
-                    .text_color(colors.status_client_error)
-                    .child(Icon::new(IconName::TriangleAlert).small())
-                    .child(plural(
-                        problems,
-                        "file with problems",
-                        "files with problems",
-                    ))
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(message.clone()).build(window, cx)
-                    }),
-            )
-        })
-        .into_any_element()
-}
-
-fn tree_rows(
-    items: &[Node],
-    depth: usize,
-    colors: &Colors,
-    muted: Hsla,
-    out: &mut Vec<AnyElement>,
-) {
-    #[allow(clippy::cast_precision_loss)]
-    let indent = px(8.0 + depth as f32 * TREE_INDENT);
-    for item in items {
-        match item {
-            Node::Folder(folder) => {
-                out.push(
-                    h_flex()
-                        .h(px(28.0))
-                        .pl(indent)
-                        .pr_2()
-                        .gap_2()
-                        .child(Icon::new(IconName::Folder).small().text_color(muted))
-                        .child(div().truncate().child(folder.name.clone()))
-                        .into_any_element(),
-                );
-                tree_rows(&folder.items, depth + 1, colors, muted, out);
-            }
-            Node::Request(entry) => {
-                let method = entry.request.method;
-                out.push(
-                    h_flex()
-                        .h(px(28.0))
-                        .pl(indent)
-                        .pr_2()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(44.0))
-                                .flex_none()
-                                .text_size(px(10.5))
-                                .font_bold()
-                                .font_family("JetBrains Mono")
-                                .text_color(
-                                    method.map_or(colors.method_other, |m| colors.method(m)),
-                                )
-                                .child(method.map_or("—", |m| m.as_str())),
-                        )
-                        .child(div().truncate().child(entry.request.name.clone()))
-                        .into_any_element(),
-                );
-            }
-        }
-    }
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Whether a change to `path` can change what the collection shows. Hidden
+/// files and folders (Git's, Butter's local settings, temporary files from
+/// saving) and ignored dependency folders can't.
+fn affects_collection(root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return false;
+    };
+    !rel.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy();
+        name.starts_with('.') || name == "node_modules"
+    })
 }
 
 /// Reads the collection holding `path`, for display: errors are sentences.
@@ -593,7 +651,7 @@ impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let content = match &self.screen {
-            Screen::Collection(collection) => self.render_collection(collection, cx),
+            Screen::Collection(open) => self.render_collection(open, cx),
             Screen::Start | Screen::Opening(_) => v_flex()
                 .size_full()
                 .child(
@@ -612,6 +670,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_cycle_appearance))
+            .on_action(cx.listener(Self::on_new_request))
+            .on_action(cx.listener(Self::on_new_folder))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -651,6 +711,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = read_collection(dir.path()).unwrap_err();
         assert!(err.contains("isn't a collection"), "{err}");
+    }
+
+    #[test]
+    fn only_visible_files_trigger_reloads() {
+        let root = Path::new("/c");
+        assert!(affects_collection(root, Path::new("/c/orders/list.butter")));
+        assert!(affects_collection(root, Path::new("/c/orders")));
+        assert!(!affects_collection(root, Path::new("/c/.git/index")));
+        assert!(!affects_collection(
+            root,
+            Path::new("/c/.butter/local.json")
+        ));
+        assert!(!affects_collection(
+            root,
+            Path::new("/c/orders/.list.butter.42.tmp")
+        ));
+        assert!(!affects_collection(
+            root,
+            Path::new("/c/node_modules/x/y.butter")
+        ));
+        assert!(!affects_collection(root, Path::new("/elsewhere/a.butter")));
     }
 
     #[test]

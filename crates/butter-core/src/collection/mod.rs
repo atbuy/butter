@@ -11,6 +11,7 @@
 
 mod bru_map;
 mod butter_map;
+mod edit;
 mod request_file;
 
 use std::fmt;
@@ -20,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub use edit::{EditError, Kind, file_stem};
 pub use request_file::{FileError, RequestFile};
 
 use crate::bru::Document;
