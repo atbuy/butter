@@ -1,0 +1,52 @@
+# Builds Butter and installs it for one user (or system-wide with PREFIX=/usr/local).
+#
+#   make install                       # into ~/.local
+#   sudo make install PREFIX=/usr/local
+#   make uninstall                     # with the same PREFIX as the install
+
+PREFIX ?= $(HOME)/.local
+DESTDIR ?=
+CARGO ?= cargo
+
+BINDIR := $(PREFIX)/bin
+DATADIR := $(PREFIX)/share
+APP_ID := io.github.atbuy.Butter
+RELEASE := target/release
+
+DESKTOP := $(DESTDIR)$(DATADIR)/applications/$(APP_ID).desktop
+ICON := $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg
+MAN1 := $(DESTDIR)$(DATADIR)/man/man1
+BASH_COMPLETION := $(DESTDIR)$(DATADIR)/bash-completion/completions/butter
+ZSH_COMPLETION := $(DESTDIR)$(DATADIR)/zsh/site-functions/_butter
+FISH_COMPLETION := $(DESTDIR)$(DATADIR)/fish/vendor_completions.d/butter.fish
+CLI_COMMANDS := run completions man
+
+.PHONY: all build install uninstall
+
+all: build
+
+build:
+	$(CARGO) build --release --locked -p butter-app -p butter-cli
+
+install: build
+	install -Dm755 $(RELEASE)/butter-app $(DESTDIR)$(BINDIR)/butter-app
+	install -Dm755 $(RELEASE)/butter $(DESTDIR)$(BINDIR)/butter
+	install -Dm644 crates/butter-app/assets/logo.svg $(ICON)
+	install -d $(dir $(DESKTOP))
+	sed 's|@BINDIR@|$(BINDIR)|g' dist/$(APP_ID).desktop.in > $(DESKTOP)
+	chmod 644 $(DESKTOP)
+	install -d $(MAN1) $(dir $(BASH_COMPLETION)) $(dir $(ZSH_COMPLETION)) $(dir $(FISH_COMPLETION))
+	$(RELEASE)/butter man > $(MAN1)/butter.1
+	for c in $(CLI_COMMANDS); do $(RELEASE)/butter man $$c > $(MAN1)/butter-$$c.1; done
+	$(RELEASE)/butter completions bash > $(BASH_COMPLETION)
+	$(RELEASE)/butter completions zsh > $(ZSH_COMPLETION)
+	$(RELEASE)/butter completions fish > $(FISH_COMPLETION)
+	-[ -n "$(DESTDIR)" ] || update-desktop-database -q $(DESTDIR)$(DATADIR)/applications 2>/dev/null
+	-[ -n "$(DESTDIR)" ] || gtk-update-icon-cache -qtf $(DESTDIR)$(DATADIR)/icons/hicolor 2>/dev/null
+
+uninstall:
+	rm -f $(DESTDIR)$(BINDIR)/butter-app $(DESTDIR)$(BINDIR)/butter
+	rm -f $(DESKTOP) $(ICON)
+	rm -f $(MAN1)/butter.1 $(foreach c,$(CLI_COMMANDS),$(MAN1)/butter-$(c).1)
+	rm -f $(BASH_COMPLETION) $(ZSH_COMPLETION) $(FISH_COMPLETION)
+	-[ -n "$(DESTDIR)" ] || update-desktop-database -q $(DESTDIR)$(DATADIR)/applications 2>/dev/null

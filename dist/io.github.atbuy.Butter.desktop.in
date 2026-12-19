@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Butter
+GenericName=HTTP Client
+Comment=Send and test HTTP requests stored as plain files
+Exec=@BINDIR@/butter-app %f
+Icon=io.github.atbuy.Butter
+Terminal=false
+Categories=Development;WebDevelopment;
+Keywords=HTTP;API;REST;request;collection;
+StartupNotify=true
+StartupWMClass=io.github.atbuy.Butter

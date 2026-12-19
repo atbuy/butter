@@ -23,6 +23,17 @@ Butter is a desktop app and command-line tool for building, sending and testing 
 - **Keyboard first.** Configurable shortcuts, a command palette, and a choice of tabs, a preview tab, or no tabs at all.
 - **Command line.** `butter run` runs a collection and its tests, for use in CI.
 
+## Install
+
+On Linux, with Rust 1.100 or newer:
+
+```sh
+make install                          # into ~/.local
+sudo make install PREFIX=/usr/local   # or for every user
+```
+
+This installs the `butter-app` desktop app with its launcher entry and icon, and the `butter` command with its manual pages and shell completions. `make uninstall`, with the same `PREFIX`, removes them.
+
 ## Built with
 
 - [Rust](https://www.rust-lang.org/)
