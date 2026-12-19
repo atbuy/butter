@@ -33,6 +33,10 @@ enum Command {
     #[command(after_long_help = RUN_EXAMPLES)]
     Run(RunArgs),
 
+    /// Make a new, empty collection
+    #[command(after_long_help = NEW_EXAMPLES)]
+    New(NewArgs),
+
     /// Print a shell completion script
     #[command(after_long_help = COMPLETIONS_EXAMPLES)]
     Completions {
@@ -46,6 +50,69 @@ enum Command {
         /// A command to print the page of, such as `run`
         command: Option<String>,
     },
+}
+
+const NEW_EXAMPLES: &str = "\
+Examples:
+  butter new my-api
+  butter new apis/shop --name \"Shop API\"
+  butter new legacy --format bru
+
+Exit codes:
+  0  the collection was made
+  2  the folder has files in it, is inside another collection, or can't be written";
+
+#[derive(Debug, Args)]
+struct NewArgs {
+    /// The folder to make it in: a new folder, or an empty one
+    path: PathBuf,
+
+    /// The collection's name [default: the folder's name]
+    #[arg(long)]
+    name: Option<String>,
+
+    /// How requests are stored
+    #[arg(long, value_enum, value_name = "FORMAT", default_value_t = FileFormat::Butter)]
+    format: FileFormat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum FileFormat {
+    /// Butter's own `.butter` files (TOML)
+    Butter,
+    /// `.bru` files
+    Bru,
+}
+
+/// `butter new`.
+fn new(args: &NewArgs) -> Outcome {
+    let path = std::path::absolute(&args.path).unwrap_or_else(|_| args.path.clone());
+    let name = args.name.clone().unwrap_or_else(|| {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    let format = match args.format {
+        FileFormat::Butter => butter_core::collection::Format::Butter,
+        FileFormat::Bru => butter_core::collection::Format::Bru,
+    };
+    match butter_core::collection::Collection::create(&path, &name, format) {
+        Ok(()) => {
+            println!(
+                "Made the collection \u{201c}{}\u{201d} in {}",
+                name.trim(),
+                args.path.display()
+            );
+            Outcome::Passed
+        }
+        Err(err) => {
+            report::usage_error(&format!(
+                "can't make a collection in {}: {err}",
+                args.path.display()
+            ));
+            Outcome::Usage
+        }
+    }
 }
 
 const COMPLETIONS_EXAMPLES: &str = "\
@@ -313,6 +380,7 @@ fn main() -> ExitCode {
             clap_complete::generate(shell, &mut Cli::command(), "butter", &mut std::io::stdout());
             Outcome::Passed
         }
+        Command::New(args) => new(&args),
         Command::Man { command } => man(command.as_deref()),
     };
     ExitCode::from(outcome as u8)

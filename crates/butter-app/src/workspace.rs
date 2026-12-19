@@ -20,8 +20,8 @@ use gpui_component::{
 use notify::Watcher as _;
 
 use crate::actions::{
-    self, CloseTab, CycleAppearance, GoBack, GoForward, NewFolder, NewRequest, NextTab,
-    OpenCollection, PreviousTab, Quit, ReopenClosedTab, SaveRequest, ToggleSidebar,
+    self, CloseTab, CycleAppearance, GoBack, GoForward, NewCollection, NewFolder, NewRequest,
+    NextTab, OpenCollection, PreviousTab, Quit, ReopenClosedTab, SaveRequest, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, confirm_unsaved};
 use crate::paths::display_path;
@@ -108,7 +108,21 @@ impl Workspace {
 
     /// Opens the collection holding `path` (the collection folder itself, a
     /// folder inside it, or one of its files), reading it off the UI thread.
+    /// Asks about unsaved edits first, as opening replaces the collection.
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.unsaved(cx);
+        let this = cx.entity().downgrade();
+        let later = path.clone();
+        let go_now = may_close(unsaved, window, cx, move |window, cx| {
+            this.update(cx, |this, cx| this.open_now(later.clone(), window, cx))
+                .ok();
+        });
+        if go_now {
+            self.open_now(path, window, cx);
+        }
+    }
+
+    fn open_now(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open_generation += 1;
         let generation = self.open_generation;
         self.notice = None;
@@ -433,6 +447,21 @@ impl Workspace {
         .detach();
     }
 
+    fn on_new_collection(
+        &mut self,
+        _: &NewCollection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let recent = self.recent.collections().first().map(|c| c.path.clone());
+        let location = crate::new_collection::NewCollection::default_location(recent.as_deref());
+        let this = cx.entity().downgrade();
+        crate::new_collection::open_dialog(location, window, cx, move |folder, window, cx| {
+            this.update(cx, |this, cx| this.open(folder, window, cx))
+                .ok();
+        });
+    }
+
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
@@ -525,22 +554,39 @@ impl Workspace {
                             .child(div().text_size(px(24.0)).font_semibold().child("Butter")),
                     )
                     .child(
-                        h_flex().gap_3().child(
-                            Button::new("open")
-                                .primary()
-                                .label("Open collection…")
-                                .icon(IconName::FolderOpen)
-                                .disabled(opening.is_some())
-                                .loading(opening.is_some())
-                                .tooltip_with_action(
-                                    "Open collection",
-                                    &OpenCollection,
-                                    Some(actions::WORKSPACE),
-                                )
-                                .on_click(|_: &ClickEvent, window, cx| {
-                                    window.dispatch_action(Box::new(OpenCollection), cx);
-                                }),
-                        ),
+                        h_flex()
+                            .gap_3()
+                            .child(
+                                Button::new("open")
+                                    .primary()
+                                    .label("Open collection…")
+                                    .icon(IconName::FolderOpen)
+                                    .disabled(opening.is_some())
+                                    .loading(opening.is_some())
+                                    .tooltip_with_action(
+                                        "Open collection",
+                                        &OpenCollection,
+                                        Some(actions::WORKSPACE),
+                                    )
+                                    .on_click(|_: &ClickEvent, window, cx| {
+                                        window.dispatch_action(Box::new(OpenCollection), cx);
+                                    }),
+                            )
+                            .child(
+                                Button::new("new-collection")
+                                    .outline()
+                                    .label("New collection…")
+                                    .icon(IconName::Plus)
+                                    .disabled(opening.is_some())
+                                    .tooltip_with_action(
+                                        "New collection",
+                                        &NewCollection,
+                                        Some(actions::WORKSPACE),
+                                    )
+                                    .on_click(|_: &ClickEvent, window, cx| {
+                                        window.dispatch_action(Box::new(NewCollection), cx);
+                                    }),
+                            ),
                     )
                     .when_some(opening, |this, path| {
                         this.child(
@@ -806,6 +852,7 @@ impl Render for Workspace {
             .key_context(actions::WORKSPACE)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_new_collection))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_cycle_appearance))
             .on_action(cx.listener(Self::on_new_request))

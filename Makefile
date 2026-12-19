@@ -19,7 +19,7 @@ MAN1 := $(DESTDIR)$(DATADIR)/man/man1
 BASH_COMPLETION := $(DESTDIR)$(DATADIR)/bash-completion/completions/butter
 ZSH_COMPLETION := $(DESTDIR)$(DATADIR)/zsh/site-functions/_butter
 FISH_COMPLETION := $(DESTDIR)$(DATADIR)/fish/vendor_completions.d/butter.fish
-CLI_COMMANDS := run completions man
+CLI_COMMANDS := run new completions man
 
 .PHONY: all build install uninstall
 

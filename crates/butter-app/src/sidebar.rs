@@ -1228,7 +1228,7 @@ fn script_owner(path: &Path, ext: &str) -> Option<PathBuf> {
 }
 
 /// A message from the core as a sentence: capital first letter, full stop.
-fn sentence(message: &str) -> String {
+pub(crate) fn sentence(message: &str) -> String {
     let mut chars = message.chars();
     let mut out: String = chars
         .next()

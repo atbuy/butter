@@ -47,6 +47,11 @@ pub enum EditError {
     NoSuchFolder(PathBuf),
     /// A folder can't be moved into itself or a folder inside it.
     IntoItself(PathBuf),
+    /// A new collection's folder already has files in it.
+    NotEmpty(PathBuf),
+    /// A new collection can't go inside another one: it would show up there
+    /// as a folder.
+    InsideCollection(PathBuf),
 }
 
 impl fmt::Display for EditError {
@@ -65,6 +70,10 @@ impl fmt::Display for EditError {
                 "{} can't be moved into itself or a folder inside it",
                 path.display()
             ),
+            EditError::NotEmpty(path) => write!(f, "{} already has files in it", path.display()),
+            EditError::InsideCollection(root) => {
+                write!(f, "it would be inside the collection in {}", root.display())
+            }
         }
     }
 }
@@ -117,7 +126,57 @@ impl Node {
     }
 }
 
+/// What a new collection's `.gitignore` keeps out of Git: the `.env` file
+/// that `{{process.env.NAME}}` reads, which usually holds secrets.
+const NEW_GITIGNORE: &str = "# Local values for {{process.env.NAME}}, often secrets.\n.env\n";
+
 impl Collection {
+    /// Makes a new, empty collection named `name` in the folder `root`,
+    /// which is created if needed and must otherwise be empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the name can't be used, `root` has files in it
+    /// or is inside another collection, or a file can't be written.
+    pub fn create(root: &Path, name: &str, format: Format) -> Result<(), EditError> {
+        let name = check_name(name)?;
+        let io = |path: &Path| {
+            let path = path.to_path_buf();
+            move |source| EditError::Io { path, source }
+        };
+        if let Some(outer) = root.parent().and_then(Collection::find_root) {
+            return Err(EditError::InsideCollection(outer));
+        }
+        match fs::read_dir(root) {
+            Ok(mut entries) => {
+                if entries.next().is_some() {
+                    return Err(EditError::NotEmpty(root.to_path_buf()));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(root).map_err(io(root))?;
+            }
+            Err(err) => return Err(io(root)(err)),
+        }
+        let marker = root.join(format.marker());
+        let text = match format {
+            Format::Butter => butter::write::collection(name, &Defaults::default()),
+            Format::Bru => {
+                let config = serde_json::json!({
+                    "version": "1",
+                    "name": name,
+                    "type": "collection",
+                    "ignore": ["node_modules", ".git"],
+                });
+                // `{:#}` prints a JSON value indented.
+                format!("{config:#}\n")
+            }
+        };
+        write_atomically(&marker, &text).map_err(io(&marker))?;
+        let gitignore = root.join(".gitignore");
+        write_atomically(&gitignore, NEW_GITIGNORE).map_err(io(&gitignore))
+    }
+
     /// The requests and folders directly in `dir`: the collection's top level
     /// for an empty path.
     pub fn items_in(&self, dir: &Path) -> Option<&[Node]> {
@@ -1017,5 +1076,51 @@ mod tests {
         assert!(c.find(Path::new("orders/nope")).is_none());
         assert!(c.find(Path::new("health.butter/x")).is_none());
         assert_eq!(c.items_in(Path::new("")).map(<[Node]>::len), Some(3));
+    }
+
+    #[test]
+    fn new_collections_open_empty_in_both_formats() {
+        for format in [Format::Butter, Format::Bru] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("apis/my-api");
+            Collection::create(&root, "  My API ", format).unwrap();
+            let c = open(&root);
+            assert_eq!((c.name.as_str(), c.format), ("My API", format));
+            assert!(c.items.is_empty() && c.problems.is_empty());
+            assert!(read(&root, ".gitignore").lines().any(|l| l == ".env"));
+            // Requests can be added straight away.
+            c.create_request(Path::new(""), "First").unwrap();
+            assert_eq!(listing(&open(&root), ""), ["First"]);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        Collection::create(dir.path(), "X", Format::Butter).unwrap();
+        assert_eq!(
+            read(dir.path(), "collection.butter"),
+            "format = 1\nname = \"X\"\n"
+        );
+    }
+
+    #[test]
+    fn new_collections_need_an_empty_folder_outside_other_collections() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("notes.txt"), "keep").unwrap();
+        assert!(matches!(
+            Collection::create(dir.path(), "X", Format::Butter),
+            Err(EditError::NotEmpty(_))
+        ));
+        assert_eq!(read(dir.path(), "notes.txt"), "keep");
+
+        let (_dir, shop) = fixture("shop-butter");
+        assert!(matches!(
+            Collection::create(&shop.join("orders/inner"), "X", Format::Butter),
+            Err(EditError::InsideCollection(root)) if root == shop
+        ));
+        assert!(!shop.join("orders/inner").exists());
+
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            Collection::create(&dir.path().join("x"), " ", Format::Bru),
+            Err(EditError::EmptyName)
+        ));
     }
 }

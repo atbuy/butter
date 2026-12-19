@@ -1,4 +1,4 @@
-//! `butter completions` and `butter man`.
+//! `butter new`, `butter completions` and `butter man`.
 
 use std::process::{Command, Output};
 
@@ -51,7 +51,7 @@ fn man_pages_have_the_usual_sections() {
         );
     }
     assert!(
-        page.contains("butter\\-run(1), butter\\-completions(1), butter\\-man(1)"),
+        page.contains("butter\\-run(1), butter\\-new(1), butter\\-completions(1), butter\\-man(1)"),
         "{page}"
     );
     assert!(!page.contains("butter\\-help"), "{page}");
@@ -74,6 +74,36 @@ fn an_unknown_man_page_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "error: there is no command `nope`: choose one of run, completions, man\n"
+        "error: there is no command `nope`: choose one of run, new, completions, man\n"
     );
+}
+
+#[test]
+fn new_makes_an_empty_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("shop-api");
+    let output = butter(&["new", root.to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("\u{201c}shop-api\u{201d}"));
+    let marker = std::fs::read_to_string(root.join("collection.butter")).unwrap();
+    assert!(marker.contains("name = \"shop-api\""), "{marker}");
+
+    let legacy = dir.path().join("legacy");
+    let output = butter(&[
+        "new",
+        legacy.to_str().unwrap(),
+        "--name",
+        "Old API",
+        "--format",
+        "bru",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let config = std::fs::read_to_string(legacy.join("bruno.json")).unwrap();
+    assert!(config.contains("\"name\": \"Old API\""), "{config}");
+
+    // A folder with files in it is left alone.
+    let output = butter(&["new", root.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("already has files in it"), "{error}");
 }

@@ -3,6 +3,7 @@
 mod actions;
 mod assets;
 mod editor;
+mod new_collection;
 mod paths;
 mod recent;
 mod request_view;

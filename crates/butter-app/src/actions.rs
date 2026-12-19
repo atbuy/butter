@@ -9,6 +9,8 @@ actions!(
     [
         /// Pick a collection folder to open.
         OpenCollection,
+        /// Make a new collection and open it.
+        NewCollection,
         /// Show or hide the sidebar.
         ToggleSidebar,
         /// Switch between System, Light and Dark.
@@ -67,6 +69,7 @@ pub const SIDEBAR: &str = "Sidebar";
 fn default_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("ctrl-o", OpenCollection, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-alt-n", NewCollection, Some(WORKSPACE)),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-s", SaveRequest, Some(WORKSPACE)),
