@@ -65,6 +65,18 @@ actions!(
         SendRequest,
         /// Choose the environment requests are sent with.
         ChooseEnvironment,
+        /// Search the response text being shown.
+        FindInText,
+        /// Go to the next match.
+        FindNext,
+        /// Go to the previous match.
+        FindPrevious,
+        /// Close the search, or clear the selection.
+        CloseFind,
+        /// Copy the selected response text.
+        CopySelection,
+        /// Select all of the response text being shown.
+        SelectAllText,
     ]
 );
 
@@ -72,6 +84,8 @@ actions!(
 pub const WORKSPACE: &str = "Workspace";
 /// The key context of the collection tree, inside the workspace.
 pub const SIDEBAR: &str = "Sidebar";
+/// The key context of a response's text.
+pub const RESPONSE_TEXT: &str = "ResponseText";
 
 /// The default key bindings.
 fn default_bindings() -> Vec<KeyBinding> {
@@ -84,6 +98,12 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-l", FocusUrl, Some(WORKSPACE)),
         KeyBinding::new("ctrl-enter", SendRequest, Some(WORKSPACE)),
         KeyBinding::new("ctrl-e", ChooseEnvironment, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-f", FindInText, Some(RESPONSE_TEXT)),
+        KeyBinding::new("f3", FindNext, Some(RESPONSE_TEXT)),
+        KeyBinding::new("shift-f3", FindPrevious, Some(RESPONSE_TEXT)),
+        KeyBinding::new("escape", CloseFind, Some(RESPONSE_TEXT)),
+        KeyBinding::new("ctrl-c", CopySelection, Some(RESPONSE_TEXT)),
+        KeyBinding::new("ctrl-a", SelectAllText, Some(RESPONSE_TEXT)),
         KeyBinding::new(
             "ctrl-shift-f",
             FormatBody,

@@ -868,7 +868,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::response_panel::View;
+use crate::response_panel::{ResponsePanel, View};
 
 /// An HTTP server on this machine for tests. Each connection gets the
 /// reply for its request, or no reply at all when `reply` gives `None`.
@@ -878,7 +878,7 @@ struct TestServer {
     requests: Arc<Mutex<Vec<String>>>,
 }
 
-fn serve(reply: impl Fn(&str) -> Option<String> + Send + 'static) -> TestServer {
+fn serve(reply: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static) -> TestServer {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -905,7 +905,7 @@ fn serve(reply: impl Fn(&str) -> Option<String> + Send + 'static) -> TestServer 
             reader.read_exact(&mut body).unwrap();
             seen.lock().unwrap().push(head.clone());
             match reply(&head) {
-                Some(response) => stream.write_all(response.as_bytes()).unwrap(),
+                Some(response) => stream.write_all(&response).unwrap(),
                 None => waiting.push(stream),
             }
         }
@@ -913,11 +913,28 @@ fn serve(reply: impl Fn(&str) -> Option<String> + Send + 'static) -> TestServer 
     TestServer { port, requests }
 }
 
-fn json_reply(body: &str) -> String {
-    format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+fn json_reply(body: &str) -> Vec<u8> {
+    reply(
+        "200 OK",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
     )
+}
+
+fn reply(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let mut out = format!("HTTP/1.1 {status}\r\n");
+    for (name, value) in headers {
+        let _ = write!(out, "{name}: {value}\r\n");
+    }
+    let _ = write!(
+        out,
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut out = out.into_bytes();
+    out.extend_from_slice(body);
+    out
 }
 
 impl Fixture {
@@ -943,7 +960,7 @@ impl Fixture {
         panic!("no response within 5 seconds");
     }
 
-    fn response(&self, cx: &mut VisualTestContext) -> Entity<crate::response_panel::ResponsePanel> {
+    fn response(&self, cx: &mut VisualTestContext) -> Entity<ResponsePanel> {
         let view = self.view(cx);
         cx.read_entity(&view, |v, _| v.response())
     }
@@ -955,7 +972,7 @@ impl Fixture {
 
     fn lines(&self, view: View, cx: &mut VisualTestContext) -> Vec<String> {
         let response = self.response(cx);
-        cx.read_entity(&response, |r, _| r.lines(view))
+        cx.read_entity(&response, |r, cx| r.lines(view, cx))
     }
 }
 
@@ -1093,4 +1110,270 @@ fn the_chosen_environment_decides_what_is_known(cx: &mut TestAppContext) {
         cx.read_entity(&session, |s, _| s.environment().map(str::to_owned)),
         Some("Staging".to_owned())
     );
+}
+
+// ----- The response viewer -----
+
+use crate::doc_view::DocView;
+use gpui::MouseButton;
+
+const ORDERS: &str = r#"{"orders":[{"id":1,"status":"open","items":[{"sku":"A"}]},{"id":2,"status":"shipped","items":[]}],"next":"open-2"}"#;
+
+impl Fixture {
+    /// Sends `health` to a server that answers with `answer`.
+    fn send_to(
+        &self,
+        answer: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static,
+        path: &str,
+        cx: &mut VisualTestContext,
+    ) -> TestServer {
+        let server = serve(answer);
+        self.show(HEALTH, true, cx);
+        self.set_url(&format!("http://127.0.0.1:{}{path}", server.port), cx);
+        let view = self.view(cx);
+        view.update_in(cx, |v, _, cx| v.send(cx));
+        self.wait_for_response(cx);
+        server
+    }
+
+    fn text_view(&self, view: View, cx: &mut VisualTestContext) -> Entity<DocView> {
+        let response = self.response(cx);
+        response.update_in(cx, |r, _, cx| r.show(view, cx));
+        cx.run_until_parked();
+        cx.read_entity(&response, |r, _| r.text_view())
+            .expect("a text view")
+    }
+}
+
+#[gpui::test]
+fn the_body_can_be_searched(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.executor().allow_parking();
+    let _server = f.send_to(|_| Some(json_reply(ORDERS)), "/orders", cx);
+    let doc = f.text_view(View::Pretty, cx);
+    doc.update_in(cx, |d, window, cx| window.focus(&d.focus_handle(cx), cx));
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("OPEN");
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| cx.read_entity(&doc, |d, _| d.find_state());
+    // Once as a status and once in "open-2", case ignored.
+    assert_eq!(state(cx), Some((2, Some(0))));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(state(cx), Some((2, Some(1))));
+    // Past the last match it goes round to the first, and back.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(state(cx), Some((2, Some(0))));
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    assert_eq!(state(cx), Some((2, Some(1))));
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&doc, |d, _| d.find_state()), Some((0, None)));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&doc, |d, _| d.find_state()), None);
+}
+
+#[gpui::test]
+fn json_folds_and_search_opens_what_hides_a_match(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.executor().allow_parking();
+    let _server = f.send_to(|_| Some(json_reply(ORDERS)), "/orders", cx);
+    let doc = f.text_view(View::Pretty, cx);
+    let all = cx.read_entity(&doc, |d, _| d.shown_lines().len());
+    // Line 1 opens the "orders" array, which runs to line 19.
+    let line = |ix: usize, cx: &mut VisualTestContext| {
+        cx.read_entity(&doc, |d, _| d.doc().line(ix).to_owned())
+    };
+    assert_eq!(line(1, cx), "  \"orders\": [");
+    doc.update(cx, |d, cx| d.toggle_fold(1, cx));
+    let shown = cx.read_entity(&doc, |d, _| d.shown_lines());
+    assert_eq!(&shown[..3], [0, 1, all - 2]);
+    // Clicking the arrow in the gutter opens it again.
+    let at = cx.read_entity(&doc, |d, _| d.point_at(1, 0));
+    cx.simulate_click(
+        gpui::point(at.x - px(8.0), at.y),
+        gpui::Modifiers::default(),
+    );
+    assert_eq!(cx.read_entity(&doc, |d, _| d.shown_lines().len()), all);
+    // A match inside a folded array is shown by unfolding it.
+    doc.update(cx, |d, cx| d.toggle_fold(1, cx));
+    doc.update_in(cx, |d, window, cx| {
+        d.open_find(&crate::actions::FindInText, window, cx);
+    });
+    cx.simulate_input("shipped");
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&doc, |d, _| d.shown_lines().len()), all);
+}
+
+#[gpui::test]
+fn text_is_selected_with_the_mouse_and_copied(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.executor().allow_parking();
+    let _server = f.send_to(|_| Some(json_reply(ORDERS)), "/orders", cx);
+    let doc = f.text_view(View::Pretty, cx);
+    // Line 3 is `      "id": 1,`: drag across `"id"`.
+    assert_eq!(
+        cx.read_entity(&doc, |d, _| d.doc().line(3).to_owned()),
+        "      \"id\": 1,"
+    );
+    let from = cx.read_entity(&doc, |d, _| d.point_at(3, 6));
+    let to = cx.read_entity(&doc, |d, _| d.point_at(3, 10));
+    cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+    assert_eq!(
+        cx.read_entity(&doc, |d, _| d.selected_text().to_owned()),
+        "\"id\""
+    );
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some("\"id\"".to_owned())
+    );
+    // A double click takes the whole word: line 7 is `          "sku": "A"`.
+    let on = cx.read_entity(&doc, |d, _| d.point_at(7, 18));
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: on,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(on, MouseButton::Left, gpui::Modifiers::default());
+    assert_eq!(
+        cx.read_entity(&doc, |d, _| d.selected_text().to_owned()),
+        "A"
+    );
+    // Ctrl+A takes everything.
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(
+        copied.starts_with("{\n  \"orders\": [") && copied.ends_with('}'),
+        "{copied}"
+    );
+}
+
+#[gpui::test]
+fn copy_takes_the_whole_body_of_the_tab(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.executor().allow_parking();
+    let long = format!(r#"{{"blob":"{}"}}"#, "x".repeat(12_000));
+    let body = long.clone();
+    let _server = f.send_to(move |_| Some(json_reply(&body)), "/blob", cx);
+    let response = f.response(cx);
+    let copied = cx.read_entity(&response, ResponsePanel::copy_text).unwrap();
+    // Not cut where the screen cuts long lines.
+    assert_eq!(
+        copied,
+        format!("{{\n  \"blob\": \"{}\"\n}}", "x".repeat(12_000))
+    );
+    response.update_in(cx, |r, _, cx| r.show(View::Headers, cx));
+    let headers = cx.read_entity(&response, ResponsePanel::copy_text).unwrap();
+    assert!(
+        headers.starts_with("Content-Type: application/json\n"),
+        "{headers}"
+    );
+}
+
+#[gpui::test]
+fn redirects_cookies_and_timing_are_shown(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.executor().allow_parking();
+    let server = f.send_to(
+        |head| {
+            Some(if head.starts_with("GET /start") {
+                reply(
+                    "302 Found",
+                    &[("Location", "/end"), ("Set-Cookie", "visited=1; Path=/")],
+                    b"",
+                )
+            } else {
+                reply(
+                    "200 OK",
+                    &[
+                        ("Content-Type", "text/plain"),
+                        ("Set-Cookie", "sid=abc; Path=/; HttpOnly"),
+                    ],
+                    b"done",
+                )
+            })
+        },
+        "/start",
+        cx,
+    );
+    let response = f.response(cx);
+    assert_eq!(
+        cx.read_entity(&response, |r, _| r.cookie_names()),
+        ["visited=1", "sid=abc"]
+    );
+    let base = format!("http://127.0.0.1:{}", server.port);
+    let timeline = f.lines(View::Timeline, cx);
+    assert_eq!(
+        timeline[..2],
+        [
+            format!("GET {base}/start 302"),
+            format!("GET {base}/end 200")
+        ]
+    );
+    let phases: Vec<&str> = timeline[2..]
+        .iter()
+        .map(|l| l.rsplitn(3, ' ').nth(2).unwrap_or(l))
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            "DNS lookup",
+            "Connect",
+            "TLS handshake",
+            "Send",
+            "Wait",
+            "Download"
+        ]
+    );
+}
+
+// The smallest PNG: one transparent pixel.
+const PIXEL: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+#[gpui::test]
+fn pictures_are_shown_and_html_is_coloured(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.executor().allow_parking();
+    let server = f.send_to(
+        |head| {
+            Some(if head.starts_with("GET /logo") {
+                reply("200 OK", &[("Content-Type", "image/png")], PIXEL)
+            } else {
+                reply(
+                    "200 OK",
+                    &[("Content-Type", "text/html; charset=utf-8")],
+                    b"<!doctype html>\n<p class=\"x\">Hi</p>",
+                )
+            })
+        },
+        "/logo.png",
+        cx,
+    );
+    let response = f.response(cx);
+    assert!(cx.read_entity(&response, |r, _| r.has_image()));
+
+    f.set_url(&format!("http://127.0.0.1:{}/page", server.port), cx);
+    let view = f.view(cx);
+    view.update_in(cx, |v, _, cx| v.send(cx));
+    f.wait_for_response(cx);
+    let response = f.response(cx);
+    assert!(!cx.read_entity(&response, |r, _| r.has_image()));
+    let doc = f.text_view(View::Pretty, cx);
+    let spans = cx.read_entity(&doc, |d, _| d.doc().spans(1));
+    let names: Vec<&str> = spans.iter().map(|(_, n)| *n).collect();
+    assert_eq!(names, ["tag", "attribute", "string", "tag", "tag", "tag"]);
 }

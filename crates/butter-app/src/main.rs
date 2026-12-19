@@ -5,6 +5,7 @@ mod assets;
 mod auth_editor;
 mod body_editor;
 mod code_editor;
+mod doc_view;
 mod docs_editor;
 mod editor;
 mod engine;

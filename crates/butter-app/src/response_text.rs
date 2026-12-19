@@ -1,6 +1,7 @@
-//! Turning response bytes into lines to show: JSON pretty-printed, raw
-//! messages with their bodies, binary data summed up, and secrets hidden.
-//! Plain functions, run off the UI thread for large responses.
+//! Turning response bytes into lines to show: JSON pretty-printed, HTML and
+//! XML coloured, raw messages with their bodies, binary data summed up, and
+//! secrets hidden. Plain functions, run off the UI thread for large
+//! responses.
 
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -13,6 +14,20 @@ use crate::var_scope::MASK;
 
 /// Lines longer than this are cut where shown; the rest is summed up.
 const LONGEST_LINE: usize = 10_000;
+/// Tabs are shown as this many spaces, so every character is one column.
+const TAB: &str = "    ";
+/// Search stops counting here.
+pub const MOST_MATCHES: usize = 100_000;
+
+/// How a view's lines are coloured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Syntax {
+    #[default]
+    Plain,
+    Json,
+    /// HTML or XML.
+    Markup,
+}
 
 /// What a view shows: its lines in one buffer, and how to colour them.
 /// One buffer with line offsets keeps a response of a million lines to a
@@ -28,8 +43,14 @@ pub struct Doc {
     headings: Vec<usize>,
     /// The line with the most bytes, to size the view's width by.
     pub widest: usize,
-    /// Whether the lines are JSON, to colour.
-    pub json: bool,
+    pub syntax: Syntax,
+    /// For markup: coloured pieces of `text`, in order, with the name of
+    /// their colour. Worked out over the whole text, since tags, comments
+    /// and quoted values can span lines.
+    markup: Vec<(Range<usize>, &'static str)>,
+    /// For JSON: each line that opens an object or array, with the line
+    /// that closes it, in order.
+    folds: Vec<(usize, usize)>,
 }
 
 impl Doc {
@@ -52,6 +73,93 @@ impl Doc {
         self.headings.binary_search(&ix).is_ok()
     }
 
+    /// Where line `ix` starts in the whole text.
+    pub fn start(&self, ix: usize) -> usize {
+        self.starts[ix]
+    }
+
+    /// The line holding the byte at `offset` of the whole text.
+    pub fn line_of(&self, offset: usize) -> usize {
+        self.starts
+            .partition_point(|s| *s <= offset)
+            .saturating_sub(1)
+    }
+
+    /// The text between two offsets of the whole text.
+    pub fn slice(&self, range: Range<usize>) -> &str {
+        let end = range.end.min(self.text.len());
+        &self.text[range.start.min(end)..end]
+    }
+
+    /// The whole text, lines joined by newlines.
+    pub fn text(&self) -> &str {
+        self.text.strip_suffix('\n').unwrap_or(&self.text)
+    }
+
+    /// The line that closes the object or array opened at line `ix`.
+    pub fn fold_end(&self, ix: usize) -> Option<usize> {
+        self.folds
+            .binary_search_by_key(&ix, |(open, _)| *open)
+            .ok()
+            .map(|i| self.folds[i].1)
+    }
+
+    /// The coloured pieces of line `ix`, as ranges within it, with the
+    /// name of their colour in the syntax theme.
+    pub fn spans(&self, ix: usize) -> Vec<(Range<usize>, &'static str)> {
+        match self.syntax {
+            Syntax::Plain => Vec::new(),
+            Syntax::Json => json_spans(self.line(ix))
+                .into_iter()
+                .map(|(range, kind)| (range, kind.style_name()))
+                .collect(),
+            Syntax::Markup => {
+                let start = self.starts[ix];
+                let end = start + self.line(ix).len();
+                let first = self.markup.partition_point(|(r, _)| r.end <= start);
+                self.markup[first..]
+                    .iter()
+                    .take_while(|(r, _)| r.start < end)
+                    .map(|(r, name)| (r.start.max(start) - start..r.end.min(end) - start, *name))
+                    .filter(|(r, _)| !r.is_empty())
+                    .collect()
+            }
+        }
+    }
+
+    /// Where `query` appears, case ignored for ASCII letters, as ranges of
+    /// the whole text, at most [`MOST_MATCHES`].
+    pub fn find(&self, query: &str) -> Vec<Range<usize>> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let needle = query.to_ascii_lowercase();
+        let haystack = self.text.to_ascii_lowercase();
+        haystack
+            .match_indices(&needle)
+            .take(MOST_MATCHES)
+            .map(|(at, m)| at..at + m.len())
+            .collect()
+    }
+
+    fn work_out_folds(&mut self) {
+        let mut open = Vec::new();
+        for ix in 0..self.len() {
+            let line = self.line(ix).trim();
+            let (closes, opens) = (line.starts_with(['}', ']']), line.ends_with(['{', '[']));
+            if closes
+                && let Some(start) = open.pop()
+                && ix > start + 1
+            {
+                self.folds.push((start, ix));
+            }
+            if opens {
+                open.push(ix);
+            }
+        }
+        self.folds.sort_unstable();
+    }
+
     fn push(&mut self, line: &str, heading: bool) {
         let ix = self.starts.len();
         self.starts.push(self.text.len());
@@ -61,8 +169,10 @@ impl Doc {
                 .char_indices()
                 .nth(LONGEST_LINE)
                 .map_or(line.len(), |(i, _)| i);
-            self.text.push_str(&line[..end]);
+            self.text.push_str(&line[..end].replace('\t', TAB));
             let _ = write!(self.text, " … {} more characters", count - LONGEST_LINE);
+        } else if line.contains('\t') {
+            self.text.push_str(&line.replace('\t', TAB));
         } else {
             self.text.push_str(line);
         }
@@ -102,24 +212,128 @@ fn looks_like_json(content_type: Option<&str>, text: &str) -> bool {
     declared || trimmed.starts_with('{') || trimmed.starts_with('[')
 }
 
-/// The body as shown in the Pretty view: JSON reindented, other text as it
-/// came. `None` for binary data.
-pub fn pretty(body: &[u8], content_type: Option<&str>, secrets: &[String]) -> Option<Doc> {
+/// Whether a body with this content type and text is HTML or XML.
+fn looks_like_markup(content_type: Option<&str>, text: &str) -> bool {
+    let declared = content_type.is_some_and(|t| {
+        let t = t.to_ascii_lowercase();
+        t.contains("html") || t.contains("xml")
+    });
+    declared || text.trim_start().starts_with('<')
+}
+
+/// Whether a content type is HTML, which can be opened in a browser.
+pub fn is_html(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|t| t.to_ascii_lowercase().contains("text/html"))
+}
+
+/// The body as shown in the Pretty view and copied by Copy: JSON
+/// reindented, other text as it came. `None` for binary data.
+pub fn pretty_text(
+    body: &[u8],
+    content_type: Option<&str>,
+    secrets: &[String],
+) -> Option<(String, Syntax)> {
     if !is_text(body) {
         return None;
     }
     let text = String::from_utf8_lossy(body);
     let text = mask_secrets(&text, secrets, MASK);
-    let mut doc = Doc::default();
     if looks_like_json(content_type, &text)
         && let Ok(formatted) = json_format::format(&text)
     {
-        doc.json = true;
-        doc.push_text(&formatted);
+        return Some((formatted, Syntax::Json));
+    }
+    let syntax = if looks_like_markup(content_type, &text) {
+        Syntax::Markup
     } else {
-        doc.push_text(&text);
+        Syntax::Plain
+    };
+    Some((text, syntax))
+}
+
+/// The body as shown in the Pretty view. `None` for binary data.
+pub fn pretty(body: &[u8], content_type: Option<&str>, secrets: &[String]) -> Option<Doc> {
+    let (text, syntax) = pretty_text(body, content_type, secrets)?;
+    let mut doc = Doc {
+        syntax,
+        ..Doc::default()
+    };
+    doc.push_text(&text);
+    match syntax {
+        Syntax::Json => doc.work_out_folds(),
+        Syntax::Markup => doc.markup = markup_spans(&doc.text),
+        Syntax::Plain => {}
     }
     Some(doc)
+}
+
+/// The coloured pieces of HTML or XML: tags, attribute names and values,
+/// comments and declarations.
+fn markup_spans(text: &str) -> Vec<(Range<usize>, &'static str)> {
+    let bytes = text.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    let find = |from: usize, what: &str| text[from..].find(what).map(|at| from + at);
+    while let Some(lt) = find(i, "<") {
+        i = lt;
+        if text[i..].starts_with("<!--") {
+            let end = find(i + 4, "-->").map_or(text.len(), |e| e + 3);
+            spans.push((i..end, "comment"));
+            i = end;
+            continue;
+        }
+        if text[i..].starts_with("<!") || text[i..].starts_with("<?") {
+            let end = find(i, ">").map_or(text.len(), |e| e + 1);
+            spans.push((i..end, "keyword"));
+            i = end;
+            continue;
+        }
+        // A tag: `<name`, `</name`, attributes, then `>` or `/>`.
+        let mut j = i + 1;
+        if bytes.get(j) == Some(&b'/') {
+            j += 1;
+        }
+        let name_end = j + text[j..]
+            .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .unwrap_or(text.len() - j);
+        if name_end == j {
+            i += 1;
+            continue;
+        }
+        spans.push((i..name_end, "tag"));
+        j = name_end;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'>' => {
+                    spans.push((j..j + 1, "tag"));
+                    j += 1;
+                    break;
+                }
+                b'/' if bytes.get(j + 1) == Some(&b'>') => {
+                    spans.push((j..j + 2, "tag"));
+                    j += 2;
+                    break;
+                }
+                quote @ (b'"' | b'\'') => {
+                    let end = text[j + 1..]
+                        .find(quote as char)
+                        .map_or(text.len(), |e| j + 1 + e + 1);
+                    spans.push((j..end, "string"));
+                    j = end;
+                }
+                b if b.is_ascii_whitespace() || b == b'=' => j += 1,
+                _ => {
+                    let end = j + text[j..]
+                        .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/'))
+                        .unwrap_or(text.len() - j);
+                    spans.push((j..end.max(j + 1), "attribute"));
+                    j = end.max(j + 1);
+                }
+            }
+        }
+        i = j;
+    }
+    spans
 }
 
 /// A request and a response as they went over the wire, each under its
@@ -244,7 +458,7 @@ mod tests {
     #[test]
     fn json_is_reindented_and_marked() {
         let doc = pretty(br#"{"a":1,"b":[true,null]}"#, None, &[]).unwrap();
-        assert!(doc.json);
+        assert_eq!(doc.syntax, Syntax::Json);
         assert_eq!(
             texts(&doc),
             [
@@ -269,7 +483,7 @@ mod tests {
             &["s3cret".into()],
         )
         .unwrap();
-        assert!(!doc.json);
+        assert_eq!(doc.syntax, Syntax::Plain);
         assert_eq!(texts(&doc), [format!("hello {MASK}").as_str(), "second"]);
         assert!(pretty(&[0x89, b'P', b'N', b'G', 0, 0], Some("image/png"), &[]).is_none());
     }
@@ -277,7 +491,7 @@ mod tests {
     #[test]
     fn json_that_doesn_t_balance_is_shown_as_it_came() {
         let doc = pretty(b"{\"a\": [1, 2}", Some("application/json"), &[]).unwrap();
-        assert!(!doc.json);
+        assert_eq!(doc.syntax, Syntax::Plain);
         assert_eq!(texts(&doc), ["{\"a\": [1, 2}"]);
     }
 
@@ -313,6 +527,74 @@ mod tests {
         );
         assert!(doc.is_heading(0) && doc.is_heading(6));
         assert!(!doc.is_heading(1));
+    }
+
+    #[test]
+    fn objects_and_arrays_fold_to_their_closing_line() {
+        let doc = pretty(br#"{"a":{"b":1,"c":2},"d":[],"e":[1]}"#, None, &[]).unwrap();
+        // {  "a": {  "b": 1,  "c": 2  },  "d": [],  "e": [  1  ]  }
+        assert_eq!(doc.fold_end(0), Some(9));
+        assert_eq!(doc.fold_end(1), Some(4));
+        assert_eq!(doc.line(6), "  \"e\": [");
+        assert_eq!(doc.fold_end(6), Some(8));
+        // An empty array stays on its line, with nothing to fold.
+        assert_eq!(doc.fold_end(5), None);
+    }
+
+    #[test]
+    fn markup_is_coloured_across_lines() {
+        let doc = pretty(
+            b"<!DOCTYPE html>\n<a href=\"/x\"\n   class='y'>Hi <!-- a\nnote --></a>",
+            Some("text/html; charset=utf-8"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(doc.syntax, Syntax::Markup);
+        let named = |ix: usize| -> Vec<(String, &str)> {
+            doc.spans(ix)
+                .into_iter()
+                .map(|(r, name)| (doc.line(ix)[r].to_owned(), name))
+                .collect()
+        };
+        assert_eq!(named(0), [("<!DOCTYPE html>".to_owned(), "keyword")]);
+        assert_eq!(
+            named(1),
+            [
+                ("<a".to_owned(), "tag"),
+                ("href".to_owned(), "attribute"),
+                ("\"/x\"".to_owned(), "string")
+            ]
+        );
+        assert_eq!(
+            named(2),
+            [
+                ("class".to_owned(), "attribute"),
+                ("'y'".to_owned(), "string"),
+                (">".to_owned(), "tag"),
+                ("<!-- a".to_owned(), "comment")
+            ]
+        );
+        assert_eq!(
+            named(3),
+            [
+                ("note -->".to_owned(), "comment"),
+                ("</a".to_owned(), "tag"),
+                (">".to_owned(), "tag")
+            ]
+        );
+    }
+
+    #[test]
+    fn search_ignores_case_and_maps_to_lines() {
+        let doc = pretty(b"Alpha\nbeta ALPHA\n\talpha", Some("text/plain"), &[]).unwrap();
+        let found = doc.find("alpha");
+        assert_eq!(found.len(), 3);
+        let lines: Vec<usize> = found.iter().map(|r| doc.line_of(r.start)).collect();
+        assert_eq!(lines, [0, 1, 2]);
+        // Tabs are shown as spaces.
+        assert_eq!(doc.line(2), "    alpha");
+        assert_eq!(doc.slice(found[1].clone()), "ALPHA");
+        assert_eq!(doc.find(""), Vec::<std::ops::Range<usize>>::new());
     }
 
     #[test]

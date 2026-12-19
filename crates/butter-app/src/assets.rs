@@ -41,6 +41,26 @@ const FILES: &[(&str, &[u8])] = &[
         "icons/trash.svg",
         include_bytes!("../assets/icons/trash.svg"),
     ),
+    (
+        "icons/download.svg",
+        include_bytes!("../assets/icons/download.svg"),
+    ),
+    (
+        "icons/external-link.svg",
+        include_bytes!("../assets/icons/external-link.svg"),
+    ),
+    (
+        "icons/search.svg",
+        include_bytes!("../assets/icons/search.svg"),
+    ),
+    (
+        "icons/chevron-up.svg",
+        include_bytes!("../assets/icons/chevron-up.svg"),
+    ),
+    (
+        "icons/chevron-down.svg",
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
 ];
 
 /// Butter's files first, then the icons gpui-component's widgets use.

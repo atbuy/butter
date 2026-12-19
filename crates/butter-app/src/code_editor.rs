@@ -273,6 +273,7 @@ impl Render for CodeEditor {
         div()
             .size_full()
             .font_family("JetBrains Mono")
+            .font_features(gpui::FontFeatures::disable_ligatures())
             .text_size(px(12.5))
             .child(Editor::new(&self.state).h_full())
     }

@@ -1,33 +1,35 @@
 //! The response to the shown request: status, time and size, then the body,
-//! the raw messages or the headers. Why nothing came back when the request
-//! failed. Bodies are drawn a line at a time, only the lines in view, so
-//! large responses stay quick.
+//! the raw messages, the headers and cookies, or the timeline. Why nothing
+//! came back when the request failed.
 
+use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use butter_core::http::{ErrorKind, format_duration, format_size};
+use butter_core::cookies::{self, SetCookie};
+use butter_core::http::{ErrorKind, Exchange, Hop, format_duration, format_size};
 use butter_core::vars::mask_secrets;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
-    ListHorizontalSizingBehavior, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Task, UniformListScrollHandle,
-    Window, div, px, uniform_list,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, Hsla, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::kbd::Kbd;
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 
-use crate::engine::{Outcome, Sent};
+use crate::actions::{FindInText, RESPONSE_TEXT};
+use crate::doc_view::{CODE_SIZE, DocView};
+use crate::engine::{Outcome, Sent, capitalized};
 use crate::response_text::{self, Doc};
 use crate::theme;
 use crate::var_scope::MASK;
-
-const LINE_HEIGHT: f32 = 19.0;
-const CODE_SIZE: f32 = 12.5;
 
 /// The views of a response, each on its own tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,10 +37,11 @@ pub enum View {
     Pretty,
     Raw,
     Headers,
+    Timeline,
 }
 
 impl View {
-    const ALL: [View; 3] = [View::Pretty, View::Raw, View::Headers];
+    const ALL: [View; 4] = [View::Pretty, View::Raw, View::Headers, View::Timeline];
 }
 
 enum State {
@@ -56,9 +59,11 @@ enum State {
 /// A finished send and its views, built off the UI thread.
 struct Shown {
     sent: Arc<Sent>,
-    /// The body as shown; `None` for binary data.
-    pretty: Option<Arc<Doc>>,
-    raw: Arc<Doc>,
+    /// The body as text; `None` for binary data.
+    pretty: Option<Entity<DocView>>,
+    raw: Option<Entity<DocView>>,
+    /// The body, when it is a picture.
+    image: Option<Arc<Image>>,
     /// The views are still being built.
     building: bool,
 }
@@ -68,9 +73,11 @@ pub struct ResponsePanel {
     view: View,
     /// Show secret values instead of hiding them.
     reveal: bool,
-    scroll: UniformListScrollHandle,
+    /// A short note after Copy or Save, such as "Copied".
+    note: Option<SharedString>,
     /// Builds the views, or updates the time while sending.
     work: Task<()>,
+    clear_note: Task<()>,
 }
 
 impl ResponsePanel {
@@ -79,8 +86,9 @@ impl ResponsePanel {
             state: State::Idle,
             view: View::Pretty,
             reveal: false,
-            scroll: UniformListScrollHandle::new(),
+            note: None,
             work: Task::ready(()),
+            clear_note: Task::ready(()),
         }
     }
 
@@ -113,13 +121,18 @@ impl ResponsePanel {
     }
 
     pub fn set_sent(&mut self, sent: Sent, cx: &mut Context<Self>) {
+        let image = match &sent.outcome {
+            Outcome::Response(exchange) => image_of(exchange),
+            _ => None,
+        };
         self.state = State::Sent(Box::new(Shown {
             sent: Arc::new(sent),
             pretty: None,
-            raw: Arc::default(),
+            raw: None,
+            image,
             building: true,
         }));
-        self.scroll = UniformListScrollHandle::new();
+        self.note = None;
         self.build(cx);
     }
 
@@ -131,13 +144,9 @@ impl ResponsePanel {
         };
         shown.building = true;
         let sent = Arc::clone(&shown.sent);
-        let secrets = if self.reveal {
-            Vec::new()
-        } else {
-            sent.secrets.clone()
-        };
+        let secrets = self.hidden(&sent);
         self.work = cx.spawn(async move |this, cx| {
-            let views = cx
+            let (pretty, raw) = cx
                 .background_spawn(async move {
                     let Outcome::Response(exchange) = &sent.outcome else {
                         return (None, Doc::default());
@@ -154,9 +163,11 @@ impl ResponsePanel {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                let pretty = pretty.map(|doc| cx.new(|cx| DocView::new(Arc::new(doc), true, cx)));
+                let raw = cx.new(|cx| DocView::new(Arc::new(raw), false, cx));
                 if let State::Sent(shown) = &mut this.state {
-                    shown.pretty = views.0.map(Arc::new);
-                    shown.raw = Arc::new(views.1);
+                    shown.pretty = pretty;
+                    shown.raw = Some(raw);
                     shown.building = false;
                     cx.notify();
                 }
@@ -166,12 +177,203 @@ impl ResponsePanel {
         cx.notify();
     }
 
+    /// The secrets to hide: none once revealed.
+    fn hidden(&self, sent: &Sent) -> Vec<String> {
+        if self.reveal {
+            Vec::new()
+        } else {
+            sent.secrets.clone()
+        }
+    }
+
     fn set_reveal(&mut self, reveal: bool, cx: &mut Context<Self>) {
         self.reveal = reveal;
         self.build(cx);
     }
 
-    /// The summary line as text, such as `200 OK · 12 ms · 1.2 kB`.
+    fn shown(&self) -> Option<&Shown> {
+        match &self.state {
+            State::Sent(shown) => Some(shown),
+            _ => None,
+        }
+    }
+
+    fn exchange(&self) -> Option<&Exchange> {
+        match &self.shown()?.sent.outcome {
+            Outcome::Response(exchange) => Some(exchange),
+            _ => None,
+        }
+    }
+
+    /// The text view on the current tab.
+    fn doc_view(&self) -> Option<Entity<DocView>> {
+        let shown = self.shown()?;
+        match self.view {
+            View::Pretty => shown.pretty.clone(),
+            View::Raw => shown.raw.clone(),
+            View::Headers | View::Timeline => None,
+        }
+    }
+
+    fn mask(&self, sent: &Sent, text: &str) -> String {
+        mask_secrets(text, &self.hidden(sent), MASK)
+    }
+
+    /// The response's headers, secrets hidden unless revealed.
+    fn headers(&self) -> Vec<(String, String)> {
+        let (Some(shown), Some(exchange)) = (self.shown(), self.exchange()) else {
+            return Vec::new();
+        };
+        exchange
+            .response()
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), self.mask(&shown.sent, value)))
+            .collect()
+    }
+
+    fn cookies(&self) -> Vec<SetCookie> {
+        let (Some(shown), Some(exchange)) = (self.shown(), self.exchange()) else {
+            return Vec::new();
+        };
+        cookies::set_by(exchange)
+            .into_iter()
+            .map(|mut c| {
+                c.value = self.mask(&shown.sent, &c.value);
+                c
+            })
+            .collect()
+    }
+
+    // ----- Copy, save, open -----
+
+    /// What Copy puts on the clipboard for the current tab: the whole body
+    /// (not cut where long lines are cut on screen), the raw messages or
+    /// the headers.
+    /// Whether the current tab has text to copy.
+    fn can_copy(&self) -> bool {
+        let Some(shown) = self.shown() else {
+            return false;
+        };
+        match self.view {
+            View::Pretty => shown.pretty.is_some() && shown.image.is_none(),
+            View::Raw => shown.raw.is_some(),
+            View::Headers => true,
+            View::Timeline => false,
+        }
+    }
+
+    pub fn copy_text(&self, cx: &App) -> Option<String> {
+        let shown = self.shown()?;
+        let exchange = self.exchange()?;
+        let response = exchange.response();
+        match self.view {
+            View::Pretty => response_text::pretty_text(
+                &response.body,
+                response.header("content-type"),
+                &self.hidden(&shown.sent),
+            )
+            .map(|(text, _)| text),
+            View::Raw => shown
+                .raw
+                .as_ref()
+                .map(|v| v.read(cx).doc().text().to_owned()),
+            View::Headers => Some(self.headers().into_iter().fold(
+                String::new(),
+                |mut text, (n, v)| {
+                    let _ = writeln!(text, "{n}: {v}");
+                    text
+                },
+            )),
+            View::Timeline => None,
+        }
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.copy_text(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.show_note("Copied", cx);
+        }
+    }
+
+    /// Asks where to save the body, as received (decoded, secrets and all).
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(exchange) = self.exchange() else {
+            return;
+        };
+        let response = exchange.response();
+        let body = response.body.clone();
+        let name = file_name(
+            &exchange.last().request.url,
+            response.header("content-type"),
+        );
+        let folder = downloads_folder();
+        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let written = cx
+                .background_spawn({
+                    let path = path.clone();
+                    async move { std::fs::write(&path, body) }
+                })
+                .await;
+            this.update(cx, |this, cx| match written {
+                Ok(()) => this.show_note(
+                    &format!("Saved to {}", crate::paths::display_path(&path)),
+                    cx,
+                ),
+                Err(err) => this.show_note(&format!("Couldn't save: {err}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes an HTML body to a file of Butter's and opens it in the
+    /// browser. The page may load what it links to, so this only happens
+    /// when asked.
+    fn open_in_browser(&mut self, cx: &mut Context<Self>) {
+        let Some(exchange) = self.exchange() else {
+            return;
+        };
+        let body = exchange.response().body.clone();
+        let Some(folder) = crate::paths::state_dir().map(|d| d.join("responses")) else {
+            return;
+        };
+        let written = (|| {
+            std::fs::create_dir_all(&folder)?;
+            remove_old_pages(&folder);
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
+            let path = folder.join(format!("response-{stamp}.html"));
+            std::fs::write(&path, body)?;
+            Ok::<PathBuf, std::io::Error>(path)
+        })();
+        match written {
+            Ok(path) => cx.open_with_system(&path),
+            Err(err) => self.show_note(&format!("Couldn't open it: {err}"), cx),
+        }
+    }
+
+    fn show_note(&mut self, note: &str, cx: &mut Context<Self>) {
+        self.note = Some(note.to_owned().into());
+        self.clear_note = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            this.update(cx, |this, cx| {
+                this.note = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    // ----- For tests -----
+
+    /// The summary line as text, such as `200 OK · 1.2 kB`.
     #[cfg(test)]
     pub fn summary(&self) -> String {
         match &self.state {
@@ -195,13 +397,13 @@ impl ResponsePanel {
 
     /// The lines a view shows.
     #[cfg(test)]
-    pub fn lines(&self, view: View) -> Vec<String> {
-        let State::Sent(shown) = &self.state else {
+    pub fn lines(&self, view: View, cx: &App) -> Vec<String> {
+        let Some(shown) = self.shown() else {
             return Vec::new();
         };
         let doc = match view {
-            View::Pretty => shown.pretty.clone().unwrap_or_default(),
-            View::Raw => shown.raw.clone(),
+            View::Pretty => shown.pretty.as_ref(),
+            View::Raw => shown.raw.as_ref(),
             View::Headers => {
                 return self
                     .headers()
@@ -209,40 +411,67 @@ impl ResponsePanel {
                     .map(|(n, v)| format!("{n}: {v}"))
                     .collect();
             }
+            View::Timeline => return self.timeline_rows(),
         };
+        let Some(doc) = doc else {
+            return Vec::new();
+        };
+        let doc = doc.read(cx).doc();
         (0..doc.len()).map(|ix| doc.line(ix).to_owned()).collect()
     }
 
     #[cfg(test)]
     pub fn warnings(&self) -> Vec<String> {
-        match &self.state {
-            State::Sent(shown) => shown.sent.warnings.clone(),
-            _ => Vec::new(),
-        }
+        self.shown()
+            .map_or_else(Vec::new, |s| s.sent.warnings.clone())
     }
 
-    /// The response's headers, secrets hidden unless revealed.
-    fn headers(&self) -> Vec<(String, String)> {
-        let State::Sent(shown) = &self.state else {
-            return Vec::new();
-        };
-        let Outcome::Response(exchange) = &shown.sent.outcome else {
-            return Vec::new();
-        };
-        exchange
-            .response()
-            .headers
-            .iter()
-            .map(|(name, value)| (name.clone(), self.mask(&shown.sent, value)))
+    #[cfg(test)]
+    pub fn cookie_names(&self) -> Vec<String> {
+        self.cookies()
+            .into_iter()
+            .map(|c| format!("{}={}", c.name, c.value))
             .collect()
     }
 
-    fn mask(&self, sent: &Sent, text: &str) -> String {
-        if self.reveal {
-            text.to_owned()
-        } else {
-            mask_secrets(text, &sent.secrets, MASK)
-        }
+    #[cfg(test)]
+    pub fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn text_view(&self) -> Option<Entity<DocView>> {
+        self.doc_view()
+    }
+
+    #[cfg(test)]
+    pub fn has_image(&self) -> bool {
+        self.shown().is_some_and(|s| s.image.is_some())
+    }
+
+    /// The timeline as text: one row per hop, then each phase of the last.
+    #[cfg(test)]
+    fn timeline_rows(&self) -> Vec<String> {
+        let Some(exchange) = self.exchange() else {
+            return Vec::new();
+        };
+        let mut rows: Vec<String> = exchange
+            .hops
+            .iter()
+            .map(|hop| {
+                format!(
+                    "{} {} {}",
+                    hop.request.method, hop.request.url, hop.response.status
+                )
+            })
+            .collect();
+        rows.extend(
+            phases(exchange.last())
+                .into_iter()
+                .map(|(name, d)| format!("{name} {}", format_duration(d))),
+        );
+        rows
     }
 
     // ----- Drawing -----
@@ -356,7 +585,7 @@ impl ResponsePanel {
                         .sent
                         .warnings
                         .iter()
-                        .map(|w| div().child(response_text_warning(w))),
+                        .map(|w| div().child(capitalized(w))),
                 )
                 .into_any_element(),
         )
@@ -368,7 +597,7 @@ impl ResponsePanel {
             Outcome::NotPrepared(message) => ("Not sent", message.clone(), 0),
             Outcome::NotSent(err) => (
                 error_title(err.kind),
-                self.mask(&shown.sent, &crate::engine::capitalized(&err.message)),
+                self.mask(&shown.sent, &capitalized(&err.message)),
                 err.hops.len(),
             ),
             Outcome::Response(_) => unreachable!("only failures are drawn here"),
@@ -395,6 +624,65 @@ impl ResponsePanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
         let headers = self.headers().len();
+        let is_html = self
+            .exchange()
+            .is_some_and(|e| response_text::is_html(e.response().header("content-type")));
+        let text_view = self.doc_view();
+        let colors = theme::colors(cx);
+        let tools = h_flex()
+            .gap_1()
+            .pr_2()
+            .children(self.note.clone().map(|note| {
+                div()
+                    .mr_1()
+                    .max_w(px(260.0))
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(colors.text_secondary)
+                    .child(note)
+            }))
+            .when_some(text_view, |tools, view| {
+                tools.child(
+                    Button::new("find")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::empty().path("icons/search.svg"))
+                        .tooltip_with_action("Find", &FindInText, Some(RESPONSE_TEXT))
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            view.update(cx, |v, cx| v.open_find(&FindInText, window, cx));
+                        }),
+                )
+            })
+            .when(self.can_copy(), |tools| {
+                tools.child(
+                    Button::new("copy-response")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Copy)
+                        .tooltip("Copy")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy(cx))),
+                )
+            })
+            .child(
+                Button::new("save-response")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::empty().path("icons/download.svg"))
+                    .tooltip("Save body to a file")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save(cx))),
+            )
+            .when(is_html, |tools| {
+                tools.child(
+                    Button::new("open-in-browser")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::empty().path("icons/external-link.svg"))
+                        .tooltip("Open in browser")
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.open_in_browser(cx)),
+                        ),
+                )
+            });
         TabBar::new("response-views")
             .underline()
             .px_3()
@@ -405,9 +693,11 @@ impl ResponsePanel {
                     View::Raw => "Raw".into(),
                     View::Headers if headers > 0 => format!("Headers {headers}").into(),
                     View::Headers => "Headers".into(),
+                    View::Timeline => "Timeline".into(),
                 };
                 Tab::new().label(label)
             }))
+            .suffix(tools)
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
                 this.view = View::ALL[*ix];
                 cx.notify();
@@ -426,92 +716,59 @@ impl ResponsePanel {
         if shown.building {
             return div().into_any_element();
         }
-        let Outcome::Response(exchange) = &shown.sent.outcome else {
+        let Some(exchange) = self.exchange() else {
             return div().into_any_element();
         };
         let response = exchange.response();
         match self.view {
-            View::Pretty => match &shown.pretty {
-                Some(doc) if doc.is_empty() => note("No body".to_owned()),
-                Some(doc) => self.render_doc(Arc::clone(doc), true),
-                None => note(format!(
+            View::Pretty => match (&shown.pretty, &shown.image) {
+                (_, Some(image)) => div()
+                    .size_full()
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        img(Arc::clone(image))
+                            .max_w_full()
+                            .max_h_full()
+                            .object_fit(ObjectFit::ScaleDown),
+                    )
+                    .into_any_element(),
+                (Some(view), None) if view.read(cx).doc().is_empty() => note("No body".to_owned()),
+                (Some(view), None) => view.clone().into_any_element(),
+                (None, None) => note(format!(
                     "{} of {}",
                     format_size(response.body.len()),
                     response.header("content-type").unwrap_or("binary data")
                 )),
             },
-            View::Raw => self.render_doc(Arc::clone(&shown.raw), false),
+            View::Raw => shown
+                .raw
+                .clone()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             View::Headers => self.render_headers(cx),
+            View::Timeline => Self::render_timeline(exchange, cx),
         }
-    }
-
-    /// Lines in a list that draws only those in view.
-    fn render_doc(&self, doc: Arc<Doc>, numbered: bool) -> AnyElement {
-        #[allow(clippy::cast_precision_loss)]
-        let gutter = if numbered {
-            px(doc.len().to_string().len() as f32 * 7.6 + 20.0)
-        } else {
-            px(12.0)
-        };
-        let widest = doc.widest;
-        let count = doc.len();
-        uniform_list("response-lines", count, move |range, _, cx| {
-            let theme = cx.theme();
-            let colors = theme::colors(cx);
-            range
-                .map(|ix| {
-                    let line: SharedString = doc.line(ix).to_owned().into();
-                    let row = h_flex()
-                        .h(px(LINE_HEIGHT))
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .child(
-                            div()
-                                .w(gutter)
-                                .flex_none()
-                                .pr_3()
-                                .text_right()
-                                .text_color(colors.text_secondary.opacity(0.7))
-                                .when(numbered, |d| d.child((ix + 1).to_string())),
-                        );
-                    if doc.is_heading(ix) {
-                        return row
-                            .child(
-                                div()
-                                    .font_family(theme.font_family.clone())
-                                    .text_size(px(12.0))
-                                    .font_semibold()
-                                    .text_color(colors.text_secondary)
-                                    .child(line),
-                            )
-                            .into_any_element();
-                    }
-                    let text = if doc.json {
-                        let highlights = response_text::json_spans(&line).into_iter().filter_map(
-                            |(range, kind)| {
-                                Some((range, theme.highlight_theme.style(kind.style_name())?))
-                            },
-                        );
-                        StyledText::new(line.clone()).with_highlights(highlights)
-                    } else {
-                        StyledText::new(line)
-                    };
-                    row.child(div().pr_4().child(text)).into_any_element()
-                })
-                .collect()
-        })
-        .with_width_from_item(Some(widest))
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .track_scroll(&self.scroll)
-        .size_full()
-        .py_1()
-        .font_family("JetBrains Mono")
-        .text_size(px(CODE_SIZE))
-        .into_any_element()
     }
 
     fn render_headers(&self, cx: &App) -> AnyElement {
         let colors = theme::colors(cx);
+        let row = |name: String, value: String| {
+            h_flex()
+                .items_start()
+                .gap_4()
+                .child(
+                    div()
+                        .w(px(200.0))
+                        .flex_none()
+                        .truncate()
+                        .text_color(colors.text_secondary)
+                        .child(name),
+                )
+                .child(div().flex_1().min_w_0().child(value))
+        };
+        let cookies = self.cookies();
         div()
             .id("response-headers")
             .size_full()
@@ -523,20 +780,46 @@ impl ResponsePanel {
                     .gap_1()
                     .font_family("JetBrains Mono")
                     .text_size(px(CODE_SIZE))
-                    .children(self.headers().into_iter().map(|(name, value)| {
-                        h_flex()
-                            .items_start()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .w(px(200.0))
-                                    .flex_none()
-                                    .truncate()
-                                    .text_color(colors.text_secondary)
-                                    .child(name),
-                            )
-                            .child(div().flex_1().min_w_0().child(value))
-                    })),
+                    .children(self.headers().into_iter().map(|(n, v)| row(n, v)))
+                    .when(!cookies.is_empty(), |list| {
+                        list.child(section_title("Cookies", cx))
+                            .children(cookies.into_iter().map(|c| {
+                                v_flex()
+                                    .gap_0p5()
+                                    .pb_1()
+                                    .child(row(c.name.clone(), c.value.clone()))
+                                    .child(
+                                        div()
+                                            .pl(px(216.0))
+                                            .text_size(px(11.5))
+                                            .text_color(colors.text_secondary)
+                                            .child(cookie_attributes(&c)),
+                                    )
+                            }))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_timeline(exchange: &Exchange, cx: &App) -> AnyElement {
+        div()
+            .id("response-timeline")
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                v_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .text_size(px(12.5))
+                    .when(exchange.hops.len() > 1, |list| {
+                        list.child(section_title("Redirects", cx))
+                            .children(timeline_redirects(exchange, cx))
+                    })
+                    .child(section_title("Timing", cx))
+                    .children(timeline_timing(exchange.last(), cx))
+                    .child(section_title("Connection", cx))
+                    .children(timeline_connection(exchange.last(), cx)),
             )
             .into_any_element()
     }
@@ -548,9 +831,307 @@ impl Default for ResponsePanel {
     }
 }
 
-/// Warnings come from the engine in lower case.
-fn response_text_warning(warning: &str) -> String {
-    crate::engine::capitalized(warning)
+/// One row per hop: its status, request and time.
+fn timeline_redirects(exchange: &Exchange, cx: &App) -> Vec<AnyElement> {
+    let colors = theme::colors(cx);
+    exchange
+        .hops
+        .iter()
+        .enumerate()
+        .map(|(n, hop)| {
+            h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(16.0))
+                        .text_color(colors.text_secondary)
+                        .child((n + 1).to_string()),
+                )
+                .child(
+                    div()
+                        .w(px(56.0))
+                        .flex_none()
+                        .font_family("JetBrains Mono")
+                        .text_color(status_color(hop.response.status, cx))
+                        .child(hop.response.status.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family("JetBrains Mono")
+                        .child(format!("{} {}", hop.request.method, hop.request.url)),
+                )
+                .child(
+                    div()
+                        .text_color(colors.text_secondary)
+                        .child(format_duration(hop.timing.total)),
+                )
+                .into_any_element()
+        })
+        .collect()
+}
+
+/// A row of the timeline: a dot, a name and a value.
+fn timeline_row(dot: Option<Hsla>, name: &str, value: impl IntoElement, cx: &App) -> AnyElement {
+    h_flex()
+        .gap_2()
+        .child(
+            div()
+                .size(px(8.0))
+                .rounded_full()
+                .when_some(dot, gpui::Styled::bg),
+        )
+        .child(
+            div()
+                .w(px(120.0))
+                .flex_none()
+                .text_color(theme::colors(cx).text_secondary)
+                .child(name.to_owned()),
+        )
+        .child(value)
+        .into_any_element()
+}
+
+/// A bar of where the time went, then each phase and the total.
+fn timeline_timing(hop: &Hop, cx: &App) -> Vec<AnyElement> {
+    let colors = theme::colors(cx);
+    let phases: Vec<(&str, Duration, Hsla)> = phases(hop)
+        .into_iter()
+        .zip(phase_colors(cx))
+        .map(|((name, d), color)| (name, d, color))
+        .collect();
+    // The bar shares out the measured phases; the total also holds time
+    // between them, such as reading headers.
+    let measured: f32 = phases.iter().map(|(_, d, _)| d.as_secs_f32()).sum();
+    let measured = measured.max(f32::EPSILON);
+    let bar = h_flex()
+        .h(px(8.0))
+        .w_full()
+        .rounded(px(3.0))
+        .overflow_hidden()
+        .bg(colors.raised)
+        .children(
+            phases
+                .iter()
+                .filter(|(_, d, _)| !too_short(*d))
+                .map(|(_, d, color)| {
+                    div()
+                        .h_full()
+                        .w(gpui::relative(d.as_secs_f32() / measured))
+                        .bg(*color)
+                }),
+        )
+        .into_any_element();
+    let mut rows = vec![bar];
+    for (name, duration, color) in &phases {
+        let value = div()
+            .font_family("JetBrains Mono")
+            .when(too_short(*duration), |d| {
+                d.text_color(colors.text_secondary)
+            })
+            .child(if too_short(*duration) {
+                "—".to_owned()
+            } else {
+                format_duration(*duration)
+            });
+        rows.push(timeline_row(Some(*color), name, value, cx));
+    }
+    let total = div()
+        .font_family("JetBrains Mono")
+        .font_semibold()
+        .child(format_duration(hop.timing.total));
+    rows.push(timeline_row(None, "Total", total, cx));
+    rows
+}
+
+/// The protocol, the addresses and, over TLS, what was agreed.
+fn timeline_connection(hop: &Hop, cx: &App) -> Vec<AnyElement> {
+    let mut facts: Vec<(&str, String)> = vec![
+        ("Protocol", hop.response.version.clone()),
+        ("Remote address", hop.connection.remote.to_string()),
+        ("Local address", hop.connection.local.to_string()),
+    ];
+    if let Some(tls) = &hop.connection.tls {
+        facts.push(("TLS", tls.version.clone()));
+        facts.push(("Cipher", tls.cipher.clone()));
+        if let Some(alpn) = &tls.alpn {
+            facts.push(("ALPN", alpn.clone()));
+        }
+        facts.push((
+            "Certificates",
+            if tls.insecure {
+                "Not checked".to_owned()
+            } else {
+                crate::workspace::plural(tls.certificates.len(), "certificate", "certificates")
+            },
+        ));
+    }
+    facts
+        .into_iter()
+        .map(|(name, value)| {
+            timeline_row(
+                None,
+                name,
+                div().font_family("JetBrains Mono").child(value),
+                cx,
+            )
+        })
+        .collect()
+}
+
+/// Under a microsecond: a phase that didn't happen, such as looking up
+/// an IP address.
+fn too_short(d: Duration) -> bool {
+    d < Duration::from_micros(1)
+}
+
+/// Where one hop's time went.
+fn phases(hop: &Hop) -> [(&'static str, Duration); 6] {
+    let t = &hop.timing;
+    [
+        ("DNS lookup", t.dns),
+        ("Connect", t.connect),
+        ("TLS handshake", t.tls),
+        ("Send", t.send),
+        ("Wait", t.wait),
+        ("Download", t.download),
+    ]
+}
+
+/// The colours of the phases, in the same order.
+fn phase_colors(cx: &App) -> [Hsla; 6] {
+    let c = theme::colors(cx);
+    [
+        c.timing_dns,
+        c.timing_connect,
+        c.timing_tls,
+        c.text_secondary,
+        c.timing_wait,
+        c.timing_download,
+    ]
+}
+
+fn section_title(title: &str, cx: &App) -> impl IntoElement {
+    div()
+        .pt_3()
+        .pb_1()
+        .font_family(cx.theme().font_family.clone())
+        .text_size(px(12.0))
+        .font_semibold()
+        .text_color(theme::colors(cx).text_secondary)
+        .child(title.to_owned())
+}
+
+/// `Domain .example.com · Path / · Max-Age 3600 · Secure · HttpOnly`
+fn cookie_attributes(c: &SetCookie) -> String {
+    let mut parts = Vec::new();
+    for (name, value) in [
+        ("Domain", &c.domain),
+        ("Path", &c.path),
+        ("Expires", &c.expires),
+        ("Max-Age", &c.max_age),
+        ("SameSite", &c.same_site),
+    ] {
+        if let Some(value) = value {
+            parts.push(format!("{name} {value}"));
+        }
+    }
+    if c.secure {
+        parts.push("Secure".to_owned());
+    }
+    if c.http_only {
+        parts.push("HttpOnly".to_owned());
+    }
+    if parts.is_empty() {
+        "Session cookie".to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// The body as a picture, when its content type says it is one gpui draws.
+fn image_of(exchange: &Exchange) -> Option<Arc<Image>> {
+    let response = exchange.response();
+    let content_type = response.header("content-type")?.to_ascii_lowercase();
+    let format = match content_type.split(';').next()?.trim() {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
+        "image/webp" => ImageFormat::Webp,
+        "image/gif" => ImageFormat::Gif,
+        "image/svg+xml" => ImageFormat::Svg,
+        "image/bmp" => ImageFormat::Bmp,
+        "image/tiff" => ImageFormat::Tiff,
+        _ => return None,
+    };
+    (!response.body.is_empty()).then(|| Arc::new(Image::from_bytes(format, response.body.clone())))
+}
+
+/// A name to save a body as: the URL's last part, with an extension that
+/// fits the content type when it has none.
+fn file_name(url: &str, content_type: Option<&str>) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let path = path.split_once("://").map_or(path, |(_, rest)| rest);
+    let last = path
+        .split_once('/')
+        .and_then(|(_, p)| p.rsplit('/').find(|s| !s.is_empty()))
+        .unwrap_or("response");
+    let last: String = last
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if last.contains('.') {
+        return last;
+    }
+    let mime = content_type
+        .and_then(|t| t.split(';').next())
+        .map_or_else(String::new, |t| t.trim().to_ascii_lowercase());
+    let extension = match mime.as_str() {
+        m if m.ends_with("json") => "json",
+        "text/html" => "html",
+        m if m.ends_with("xml") => "xml",
+        "text/plain" => "txt",
+        "text/csv" => "csv",
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        "application/pdf" => "pdf",
+        _ => "bin",
+    };
+    format!("{last}.{extension}")
+}
+
+/// `~/Downloads` when there is one, else the home folder.
+fn downloads_folder() -> PathBuf {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let downloads = home.join("Downloads");
+    if downloads.is_dir() { downloads } else { home }
+}
+
+/// Pages opened in the browser before today are no longer needed.
+fn remove_old_pages(folder: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    let day = Duration::from_hours(24);
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > day));
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// `200 OK`, or `200` in HTTP/2, which has no reason phrases.
@@ -635,4 +1216,41 @@ impl Render for ResponsePanel {
 /// Such as `0.4 s`, for a count that ticks up.
 fn format_seconds(d: Duration) -> String {
     format!("{:.1} s", d.as_secs_f64())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_files_are_named_after_the_url() {
+        assert_eq!(
+            file_name("https://x.io/api/orders?page=2", Some("application/json")),
+            "orders.json"
+        );
+        assert_eq!(
+            file_name("https://x.io/files/report.pdf", Some("application/pdf")),
+            "report.pdf"
+        );
+        assert_eq!(
+            file_name("https://x.io/", Some("text/html; charset=utf-8")),
+            "response.html"
+        );
+        assert_eq!(file_name("https://x.io", None), "response.bin");
+        assert_eq!(
+            file_name("https://x.io/a b:c", Some("text/plain")),
+            "a-b-c.txt"
+        );
+    }
+
+    #[test]
+    fn cookie_attributes_read_as_a_line() {
+        let c = cookies::parse_set_cookie("sid=1; Path=/; Max-Age=60; Secure; HttpOnly").unwrap();
+        assert_eq!(
+            cookie_attributes(&c),
+            "Path / · Max-Age 60 · Secure · HttpOnly"
+        );
+        let c = cookies::parse_set_cookie("pref=x").unwrap();
+        assert_eq!(cookie_attributes(&c), "Session cookie");
+    }
 }
