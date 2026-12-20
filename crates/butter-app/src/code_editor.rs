@@ -109,7 +109,9 @@ impl CodeEditor {
             }));
             (scope, colours)
         });
-        let vim = vim_mode::is_on(cx).then(|| {
+        // Every editor has Vim's state, so Vim keys can be switched on and
+        // off while editors are open.
+        let vim = Some({
             let focus = state.focus_handle(cx);
             subscriptions.push(cx.on_focus_in(&focus, window, |this, window, cx| {
                 this.show_vim(window, cx);
@@ -140,10 +142,12 @@ impl CodeEditor {
 
     /// Whether typing goes to the editor: in insert mode, or with Vim keys
     /// off.
-    pub fn is_typing(&self) -> bool {
-        self.vim
-            .as_ref()
-            .is_none_or(|v| matches!(v.vim.mode(), Mode::Insert | Mode::Replace))
+    pub fn is_typing(&self, cx: &App) -> bool {
+        !vim_mode::is_on(cx)
+            || self
+                .vim
+                .as_ref()
+                .is_none_or(|v| matches!(v.vim.mode(), Mode::Insert | Mode::Replace))
     }
 
     /// Handles a key with Vim. False when the editor should have it, as
@@ -206,7 +210,10 @@ impl CodeEditor {
     /// Ends typing when the editor loses focus, so what was typed is one
     /// change to undo, as when Escape is pressed.
     fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_typing() {
+        if !vim_mode::is_on(cx) {
+            return;
+        }
+        if !self.is_typing(cx) {
             self.show_vim(window, cx);
             return;
         }
@@ -229,8 +236,28 @@ impl CodeEditor {
         self.show_vim(window, cx);
     }
 
+    /// Vim keys were switched on or off: start afresh in normal mode, or
+    /// take away what Vim draws.
+    pub fn vim_switched(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let state = self.state.read(cx);
+            (state.value().to_string(), state.cursor())
+        };
+        let Some(vim) = &mut self.vim else { return };
+        vim.vim = Vim::new();
+        vim.vim.start(&Buffer::new(text, cursor));
+        if !vim_mode::is_on(cx) {
+            vim.marks.set(Vec::new(), cx);
+            vim_mode::show(cx.entity_id(), None, cx);
+        }
+        cx.notify();
+    }
+
     /// Draws the block caret, the selection and the search matches.
     fn show_vim(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !vim_mode::is_on(cx) {
+            return;
+        }
         let Some(vim) = &self.vim else { return };
         let (text, cursor, focused) = {
             let state = self.state.read(cx);

@@ -1,20 +1,31 @@
-//! Butter's theme: gpui-component's colours for the widgets, plus Butter's
-//! own (method badges, variables, statuses, timings) for everything else.
+//! Themes: gpui-component's colours for the widgets, plus Butter's own
+//! (method badges, variables, statuses, timings) for everything else.
 //!
 //! A theme file holds a light and a dark variant. The appearance setting picks
 //! one, or follows the desktop's preference when set to System.
+//!
+//! Butter comes with a few themes, Butter first. More can be added as JSON
+//! files in the `themes` folder of Butter's settings folder. Such a file only
+//! needs what differs from Butter: everything it leaves out, a whole variant
+//! included, is taken from the Butter theme.
 
 use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow};
 use butter_core::model::Method;
-use gpui::{App, Global, Hsla, Rgba, Window, WindowAppearance};
+use gpui::{App, Global, Hsla, Rgba, SharedString, Window, WindowAppearance};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 use serde::Deserialize;
+use serde_json::Value;
 
-use crate::assets::BUTTER_THEME;
+use crate::assets::{BUILT_IN_THEMES, BUTTER_THEME};
 use crate::settings::Appearance;
+
+/// The theme used when the settings name none, or one that isn't there.
+pub const DEFAULT_THEME: &str = "Butter";
 
 /// Butter's colours beyond gpui-component's, for the active variant.
 #[derive(Debug, Clone, Copy)]
@@ -102,17 +113,60 @@ impl Colors {
     }
 }
 
+/// The colours a theme's sample is drawn with, in the settings.
+#[derive(Debug, Clone, Copy)]
+pub struct Preview {
+    pub background: Hsla,
+    pub panel: Hsla,
+    pub border: Hsla,
+    pub foreground: Hsla,
+    pub secondary: Hsla,
+    pub accent: Hsla,
+    pub selected: Hsla,
+    pub method_get: Hsla,
+    pub method_post: Hsla,
+    pub string: Hsla,
+    pub keyword: Hsla,
+}
+
 /// One variant of a theme: the widget colours and Butter's own.
 #[derive(Clone)]
 struct Variant {
     config: Rc<ThemeConfig>,
     colors: Colors,
+    preview: Preview,
 }
 
-/// The light and dark variants of the active theme.
-struct Themes {
+/// A theme: its name and its light and dark variants.
+#[derive(Clone)]
+pub struct Family {
+    pub name: SharedString,
+    /// The file it was read from, for themes of the user's own.
+    pub file: Option<PathBuf>,
     light: Variant,
     dark: Variant,
+}
+
+impl Family {
+    pub fn preview(&self, dark: bool) -> &Preview {
+        if dark {
+            &self.dark.preview
+        } else {
+            &self.light.preview
+        }
+    }
+
+    fn variant(&self, dark: bool) -> &Variant {
+        if dark { &self.dark } else { &self.light }
+    }
+}
+
+/// Every theme there is, and the one in use.
+struct Themes {
+    families: Vec<Family>,
+    active: usize,
+    /// Theme files of the user's that couldn't be used.
+    problems: Vec<String>,
 }
 
 impl Global for Themes {}
@@ -130,9 +184,15 @@ struct ButterPart {
 }
 
 /// Reads a theme file into its light and dark variants.
+#[cfg(test)]
 fn parse(json: &str) -> Result<(Variant, Variant)> {
-    let set: ThemeSet = serde_json::from_str(json).context("theme file")?;
-    let parts: ButterParts = serde_json::from_str(json).context("theme file")?;
+    let value: Value = serde_json::from_str(json).context("theme file")?;
+    parse_value(&value)
+}
+
+fn parse_value(value: &Value) -> Result<(Variant, Variant)> {
+    let set: ThemeSet = serde_json::from_value(value.clone()).context("theme file")?;
+    let parts: ButterParts = serde_json::from_value(value.clone()).context("theme file")?;
     let variant = |mode: ThemeMode| -> Result<Variant> {
         let config = set
             .themes
@@ -146,24 +206,222 @@ fn parse(json: &str) -> Result<(Variant, Variant)> {
             .ok_or_else(|| anyhow!("no {} variant", mode.name()))?;
         let colors =
             Colors::from_map(&part.butter).with_context(|| format!("{} variant", mode.name()))?;
+        let raw = value["themes"]
+            .as_array()
+            .and_then(|v| v.iter().find(|t| t["mode"] == mode.name()))
+            .ok_or_else(|| anyhow!("no {} variant", mode.name()))?;
+        let preview =
+            preview_of(raw, &colors).with_context(|| format!("{} variant", mode.name()))?;
         Ok(Variant {
             config: Rc::new(config.clone()),
             colors,
+            preview,
         })
     };
     Ok((variant(ThemeMode::Light)?, variant(ThemeMode::Dark)?))
 }
 
-/// Installs the Butter theme. Call once, after `gpui_component::init`.
+/// The colours of a variant's sample, from the variant as written.
+fn preview_of(raw: &Value, colors: &Colors) -> Result<Preview> {
+    let colour = |path: &[&str]| -> Result<Hsla> {
+        let mut at = raw;
+        for key in path {
+            at = &at[*key];
+        }
+        let hex = at
+            .as_str()
+            .ok_or_else(|| anyhow!("missing colour \"{}\"", path.join(".")))?;
+        let rgba = Rgba::try_from(hex)
+            .map_err(|_| anyhow!("\"{}\": {hex} is not a colour", path.join(".")))?;
+        Ok(rgba.into())
+    };
+    Ok(Preview {
+        background: colour(&["colors", "background"])?,
+        panel: colors.panel,
+        border: colour(&["colors", "border"])?,
+        foreground: colour(&["colors", "foreground"])?,
+        secondary: colors.text_secondary,
+        accent: colour(&["colors", "primary.background"])?,
+        selected: colors.selected,
+        method_get: colors.method_get,
+        method_post: colors.method_post,
+        string: colour(&["highlight", "syntax", "string", "color"])?,
+        keyword: colour(&["highlight", "syntax", "keyword", "color"])?,
+    })
+}
+
+/// `over` laid over `base`: objects are merged key by key, anything else in
+/// `over` replaces what `base` has.
+fn merge(base: &mut Value, over: &Value) {
+    match (base, over) {
+        (Value::Object(base), Value::Object(over)) => {
+            for (key, value) in over {
+                match base.get_mut(key) {
+                    Some(old) => merge(old, value),
+                    None => {
+                        base.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (base, over) => *base = over.clone(),
+    }
+}
+
+/// A theme from its file, with what the file leaves out taken from `base`
+/// (the Butter theme): colours, settings and whole variants.
+fn family(json: &str, base: &Value, file: Option<PathBuf>) -> Result<Family> {
+    let value: Value = serde_json::from_str(json)?;
+    let name = value["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| anyhow!("the theme has no \"name\""))?
+        .to_owned();
+    let own = value["themes"].as_array().cloned().unwrap_or_default();
+    let mut themes = Vec::new();
+    for mode in ["light", "dark"] {
+        let mut variant = base["themes"]
+            .as_array()
+            .and_then(|v| v.iter().find(|t| t["mode"] == mode))
+            .cloned()
+            .ok_or_else(|| anyhow!("the base theme has no {mode} variant"))?;
+        variant["name"] = Value::from(format!(
+            "{name} {}",
+            if mode == "dark" { "Dark" } else { "Light" }
+        ));
+        variant["is_default"] = Value::Bool(false);
+        if let Some(over) = own.iter().find(|t| t["mode"] == mode) {
+            merge(&mut variant, over);
+        }
+        themes.push(variant);
+    }
+    let merged = serde_json::json!({ "name": name, "themes": themes });
+    let (light, dark) = parse_value(&merged)?;
+    Ok(Family {
+        name: name.into(),
+        file,
+        light,
+        dark,
+    })
+}
+
+/// Installs the built-in themes, with Butter in use. Call once, after
+/// `gpui_component::init`.
 pub fn init(cx: &mut App) -> Result<()> {
-    let (light, dark) = parse(BUTTER_THEME)?;
+    let base: Value = serde_json::from_str(BUTTER_THEME).context("the Butter theme")?;
+    let families = BUILT_IN_THEMES
+        .iter()
+        .map(|json| family(json, &base, None))
+        .collect::<Result<Vec<_>>>()?;
+    let butter = &families[0];
     Theme::update(cx, |theme| {
-        theme.light_theme = light.config.clone();
-        theme.dark_theme = dark.config.clone();
+        theme.light_theme = butter.light.config.clone();
+        theme.dark_theme = butter.dark.config.clone();
     });
-    cx.set_global(dark.colors);
-    cx.set_global(Themes { light, dark });
+    cx.set_global(butter.dark.colors);
+    cx.set_global(Themes {
+        families,
+        active: 0,
+        problems: Vec::new(),
+    });
     Ok(())
+}
+
+/// The user's own themes folder.
+pub fn user_dir() -> Option<PathBuf> {
+    crate::paths::config_dir().map(|d| d.join("themes"))
+}
+
+/// Reads the themes in `dir` (the user's own), replacing any read before.
+/// A file that can't be used is noted, and the rest still load.
+pub fn load_user_themes(dir: &Path, cx: &mut App) {
+    let base: Value = match serde_json::from_str(BUTTER_THEME) {
+        Ok(base) => base,
+        Err(_) => return,
+    };
+    let active = active_name(cx);
+    let mut files: Vec<PathBuf> = fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json") && p.is_file())
+            .collect()
+    });
+    files.sort();
+    let themes = cx.global_mut::<Themes>();
+    themes.families.retain(|f| f.file.is_none());
+    themes.problems.clear();
+    for file in files {
+        let shown = file
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let result = fs::read_to_string(&file)
+            .map_err(anyhow::Error::from)
+            .and_then(|json| family(&json, &base, Some(file.clone())));
+        match result {
+            Ok(family) => {
+                let taken = themes
+                    .families
+                    .iter()
+                    .any(|f| f.name.eq_ignore_ascii_case(&family.name));
+                if taken {
+                    themes.problems.push(format!(
+                        "{shown}: there is already a theme named “{}”",
+                        family.name
+                    ));
+                } else {
+                    themes.families.push(family);
+                }
+            }
+            Err(err) => themes.problems.push(format!("{shown}: {err:#}")),
+        }
+    }
+    // The theme in use may have moved, or be gone.
+    themes.active = themes
+        .families
+        .iter()
+        .position(|f| f.name == active)
+        .unwrap_or(0);
+}
+
+/// Every theme, built-in ones first.
+pub fn families(cx: &App) -> &[Family] {
+    &cx.global::<Themes>().families
+}
+
+/// Theme files of the user's that couldn't be used, with why.
+pub fn problems(cx: &App) -> &[String] {
+    &cx.global::<Themes>().problems
+}
+
+/// The name of the theme in use.
+pub fn active_name(cx: &App) -> SharedString {
+    let themes = cx.global::<Themes>();
+    themes.families[themes.active].name.clone()
+}
+
+/// Puts the theme named `name` (letter case ignored) in use; call
+/// [`apply`] after. Returns false, changing nothing, when there is none.
+pub fn select(name: &str, cx: &mut App) -> bool {
+    let themes = cx.global::<Themes>();
+    let Some(ix) = themes
+        .families
+        .iter()
+        .position(|f| f.name.eq_ignore_ascii_case(name))
+    else {
+        return false;
+    };
+    let (light, dark) = {
+        let family = &themes.families[ix];
+        (family.light.config.clone(), family.dark.config.clone())
+    };
+    cx.global_mut::<Themes>().active = ix;
+    Theme::update(cx, |theme| {
+        theme.light_theme = light;
+        theme.dark_theme = dark;
+    });
+    true
 }
 
 /// The mode an appearance setting means on a desktop that prefers `system`.
@@ -180,11 +438,9 @@ pub fn apply(appearance: Appearance, window: &mut Window, cx: &mut App) {
     let mode = resolve(appearance, window.appearance());
     let colors = {
         let themes = cx.global::<Themes>();
-        if mode.is_dark() {
-            themes.dark.colors
-        } else {
-            themes.light.colors
-        }
+        themes.families[themes.active]
+            .variant(mode.is_dark())
+            .colors
     };
     cx.set_global(colors);
     Theme::change(mode, Some(window), cx);
@@ -213,6 +469,54 @@ mod tests {
         let accent = Rgba::try_from("#F5C84C").unwrap();
         assert_eq!(dark.colors.accent_text, Hsla::from(accent));
         assert_ne!(light.colors.accent_text, dark.colors.accent_text);
+    }
+
+    fn butter_base() -> Value {
+        serde_json::from_str(BUTTER_THEME).unwrap()
+    }
+
+    #[test]
+    fn every_built_in_theme_loads_with_its_own_name() {
+        let base = butter_base();
+        let names: Vec<String> = BUILT_IN_THEMES
+            .iter()
+            .map(|json| family(json, &base, None).unwrap().name.to_string())
+            .collect();
+        assert_eq!(names, ["Butter", "Slate", "Sage", "Plum"]);
+    }
+
+    #[test]
+    fn a_user_theme_needs_only_what_differs() {
+        let json = r##"{
+            "name": "Harbour",
+            "themes": [{ "mode": "dark", "colors": { "primary.background": "#3FA9F5" } }]
+        }"##;
+        let base = butter_base();
+        let theme = family(json, &base, Some(PathBuf::from("harbour.json"))).unwrap();
+        let butter = family(BUTTER_THEME, &base, None).unwrap();
+        let blue: Hsla = Rgba::try_from("#3FA9F5").unwrap().into();
+        assert_eq!(theme.preview(true).accent, blue);
+        // Everything else, the light variant included, is Butter's.
+        assert_eq!(
+            theme.preview(true).background,
+            butter.preview(true).background
+        );
+        assert_eq!(theme.preview(false).accent, butter.preview(false).accent);
+        assert_eq!(theme.dark.config.name.as_ref(), "Harbour Dark");
+    }
+
+    #[test]
+    fn a_user_theme_without_a_name_is_refused() {
+        let err = family(r#"{ "themes": [] }"#, &butter_base(), None)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("name"), "{err}");
+        let err = family(
+            r#"{ "name": "X", "themes": [{ "mode": "dark", "colors": { "border": "blue" } }] }"#,
+            &butter_base(),
+            None,
+        );
+        assert!(err.is_err());
     }
 
     #[test]

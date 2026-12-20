@@ -22,7 +22,7 @@ use notify::Watcher as _;
 use crate::actions::{
     self, ChooseEnvironment, CloseTab, CollectionSettings, CycleAppearance, EditEnvironments,
     FocusUrl, GoBack, GoForward, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection,
-    PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest, ToggleSidebar,
+    OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -31,6 +31,7 @@ use crate::paths::display_path;
 use crate::recent::Recent;
 use crate::session::{Session, SessionEvent};
 use crate::settings::{Appearance, Settings};
+use crate::settings_dialog::{Change, Section, SettingsDialog, SettingsDialogEvent};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
 use crate::vim_mode;
@@ -78,6 +79,8 @@ pub struct Workspace {
     notice: Option<SharedString>,
     /// Counts opens, so a slow open that finishes after a newer one is ignored.
     open_generation: u64,
+    /// The Settings dialog, while open.
+    settings_dialog: Option<(Entity<SettingsDialog>, Subscription)>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -105,6 +108,7 @@ impl Workspace {
             sidebar_open: true,
             notice: notice.map(Into::into),
             open_generation: 0,
+            settings_dialog: None,
             focus,
             _subscriptions: vec![follow_desktop, vim_mode::observe(cx)],
         };
@@ -574,6 +578,86 @@ impl Workspace {
         open.env_editor = Some((editor, subscription));
     }
 
+    fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Section::Appearance, window, cx);
+    }
+
+    /// Opens the Settings dialog at `section`, unless it is open.
+    pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_dialog.is_some() {
+            return;
+        }
+        let dialog = crate::settings_dialog::open_dialog(&self.settings, section, window, cx);
+        let subscription =
+            cx.subscribe_in(
+                &dialog,
+                window,
+                |this, dialog, event, window, cx| match event {
+                    SettingsDialogEvent::Changed(change) => {
+                        let error = this.apply_change(change, window, cx);
+                        dialog.update(cx, |dialog, cx| dialog.set_error(error, cx));
+                    }
+                    SettingsDialogEvent::Close | SettingsDialogEvent::Quit => {
+                        this.settings_dialog = None;
+                        window.close_dialog(cx);
+                        window.focus(&this.focus, cx);
+                        if matches!(event, SettingsDialogEvent::Quit) {
+                            this.on_quit(&Quit, window, cx);
+                        }
+                    }
+                },
+            );
+        self.settings_dialog = Some((dialog, subscription));
+    }
+
+    /// Applies a setting changed in the Settings dialog and saves the
+    /// settings. Returns why, if they couldn't be saved.
+    fn apply_change(
+        &mut self,
+        change: &Change,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        match change {
+            Change::Theme(name) => {
+                if theme::select(name, cx) {
+                    self.settings.theme = name.to_string();
+                    theme::apply(self.settings.appearance, window, cx);
+                }
+            }
+            Change::Appearance(appearance) => {
+                self.settings.appearance = *appearance;
+                theme::apply(*appearance, window, cx);
+            }
+            Change::TabMode(mode) => {
+                self.settings.tab_mode = *mode;
+                if let Screen::Collection(open) = &self.screen {
+                    open.editor
+                        .update(cx, |editor, cx| editor.set_mode(*mode, cx));
+                }
+            }
+            Change::VimMode(on) => {
+                self.settings.vim_mode = *on;
+                vim_mode::set_on(*on, cx);
+            }
+        }
+        cx.notify();
+        self.settings
+            .save()
+            .err()
+            .map(|err| format!("Couldn't save the settings: {err}"))
+    }
+
+    fn settings_button() -> Button {
+        Button::new("settings")
+            .ghost()
+            .icon(Icon::empty().path("icons/settings.svg"))
+            .tooltip_with_action("Settings", &OpenSettings, Some(actions::WORKSPACE))
+            .on_click(|_: &ClickEvent, window, cx| {
+                window.dispatch_action(Box::new(OpenSettings), cx);
+            })
+    }
+
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
@@ -900,7 +984,8 @@ impl Workspace {
                         window.dispatch_action(Box::new(OpenCollection), cx);
                     }),
             )
-            .child(self.appearance_button());
+            .child(self.appearance_button())
+            .child(Self::settings_button());
 
         let main = v_flex()
             .flex_1()
@@ -1043,7 +1128,8 @@ impl Render for Workspace {
                         .flex_none()
                         .justify_end()
                         .p_2()
-                        .child(self.appearance_button()),
+                        .child(self.appearance_button())
+                        .child(Self::settings_button()),
                 )
                 .child(div().flex_1().min_h_0().child(self.render_start(cx)))
                 .into_any_element(),
@@ -1055,6 +1141,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_collection))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_cycle_appearance))
+            .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_new_request))
             .on_action(cx.listener(Self::on_new_folder))
             .on_action(cx.listener(Self::on_save))

@@ -71,8 +71,10 @@ impl fmt::Display for SettingsError {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Settings {
+    /// The theme's name.
+    pub theme: String,
     pub appearance: Appearance,
     pub tab_mode: TabMode,
     /// Vim keys in the code editors.
@@ -83,6 +85,20 @@ pub struct Settings {
     raw: Map<String, Value>,
     /// False when the file exists but couldn't be read: it is left alone.
     writable: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: crate::theme::DEFAULT_THEME.to_owned(),
+            appearance: Appearance::default(),
+            tab_mode: TabMode::default(),
+            vim_mode: false,
+            path: None,
+            raw: Map::new(),
+            writable: false,
+        }
+    }
 }
 
 impl Settings {
@@ -115,6 +131,13 @@ impl Settings {
             Err(err) => return (settings.read_only(), Some(error(path, err.to_string()))),
         };
         let mut problems = Vec::new();
+        read_key(
+            &raw,
+            "theme",
+            "a theme's name",
+            &mut settings.theme,
+            &mut problems,
+        );
         read_key(
             &raw,
             "appearance",
@@ -151,6 +174,8 @@ impl Settings {
         let Some(path) = self.path.as_ref().filter(|_| self.writable) else {
             return Ok(());
         };
+        self.raw
+            .insert("theme".to_owned(), Value::String(self.theme.clone()));
         self.raw.insert(
             "appearance".to_owned(),
             serde_json::to_value(self.appearance).map_err(io::Error::other)?,
@@ -213,7 +238,7 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false\n}\n"
+            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false\n}\n"
         );
     }
 

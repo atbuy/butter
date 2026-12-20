@@ -12,6 +12,7 @@ mod engine;
 mod env_editor;
 mod env_switcher;
 mod headers;
+mod keymap;
 mod kv_table;
 mod new_collection;
 mod paths;
@@ -21,6 +22,7 @@ mod response_panel;
 mod response_text;
 mod session;
 mod settings;
+mod settings_dialog;
 mod settings_view;
 mod sidebar;
 mod theme;
@@ -105,7 +107,13 @@ fn main() -> ExitCode {
     let open = open.map(|p| std::path::absolute(&p).unwrap_or(p));
 
     let (settings, settings_problem) = Settings::load();
-    if let Some(problem) = &settings_problem {
+    let (keys, keys_problem) = keymap::UserKeys::load();
+    let mut problems: Vec<String> = [settings_problem, keys_problem]
+        .into_iter()
+        .flatten()
+        .map(|p| p.to_string())
+        .collect();
+    for problem in &problems {
         eprintln!("warning: {problem}");
     }
 
@@ -121,6 +129,20 @@ fn main() -> ExitCode {
                 cx.quit();
                 return;
             }
+            if let Some(dir) = theme::user_dir() {
+                theme::load_user_themes(&dir, cx);
+            }
+            for problem in theme::problems(cx) {
+                eprintln!("warning: theme {problem}");
+            }
+            if !theme::select(&settings.theme, cx) {
+                problems.push(format!(
+                    "There is no theme named “{}”; using {}.",
+                    settings.theme,
+                    theme::DEFAULT_THEME
+                ));
+            }
+            cx.set_global(keys);
             actions::init(cx);
             vim_mode::init(settings.vim_mode, cx);
             cx.on_window_closed(|cx, _| {
@@ -129,7 +151,8 @@ fn main() -> ExitCode {
                 }
             })
             .detach();
-            open_window(settings, settings_problem.map(|p| p.to_string()), open, cx);
+            let notice = (!problems.is_empty()).then(|| problems.join("\n"));
+            open_window(settings, notice, open, cx);
         });
     ExitCode::SUCCESS
 }

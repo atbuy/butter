@@ -195,6 +195,25 @@ impl Editor {
         }
     }
 
+    /// Changes how requests open, keeping what is open: previews become
+    /// tabs unless previews are on, and without tabs only the request shown
+    /// and those with unsaved edits stay.
+    pub fn set_mode(&mut self, mode: TabMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        if mode != TabMode::Preview {
+            for tab in &mut self.tabs {
+                tab.preview = false;
+            }
+        }
+        if mode == TabMode::None {
+            self.drop_hidden_clean(cx);
+        }
+        cx.notify();
+    }
+
     fn position(&self, path: &Path, cx: &App) -> Option<usize> {
         self.tabs.iter().position(|t| t.view.path(cx) == path)
     }

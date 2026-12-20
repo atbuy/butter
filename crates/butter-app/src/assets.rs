@@ -11,6 +11,14 @@ use gpui::{App, AssetSource, SharedString};
 /// own colours under `butter`.
 pub const BUTTER_THEME: &str = include_str!("../assets/themes/butter.json");
 
+/// The themes that come with Butter, Butter first.
+pub const BUILT_IN_THEMES: &[&str] = &[
+    BUTTER_THEME,
+    include_str!("../assets/themes/slate.json"),
+    include_str!("../assets/themes/sage.json"),
+    include_str!("../assets/themes/plum.json"),
+];
+
 /// The UI font and the code font.
 const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/inter/Inter-Regular.ttf"),
@@ -60,6 +68,30 @@ const FILES: &[(&str, &[u8])] = &[
     (
         "icons/chevron-down.svg",
         include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "icons/palette.svg",
+        include_bytes!("../assets/icons/palette.svg"),
+    ),
+    (
+        "icons/panel-top.svg",
+        include_bytes!("../assets/icons/panel-top.svg"),
+    ),
+    (
+        "icons/keyboard.svg",
+        include_bytes!("../assets/icons/keyboard.svg"),
+    ),
+    (
+        "icons/refresh-cw.svg",
+        include_bytes!("../assets/icons/refresh-cw.svg"),
+    ),
+    (
+        "icons/settings.svg",
+        include_bytes!("../assets/icons/settings.svg"),
+    ),
+    (
+        "icons/rotate-ccw.svg",
+        include_bytes!("../assets/icons/rotate-ccw.svg"),
     ),
     ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
     (

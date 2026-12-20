@@ -2,7 +2,7 @@
 //! the same thing can be bound to a key, a button or (later) the command
 //! palette, and keys can be remapped in one place.
 
-use gpui::{App, KeyBinding, actions};
+use gpui::{App, actions};
 
 actions!(
     butter,
@@ -71,6 +71,8 @@ actions!(
         ChooseEnvironment,
         /// Edit the collection's environments and their variables.
         EditEnvironments,
+        /// Open Butter's settings.
+        OpenSettings,
         /// Close the dialog, asking first about unsaved edits.
         CloseDialog,
         /// Search the response text being shown.
@@ -99,59 +101,14 @@ pub const WORKSPACE: &str = "Workspace";
 pub const SIDEBAR: &str = "Sidebar";
 /// The key context of the Environments dialog.
 pub const ENVIRONMENTS: &str = "Environments";
+/// The key context of the Settings dialog.
+pub const SETTINGS: &str = "Settings";
 /// The key context of a response's text.
 pub const RESPONSE_TEXT: &str = "ResponseText";
 
-/// The default key bindings.
-fn default_bindings() -> Vec<KeyBinding> {
-    vec![
-        KeyBinding::new("ctrl-o", OpenCollection, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-alt-n", NewCollection, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-q", Quit, None),
-        KeyBinding::new("ctrl-s", SaveRequest, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-l", FocusUrl, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-enter", SendRequest, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-e", ChooseEnvironment, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-shift-e", EditEnvironments, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-s", SaveRequest, Some(ENVIRONMENTS)),
-        KeyBinding::new("escape", CloseDialog, Some(ENVIRONMENTS)),
-        KeyBinding::new("ctrl-f", FindInText, Some(RESPONSE_TEXT)),
-        KeyBinding::new("f3", FindNext, Some(RESPONSE_TEXT)),
-        KeyBinding::new("shift-f3", FindPrevious, Some(RESPONSE_TEXT)),
-        KeyBinding::new("escape", CloseFind, Some(RESPONSE_TEXT)),
-        KeyBinding::new("ctrl-c", CopySelection, Some(RESPONSE_TEXT)),
-        KeyBinding::new("ctrl-a", SelectAllText, Some(RESPONSE_TEXT)),
-        KeyBinding::new(
-            "ctrl-shift-f",
-            FormatBody,
-            Some(crate::body_editor::CONTEXT),
-        ),
-        KeyBinding::new("ctrl-w", CloseTab, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-pagedown", NextTab, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-pageup", PreviousTab, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-shift-t", ReopenClosedTab, Some(WORKSPACE)),
-        KeyBinding::new("alt-left", GoBack, Some(WORKSPACE)),
-        KeyBinding::new("alt-right", GoForward, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-n", NewRequest, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-shift-n", NewFolder, Some(WORKSPACE)),
-        KeyBinding::new("f2", RenameItem, Some(SIDEBAR)),
-        KeyBinding::new("ctrl-d", DuplicateItem, Some(SIDEBAR)),
-        KeyBinding::new("delete", DeleteItem, Some(SIDEBAR)),
-        KeyBinding::new("up", SelectPrevious, Some(SIDEBAR)),
-        KeyBinding::new("down", SelectNext, Some(SIDEBAR)),
-        KeyBinding::new("home", SelectFirst, Some(SIDEBAR)),
-        KeyBinding::new("end", SelectLast, Some(SIDEBAR)),
-        KeyBinding::new("left", CollapseOrParent, Some(SIDEBAR)),
-        KeyBinding::new("right", ExpandOrChild, Some(SIDEBAR)),
-        KeyBinding::new("enter", ToggleFolder, Some(SIDEBAR)),
-        KeyBinding::new("space", ToggleFolder, Some(SIDEBAR)),
-    ]
-}
-
+/// Binds the shortcuts, the user's own once read (see [`crate::keymap`]),
+/// and handles the commands that work without a window.
 pub fn init(cx: &mut App) {
-    cx.bind_keys(default_bindings());
+    crate::keymap::apply(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

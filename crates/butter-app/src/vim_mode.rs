@@ -33,6 +33,23 @@ pub fn init(on: bool, cx: &mut App) {
     cx.intercept_keystrokes(route).detach();
 }
 
+/// Switches Vim keys on or off in every code editor, open ones included.
+pub fn set_on(on: bool, cx: &mut App) {
+    let Some(mode) = cx.try_global::<VimMode>() else {
+        return;
+    };
+    if mode.on == on {
+        return;
+    }
+    let editors = mode.editors.clone();
+    let mode = cx.global_mut::<VimMode>();
+    mode.on = on;
+    mode.shown = None;
+    for editor in editors.iter().filter_map(WeakEntity::upgrade) {
+        editor.update(cx, CodeEditor::vim_switched);
+    }
+}
+
 pub fn is_on(cx: &App) -> bool {
     cx.try_global::<VimMode>().is_some_and(|mode| mode.on)
 }
@@ -68,7 +85,7 @@ pub fn observe<T: 'static>(cx: &mut Context<T>) -> Subscription {
 
 /// Lists a code editor, so keys reach it while it has focus.
 pub fn register(editor: WeakEntity<CodeEditor>, cx: &mut App) {
-    if let Some(mode) = cx.try_global::<VimMode>().filter(|mode| mode.on) {
+    if let Some(mode) = cx.try_global::<VimMode>() {
         let mut editors: Vec<_> = mode
             .editors
             .iter()
@@ -113,7 +130,7 @@ fn route(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
             return;
         }
         Route::Typing => {
-            if !editor.read(cx).is_typing() {
+            if !editor.read(cx).is_typing(cx) {
                 cx.stop_propagation();
             }
             return;

@@ -655,7 +655,7 @@ fn vim_keys_edit_the_docs_and_q_bang_puts_them_back(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(docs_text(cx).as_deref(), Some("Hi world"));
-    assert!(!cx.read_entity(&code, |c, _| c.is_typing()));
+    assert!(!cx.read_entity(&code, super::super::code_editor::CodeEditor::is_typing));
     cx.simulate_keystrokes("u");
     assert_eq!(docs_text(cx).as_deref(), Some("hello world"));
     cx.simulate_keystrokes("ctrl-r");
@@ -673,6 +673,57 @@ fn vim_keys_edit_the_docs_and_q_bang_puts_them_back(cx: &mut TestAppContext) {
     let focused = cx
         .update(|window, cx| cx.read_entity(&code, |c, cx| c.focus_handle(cx).is_focused(window)));
     assert!(!focused);
+}
+
+#[gpui::test]
+fn vim_keys_switch_on_and_off_in_open_editors(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.update(|_, cx| crate::vim_mode::init(false, cx));
+    f.show(HEALTH, true, cx);
+    f.section(Section::Docs, cx);
+    let (_, _, docs) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    docs.update_in(cx, DocsEditor::toggle_editing);
+    cx.run_until_parked();
+    let code = cx.read_entity(&docs, |d, _| d.editor().unwrap());
+    let text = |cx: &mut VisualTestContext| cx.read_entity(&code, CodeEditor::text);
+    // Off: letters are typed.
+    cx.simulate_input("ab");
+    assert_eq!(text(cx), "ab");
+    // On, in the editor already open: normal mode, so `x` deletes.
+    cx.update(|_, cx| crate::vim_mode::set_on(true, cx));
+    cx.run_until_parked();
+    assert!(!cx.read_entity(&code, super::super::code_editor::CodeEditor::is_typing));
+    cx.simulate_keystrokes("0 x");
+    cx.run_until_parked();
+    assert_eq!(text(cx), "b");
+    // Off again, even from normal mode: typing goes in.
+    cx.update(|_, cx| crate::vim_mode::set_on(false, cx));
+    cx.run_until_parked();
+    assert!(cx.read_entity(&code, super::super::code_editor::CodeEditor::is_typing));
+    cx.simulate_input("x");
+    assert_eq!(text(cx), "xb");
+}
+
+#[gpui::test]
+fn changing_how_requests_open_keeps_what_matters(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Preview, cx);
+    f.show(LIST, true, cx);
+    f.show(HEALTH, false, cx);
+    assert_eq!(f.tabs(cx), [LIST, "health.butter (preview)"]);
+    // Tabs: the preview tab is kept as a tab.
+    f.with_editor(cx, |e, _, cx| e.set_mode(TabMode::Tabs, cx));
+    assert_eq!(f.tabs(cx), [LIST, HEALTH]);
+    // No tabs: only the request shown and those with edits stay.
+    f.show(CREATE, true, cx);
+    f.show(LIST, true, cx);
+    f.set_url("/changed", cx);
+    f.show(CREATE, true, cx);
+    f.with_editor(cx, |e, _, cx| e.set_mode(TabMode::None, cx));
+    assert_eq!(f.tabs(cx), [LIST, CREATE]);
+    assert_eq!(f.shown(cx).as_deref(), Some(Path::new(CREATE)));
 }
 
 #[gpui::test]
