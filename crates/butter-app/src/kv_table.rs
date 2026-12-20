@@ -5,6 +5,11 @@
 //! button. Typing in the blank row at the end adds a row. Bulk edit shows the
 //! whole list as text, one `name: value` per line, with `//` in front of the
 //! disabled ones.
+//!
+//! A table can also mark rows secret (environments do): a lock button per
+//! row, the value hidden until shown, and a warning on a plain value that
+//! looks like a secret. Such tables have no bulk edit, since the text would
+//! show every secret.
 
 use butter_core::model::KeyValue;
 use gpui::AppContext as _;
@@ -45,6 +50,8 @@ pub struct Options {
     pub vars: Option<Entity<VarScope>>,
     /// Suggests header names and common values.
     pub headers: bool,
+    /// Rows can be marked secret.
+    pub secrets: bool,
 }
 
 impl Options {
@@ -54,7 +61,14 @@ impl Options {
             placeholders,
             vars: None,
             headers: false,
+            secrets: false,
         }
+    }
+
+    #[must_use]
+    pub fn secrets(mut self) -> Self {
+        self.secrets = true;
+        self
     }
 
     #[must_use]
@@ -81,6 +95,7 @@ struct Row {
     name_cell: Entity<VarInput>,
     value_cell: Entity<VarInput>,
     enabled: bool,
+    secret: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -93,12 +108,16 @@ pub struct KvTable {
     /// The pairs as last reported, so a change that changes nothing (such as
     /// the field reporting Enter) isn't reported again.
     pairs: Vec<KeyValue>,
+    /// Which of `pairs` are secret, as last reported. Always false without
+    /// [`Options::secrets`].
+    secret: Vec<bool>,
     /// The text while bulk editing.
     bulk: Option<(Entity<TextareaState>, Subscription)>,
     name_placeholder: SharedString,
     value_placeholder: SharedString,
     vars: Option<Entity<VarScope>>,
     headers: bool,
+    secrets: bool,
 }
 
 impl EventEmitter<KvTableEvent> for KvTable {}
@@ -118,11 +137,13 @@ impl KvTable {
             shape: options.shape,
             rows: Vec::new(),
             pairs: Vec::new(),
+            secret: Vec::new(),
             bulk: None,
             name_placeholder: name_placeholder.into(),
             value_placeholder: value_placeholder.into(),
             vars: options.vars,
             headers: options.headers,
+            secrets: options.secrets,
         };
         this.set_pairs(pairs, window, cx);
         this
@@ -134,6 +155,43 @@ impl KvTable {
 
     pub fn pairs(&self) -> &[KeyValue] {
         &self.pairs
+    }
+
+    /// Which of [`KvTable::pairs`] are secret, in the same order.
+    pub fn secret_flags(&self) -> &[bool] {
+        &self.secret
+    }
+
+    /// Shows `pairs` with which of them are secret, as [`KvTable::set_pairs`]
+    /// does. Doesn't report a change.
+    pub fn set_rows(
+        &mut self,
+        pairs: &[KeyValue],
+        secret: &[bool],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_pairs(pairs, window, cx);
+        let flags: Vec<bool> = (0..pairs.len())
+            .map(|ix| self.secrets && secret.get(ix).copied().unwrap_or(false))
+            .collect();
+        for (ix, row) in self.rows.iter_mut().enumerate() {
+            let secret = flags.get(ix).copied().unwrap_or(false);
+            if row.secret != secret {
+                row.secret = secret;
+                Self::show_secret(row, secret, window, cx);
+            }
+        }
+        self.secret = flags;
+        cx.notify();
+    }
+
+    /// Hides or shows a row's value for whether it is secret.
+    fn show_secret(row: &Row, secret: bool, window: &mut Window, cx: &mut App) {
+        row.value
+            .update(cx, |input, cx| input.set_masked(secret, window, cx));
+        row.value_cell
+            .update(cx, |cell, cx| cell.set_mask_toggle(secret, cx));
     }
 
     /// Shows `pairs`, as when the request was changed elsewhere. Rows are
@@ -166,6 +224,7 @@ impl KvTable {
                 bulk.update(cx, |input, cx| input.set_value(text, window, cx));
             }
         }
+        self.secret = self.read_secret(pairs.len());
         cx.notify();
     }
 
@@ -234,6 +293,7 @@ impl KvTable {
             name_cell,
             value_cell,
             enabled: true,
+            secret: false,
             _subscriptions: subscriptions,
         }
     }
@@ -260,6 +320,11 @@ impl KvTable {
         pairs
     }
 
+    /// Which rows holding pairs are secret.
+    fn read_secret(&self, pairs: usize) -> Vec<bool> {
+        self.rows.iter().take(pairs).map(|r| r.secret).collect()
+    }
+
     fn rows_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pairs = self.read_rows(cx);
         // Typing in the blank row makes it a real one: add a new blank row.
@@ -271,11 +336,24 @@ impl KvTable {
     }
 
     fn report(&mut self, pairs: Vec<KeyValue>, cx: &mut Context<Self>) {
-        if pairs != self.pairs {
+        let secret = self.read_secret(pairs.len());
+        if pairs != self.pairs || secret != self.secret {
             self.pairs = pairs;
+            self.secret = secret;
             cx.emit(KvTableEvent::Changed);
         }
         cx.notify();
+    }
+
+    fn toggle_secret(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get_mut(ix) else {
+            return;
+        };
+        row.secret = !row.secret;
+        let secret = row.secret;
+        Self::show_secret(&self.rows[ix], secret, window, cx);
+        let pairs = self.read_rows(cx);
+        self.report(pairs, cx);
     }
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -398,6 +476,9 @@ impl KvTable {
                     .when(!row.enabled, |d| d.opacity(0.55))
                     .child(row.value_cell.clone()),
             )
+            .when(self.secrets, |d| {
+                d.child(self.render_lock(ix, row, blank, cx))
+            })
             .child(
                 div()
                     .w(px(32.0))
@@ -432,6 +513,55 @@ impl KvTable {
                         )
                     }),
             )
+    }
+}
+
+impl KvTable {
+    /// The button that makes a row secret or plain. A plain row whose name
+    /// or value looks like a secret is marked with a warning.
+    fn render_lock(
+        &self,
+        ix: usize,
+        row: &Row,
+        blank: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = theme::colors(cx);
+        let warning = cx.theme().warning;
+        let pair = self.pairs.get(ix);
+        let looks = !row.secret && pair.is_some_and(|p| looks_secret(&p.name, &p.value));
+        let (icon, color, tooltip) = if row.secret {
+            ("icons/lock.svg", colors.accent_text, "Secret")
+        } else if looks {
+            ("icons/triangle-alert.svg", warning, "Looks like a secret")
+        } else {
+            ("icons/lock-open.svg", colors.text_secondary, "Make secret")
+        };
+        div()
+            .w(px(32.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .debug_selector({
+                let id = self.id.clone();
+                move || format!("{id}-secret-{ix}")
+            })
+            .when(!blank, |d| {
+                d.child(
+                    Button::new((SharedString::from(format!("{}-secret", self.id)), ix))
+                        .ghost()
+                        .xsmall()
+                        .child(gpui_component::Icon::empty().path(icon).text_color(color))
+                        .tooltip(tooltip)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.toggle_secret(ix, window, cx);
+                        })),
+                )
+            })
     }
 }
 
@@ -472,7 +602,8 @@ impl Render for KvTable {
                 )
                 .into_any_element(),
         };
-        let header = !self.title.is_empty() || free;
+        let bulk_edit = free && !self.secrets;
+        let header = !self.title.is_empty() || bulk_edit;
         v_flex()
             .gap_1()
             .when(header, |d| {
@@ -487,11 +618,64 @@ impl Render for KvTable {
                                 .font_semibold()
                                 .child(self.title.clone()),
                         )
-                        .when(free, |d| d.child(toggle)),
+                        .when(bulk_edit, |d| d.child(toggle)),
                 )
             })
             .child(body)
     }
+}
+
+/// Whether a plain variable looks like it holds a secret, from its name
+/// (`password`, `apiKey`, `client_secret`…) or its value (well-known token
+/// prefixes, JSON Web Tokens). A value that refers to another variable,
+/// such as `{{token}}`, doesn't: the other variable holds the secret.
+pub fn looks_secret(name: &str, value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.starts_with("{{") {
+        return false;
+    }
+    let name = name.to_ascii_lowercase().replace(['_', '-', '.', ' '], "");
+    let secret_name = [
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "credential",
+        "authorization",
+        "session",
+        "cookie",
+        "signature",
+    ]
+    .iter()
+    .any(|word| name.contains(word));
+    let secret_value = [
+        "sk_",
+        "sk-",
+        "rk_",
+        "pk_live_",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "ASIA",
+        "AIza",
+        "ya29.",
+        "Bearer ",
+        "Basic ",
+    ]
+    .iter()
+    .any(|prefix| value.starts_with(prefix))
+        || (value.starts_with("eyJ") && value.matches('.').count() == 2)
+        || value.contains("-----BEGIN");
+    secret_name || secret_value
 }
 
 /// The pairs as bulk-edit text.
@@ -553,6 +737,22 @@ mod tests {
             "Accept: application/json\n//X-Debug: 1\nReferer: https://example.test:8080/a\nEmpty: "
         );
         assert_eq!(parse_text(&text), pairs);
+    }
+
+    #[test]
+    fn secrets_are_spotted_by_name_or_value() {
+        assert!(looks_secret("password", "hunter2"));
+        assert!(looks_secret("client_secret", "abc"));
+        assert!(looks_secret("API-Key", "abc"));
+        assert!(looks_secret("x", "ghp_0123456789abcdef"));
+        assert!(looks_secret(
+            "x",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"
+        ));
+        assert!(!looks_secret("password", "{{password}}"));
+        assert!(!looks_secret("password", ""));
+        assert!(!looks_secret("baseUrl", "https://api.example.test"));
+        assert!(!looks_secret("pageSize", "50"));
     }
 
     #[test]

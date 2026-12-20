@@ -11,7 +11,7 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::{IconName, Sizable as _, h_flex};
 
-use crate::actions::{self, ChooseEnvironment};
+use crate::actions::{self, ChooseEnvironment, EditEnvironments};
 use crate::session::Session;
 use crate::theme;
 
@@ -65,6 +65,12 @@ impl EnvSwitcher {
                         },
                     ))
                 })
+                .separator()
+                .item(
+                    PopupMenuItem::new("Edit environments…")
+                        .icon(gpui_component::Icon::empty().path("icons/settings-2.svg"))
+                        .action(Box::new(EditEnvironments)),
+                )
         });
         // The popover moves the focus to the menu as it opens.
         let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| this.close(cx));

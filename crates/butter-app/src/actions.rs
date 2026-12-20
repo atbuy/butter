@@ -65,6 +65,10 @@ actions!(
         SendRequest,
         /// Choose the environment requests are sent with.
         ChooseEnvironment,
+        /// Edit the collection's environments and their variables.
+        EditEnvironments,
+        /// Close the dialog, asking first about unsaved edits.
+        CloseDialog,
         /// Search the response text being shown.
         FindInText,
         /// Go to the next match.
@@ -89,6 +93,8 @@ actions!(
 pub const WORKSPACE: &str = "Workspace";
 /// The key context of the collection tree, inside the workspace.
 pub const SIDEBAR: &str = "Sidebar";
+/// The key context of the Environments dialog.
+pub const ENVIRONMENTS: &str = "Environments";
 /// The key context of a response's text.
 pub const RESPONSE_TEXT: &str = "ResponseText";
 
@@ -103,6 +109,9 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-l", FocusUrl, Some(WORKSPACE)),
         KeyBinding::new("ctrl-enter", SendRequest, Some(WORKSPACE)),
         KeyBinding::new("ctrl-e", ChooseEnvironment, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-shift-e", EditEnvironments, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-s", SaveRequest, Some(ENVIRONMENTS)),
+        KeyBinding::new("escape", CloseDialog, Some(ENVIRONMENTS)),
         KeyBinding::new("ctrl-f", FindInText, Some(RESPONSE_TEXT)),
         KeyBinding::new("f3", FindNext, Some(RESPONSE_TEXT)),
         KeyBinding::new("shift-f3", FindPrevious, Some(RESPONSE_TEXT)),

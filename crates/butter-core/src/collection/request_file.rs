@@ -93,21 +93,41 @@ impl RequestFile {
     /// Returns an error when the file can't be read or isn't valid.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, FileError> {
         let path = path.into();
-        let saved = fs::read_to_string(&path).map_err(|source| FileError::Io {
+        let text = fs::read_to_string(&path).map_err(|source| FileError::Io {
             path: path.clone(),
             source,
         })?;
+        Self::unsaved(path, &text)
+    }
+
+    /// A file holding `text`, as if just read. Used for a file that isn't on
+    /// disk yet: saving writes it only once something was changed.
+    pub(super) fn unsaved(path: PathBuf, text: &str) -> Result<Self, FileError> {
         let parse_error = |line, message: &str| FileError::Parse {
             path: path.clone(),
             line,
             message: message.to_owned(),
         };
         let doc = if path.extension().is_some_and(|e| e == "bru") {
-            Doc::Bru(Document::parse(&saved).map_err(|e| parse_error(e.line(), e.message()))?)
+            Doc::Bru(Document::parse(text).map_err(|e| parse_error(e.line(), e.message()))?)
         } else {
-            Doc::Butter(TomlFile::parse(&saved).map_err(|e| parse_error(e.line(), e.message()))?)
+            Doc::Butter(TomlFile::parse(text).map_err(|e| parse_error(e.line(), e.message()))?)
         };
-        Ok(Self { path, doc, saved })
+        Ok(Self {
+            path,
+            doc,
+            saved: text.to_owned(),
+        })
+    }
+
+    /// The parsed `.butter` file read as a document, for the readers in
+    /// [`butter_map`]. A document always prints as valid TOML, so this only
+    /// fails if that ever stops being true.
+    pub(super) fn butter_parsed(&self) -> Option<toml_edit::Document<String>> {
+        match &self.doc {
+            Doc::Butter(file) => toml_edit::Document::parse(file.document().to_string()).ok(),
+            Doc::Bru(_) => None,
+        }
     }
 
     /// Where the file is.

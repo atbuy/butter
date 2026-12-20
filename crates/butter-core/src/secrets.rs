@@ -27,6 +27,8 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::model::Environment;
+
 /// Butter's folder of per-machine files inside a collection.
 pub const LOCAL_DIR: &str = ".butter";
 const SECRETS_FILE: &str = "secrets.json";
@@ -557,9 +559,139 @@ impl SecretStore for MemoryStore {
     }
 }
 
+// ----- Environments and their secrets -----
+
+/// A secret whose value couldn't be read.
+#[derive(Debug)]
+pub struct Unreadable {
+    pub name: String,
+    pub error: SecretError,
+}
+
+/// `environment` with each secret's value as kept on this machine, for
+/// editing. A secret the store doesn't have keeps the value written in the
+/// file, if any. Secrets that couldn't be read are listed, with an empty
+/// value.
+pub fn with_values(
+    environment: &Environment,
+    store: &dyn SecretStore,
+) -> (Environment, Vec<Unreadable>) {
+    let mut env = environment.clone();
+    let mut unreadable = Vec::new();
+    for var in env.variables.iter_mut().filter(|v| v.secret) {
+        match store.get(&env.name, &var.name) {
+            Ok(Some(value)) => var.value = value,
+            Ok(None) => {}
+            Err(error) => {
+                var.value.clear();
+                unreadable.push(Unreadable {
+                    name: var.name.clone(),
+                    error,
+                });
+            }
+        }
+    }
+    (env, unreadable)
+}
+
+/// Stores the secret values of an edited environment: each secret whose
+/// value differs from the store's is written (an empty one is removed), and
+/// the secrets of `before` that are gone from `after`, or no longer secret,
+/// are removed. Both are the same environment, by `after`'s name.
+///
+/// # Errors
+///
+/// Returns the first error from the store. Values handled before it stay
+/// written.
+pub fn save_values(
+    store: &dyn SecretStore,
+    before: &Environment,
+    after: &Environment,
+) -> Result<(), SecretError> {
+    let env = after.name.as_str();
+    for var in after.variables.iter().filter(|v| v.secret) {
+        let current = store.get(env, &var.name)?;
+        if var.value.is_empty() {
+            if current.is_some() {
+                store.delete(env, &var.name)?;
+            }
+        } else if current.as_deref() != Some(var.value.as_str()) {
+            store.set(env, &var.name, &var.value)?;
+        }
+    }
+    for var in before.variables.iter().filter(|v| v.secret) {
+        let kept = after
+            .variables
+            .iter()
+            .any(|v| v.secret && v.name == var.name);
+        if !kept {
+            store.delete(env, &var.name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies the values of the secrets named in `names` from one environment
+/// to another, as when an environment is duplicated. Secrets without a
+/// value are skipped.
+///
+/// # Errors
+///
+/// Returns the first error from the store.
+pub fn copy_environment<'a>(
+    store: &dyn SecretStore,
+    from: &str,
+    to: &str,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<(), SecretError> {
+    for name in names {
+        if let Some(value) = store.get(from, name)? {
+            store.set(to, name, &value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves the values of the secrets named in `names` to another
+/// environment's name, as when an environment is renamed.
+///
+/// # Errors
+///
+/// Returns the first error from the store. Nothing is removed from the old
+/// name unless every value was copied.
+pub fn move_environment<'a>(
+    store: &dyn SecretStore,
+    from: &str,
+    to: &str,
+    names: impl IntoIterator<Item = &'a str> + Clone,
+) -> Result<(), SecretError> {
+    if from == to {
+        return Ok(());
+    }
+    copy_environment(store, from, to, names.clone())?;
+    delete_environment(store, from, names)
+}
+
+/// Removes the values of the secrets named in `names`, as when an
+/// environment is deleted.
+///
+/// # Errors
+///
+/// Returns the first error from the store.
+pub fn delete_environment<'a>(
+    store: &dyn SecretStore,
+    environment: &str,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<(), SecretError> {
+    for name in names {
+        store.delete(environment, name)?;
+    }
+    Ok(())
+}
+
 /// Makes sure Git ignores everything in Butter's local folder, without
 /// touching the collection's own `.gitignore`.
-fn ensure_ignored(dir: &Path) -> io::Result<()> {
+pub(crate) fn ensure_ignored(dir: &Path) -> io::Result<()> {
     let path = dir.join(".gitignore");
     if path.exists() {
         return Ok(());

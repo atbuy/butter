@@ -41,6 +41,7 @@ const BRU_ORDER: &[&str] = &[
     "params:query",
     "params:path",
     "headers",
+    "auth",
     "auth:",
     "body:json",
     "body:text",
@@ -73,7 +74,7 @@ fn bru_rank(name: &str) -> usize {
 
 /// Adds a block where Bruno would put it: before the first block that
 /// comes after it.
-fn insert_bru_block(doc: &mut Document, block: Block) {
+pub(super) fn insert_bru_block(doc: &mut Document, block: Block) {
     let rank = bru_rank(block.name());
     let before = doc
         .blocks()
@@ -202,7 +203,7 @@ fn body_mode(body: &Body) -> &str {
     }
 }
 
-fn auth_mode(auth: &Auth) -> &str {
+pub(super) fn auth_mode(auth: &Auth) -> &str {
     match auth {
         Auth::None => "none",
         Auth::Inherit => "inherit",
@@ -280,7 +281,7 @@ fn multipart_pair(part: &FormPart) -> KeyValue {
 }
 
 /// The auth's own block. As with bodies, blocks of other auth types stay.
-fn bru_auth(doc: &mut Document, auth: &Auth) {
+pub(super) fn bru_auth(doc: &mut Document, auth: &Auth) {
     let fields: Vec<(&str, &str)> = match auth {
         Auth::None | Auth::Inherit => return,
         Auth::Basic { username, password }
@@ -348,7 +349,7 @@ fn bru_auth(doc: &mut Document, auth: &Auth) {
 
 /// Makes a dictionary block hold exactly `pairs`, in order, editing entries
 /// in place. An empty list removes the block.
-fn sync_pairs(doc: &mut Document, name: &str, pairs: &[KeyValue]) {
+pub(super) fn sync_pairs(doc: &mut Document, name: &str, pairs: &[KeyValue]) {
     if pairs.is_empty() {
         doc.remove_block(name);
         return;
@@ -377,7 +378,7 @@ fn sync_pairs(doc: &mut Document, name: &str, pairs: &[KeyValue]) {
 }
 
 /// Makes a text block hold `text`. Empty text removes the block.
-fn sync_text(doc: &mut Document, name: &str, text: &str) {
+pub(super) fn sync_text(doc: &mut Document, name: &str, text: &str) {
     if text.is_empty() {
         doc.remove_block(name);
         return;
@@ -424,8 +425,14 @@ fn butter_file(file: &mut TomlFile, old: &Request, new: &Request) {
         ("body", old.body != new.body),
         ("auth", old.auth != new.auth),
     ];
-    let doc = file.document_mut();
-    for (key, changed) in parts {
+    copy_parts(file.document_mut(), &canonical, &parts);
+}
+
+/// Copies the top-level `parts` marked as changed from `canonical`, a file
+/// written out in full, into `doc`. A part `canonical` doesn't have is
+/// removed. Replaced parts keep their comments and, for tables, their place.
+pub(super) fn copy_parts(doc: &mut DocumentMut, canonical: &DocumentMut, parts: &[(&str, bool)]) {
+    for &(key, changed) in parts {
         if !changed {
             continue;
         }

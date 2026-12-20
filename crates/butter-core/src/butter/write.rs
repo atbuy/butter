@@ -78,7 +78,7 @@ pub fn environment(environment: &Environment) -> String {
         .variables
         .iter()
         .filter(|v| v.secret)
-        .map(|v| basic(&v.name))
+        .map(|v| secret_entry(&v.name, v.enabled))
         .collect();
     if !secrets.is_empty() {
         w.gap();
@@ -323,6 +323,16 @@ fn entry<'a>(fields: &[(&'a str, String)], enabled: bool) -> Vec<(&'a str, Strin
         fields.push(("enabled", "false".to_owned()));
     }
     fields
+}
+
+/// One entry of an environment's `secrets` list: the bare name, or
+/// `{ name = "…", enabled = false }` for a secret that is switched off.
+fn secret_entry(name: &str, enabled: bool) -> String {
+    if enabled {
+        basic(name)
+    } else {
+        format!("{{ name = {}, enabled = false }}", basic(name))
+    }
 }
 
 fn part_entry(part: &FormPart) -> Vec<(&'static str, String)> {

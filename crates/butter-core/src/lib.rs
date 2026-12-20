@@ -11,6 +11,7 @@ pub mod collection;
 pub mod cookies;
 pub mod http;
 pub mod json_format;
+pub mod local;
 pub mod model;
 pub mod prepare;
 pub mod secrets;

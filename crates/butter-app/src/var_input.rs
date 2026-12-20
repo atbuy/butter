@@ -167,6 +167,14 @@ impl VarInput {
         self
     }
 
+    /// Shows or hides the button that reveals a masked field's text.
+    pub fn set_mask_toggle(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.look.mask_toggle != show {
+            self.look.mask_toggle = show;
+            cx.notify();
+        }
+    }
+
     pub fn set_readonly(&mut self, readonly: bool) {
         self.look.readonly = readonly;
     }

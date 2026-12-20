@@ -422,15 +422,30 @@ pub(super) fn environment(doc: &Parsed, reader: &mut Reader<'_>, name: &str) -> 
         match item.as_array() {
             Some(array) => {
                 for value in array {
-                    let Some(secret) = reader.value_string(value, "secrets") else {
-                        continue;
+                    // A name, or `{ name = "…", enabled = false }` for one
+                    // that is switched off.
+                    let (secret, enabled) = match value.as_inline_table() {
+                        Some(table) => {
+                            let Some(name) = reader.string(table, "name") else {
+                                reader.value_problem(
+                                    value,
+                                    "each entry of `secrets` needs a `name`".into(),
+                                );
+                                continue;
+                            };
+                            (name, reader.enabled(table))
+                        }
+                        None => match reader.value_string(value, "secrets") {
+                            Some(name) => (name, true),
+                            None => continue,
+                        },
                     };
                     match variables.iter_mut().find(|v| v.name == secret) {
                         Some(var) => var.secret = true,
                         None => variables.push(Variable {
                             name: secret,
                             value: String::new(),
-                            enabled: true,
+                            enabled,
                             secret: true,
                         }),
                     }

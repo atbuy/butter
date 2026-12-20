@@ -764,6 +764,28 @@ impl List {
         count
     }
 
+    /// Switches every occurrence of `value` on or off, writing a leading `~`
+    /// for one that is off. Returns how many there were.
+    pub fn set_enabled(&mut self, value: &str, enabled: bool) -> usize {
+        let mut count = 0;
+        for line in &mut self.lines {
+            if let ListLine::Item(item) = line {
+                if item.value == value {
+                    count += 1;
+                    if item.enabled != enabled {
+                        item.enabled = enabled;
+                        item.value_raw = if enabled {
+                            item.value.clone()
+                        } else {
+                            format!("~{}", item.value)
+                        };
+                    }
+                }
+            }
+        }
+        count
+    }
+
     fn last_item_mut(&mut self) -> Option<&mut ListItem> {
         self.lines.iter_mut().rev().find_map(|line| match line {
             ListLine::Item(item) => Some(item),

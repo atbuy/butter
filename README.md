@@ -13,7 +13,7 @@ Butter is a desktop app and command-line tool for building, sending and testing 
 ## Features
 
 - **Plain-text collections.** Each request is a readable file in a folder you control, so changes show up as clean diffs.
-- **Secrets stay out of Git.** Variables marked secret keep only their name in the file. The value is kept in your OS keyring or an ignored `.env` file, and Butter warns you before committing anything that looks like a token or password.
+- **Secrets stay out of Git.** Variables marked secret keep only their name in the file. The value is kept in your OS keyring, or encrypted in the collection's git-ignored `.butter/secrets.json` when no keyring is running, and Butter points out plain values that look like a token or password.
 - **Built-in Git panel.** Stage, diff, commit, pull and push without leaving the app.
 - **Import and export.** OpenAPI, cURL and HAR, and collections from other API clients, with a report of anything that couldn't be converted.
 - **See exactly what happened.** The raw request and response, every redirect hop with its status and timing, and a breakdown of DNS, connect, TLS and wait times.

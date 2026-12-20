@@ -2,7 +2,8 @@
 
 use std::fs;
 
-use butter_core::secrets::{FileStore, KeyringStore, MemoryStore, SecretStore};
+use butter_core::model::{Environment, Variable};
+use butter_core::secrets::{self, FileStore, KeyringStore, MemoryStore, SecretStore};
 
 fn exercise(store: &dyn SecretStore) {
     assert_eq!(store.get("staging", "password").unwrap(), None);
@@ -208,4 +209,96 @@ fn keyring_store_works() {
     let store = KeyringStore::new(dir.path());
     assert!(store.is_available(), "no keyring is running");
     exercise(&store);
+}
+
+fn env(name: &str, vars: &[(&str, &str, bool)]) -> Environment {
+    Environment {
+        name: name.to_owned(),
+        variables: vars
+            .iter()
+            .map(|&(n, v, secret)| Variable {
+                name: n.to_owned(),
+                value: v.to_owned(),
+                enabled: true,
+                secret,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn editing_an_environment_stores_only_what_changed() {
+    let store = MemoryStore::new();
+    store.set("Staging", "password", "old").unwrap();
+    store.set("Staging", "token", "t").unwrap();
+    let file = env(
+        "Staging",
+        &[
+            ("host", "a", false),
+            ("password", "", true),
+            ("token", "", true),
+            ("pin", "1234", true),
+        ],
+    );
+    // Values come from the store; one written in the file is kept when the
+    // store has none.
+    let (before, unreadable) = secrets::with_values(&file, &store);
+    assert!(unreadable.is_empty());
+    let values: Vec<&str> = before.variables.iter().map(|v| v.value.as_str()).collect();
+    assert_eq!(values, ["a", "old", "t", "1234"]);
+
+    // Change one, make one plain, empty one, keep the file's one.
+    let after = env(
+        "Staging",
+        &[
+            ("host", "a", false),
+            ("password", "new", true),
+            ("token", "t", false),
+            ("pin", "1234", true),
+        ],
+    );
+    secrets::save_values(&store, &before, &after).unwrap();
+    assert_eq!(
+        store.get("Staging", "password").unwrap().as_deref(),
+        Some("new")
+    );
+    assert_eq!(store.get("Staging", "token").unwrap(), None);
+    // The value that was only in the file now lives in the store.
+    assert_eq!(
+        store.get("Staging", "pin").unwrap().as_deref(),
+        Some("1234")
+    );
+
+    let emptied = env("Staging", &[("password", "", true), ("pin", "1234", true)]);
+    secrets::save_values(&store, &after, &emptied).unwrap();
+    assert_eq!(store.get("Staging", "password").unwrap(), None);
+}
+
+#[test]
+fn environments_take_their_secrets_along() {
+    let store = MemoryStore::new();
+    store.set("Staging", "password", "pw").unwrap();
+    store.set("Staging", "token", "tk").unwrap();
+    let names = ["password", "token", "missing"];
+    secrets::copy_environment(&store, "Staging", "Staging copy", names).unwrap();
+    assert_eq!(
+        store.get("Staging copy", "token").unwrap().as_deref(),
+        Some("tk")
+    );
+    assert_eq!(
+        store.get("Staging", "token").unwrap().as_deref(),
+        Some("tk")
+    );
+    assert_eq!(store.get("Staging copy", "missing").unwrap(), None);
+
+    secrets::move_environment(&store, "Staging copy", "QA", names).unwrap();
+    assert_eq!(store.get("QA", "password").unwrap().as_deref(), Some("pw"));
+    assert_eq!(store.get("Staging copy", "password").unwrap(), None);
+
+    secrets::delete_environment(&store, "QA", names).unwrap();
+    assert_eq!(store.get("QA", "password").unwrap(), None);
+    assert_eq!(
+        store.get("Staging", "password").unwrap().as_deref(),
+        Some("pw")
+    );
 }

@@ -13,7 +13,10 @@ mod apply;
 mod bru_map;
 mod butter_map;
 mod edit;
-mod request_file;
+mod env_file;
+mod environments;
+pub(crate) mod request_file;
+mod settings_file;
 
 use std::fmt;
 use std::fs;
@@ -23,7 +26,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub use edit::{EditError, Kind, file_stem};
+pub use env_file::EnvironmentFile;
 pub use request_file::{FileError, RequestFile};
+pub use settings_file::SettingsFile;
 
 use crate::bru::Document;
 use crate::butter::{FORMAT_VERSION, normalize, syntax_error};

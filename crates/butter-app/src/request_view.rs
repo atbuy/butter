@@ -22,7 +22,9 @@ use gpui_component::input::{Enter, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+};
 
 use crate::actions::{self, LeaveEditor, RevertEditor, SendRequest};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
@@ -266,7 +268,48 @@ impl RequestView {
         }
     }
 
-    /// Sends the request as edited, saved or not.
+    /// Sends the request, first asking when the chosen environment wants
+    /// that.
+    pub fn request_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
+        let session = self.session.read(cx);
+        let Some(environment) = session
+            .environment()
+            .filter(|e| session.confirms(e))
+            .map(str::to_owned)
+        else {
+            self.send(cx);
+            return;
+        };
+        let method = self.draft.method.map_or("GET", Method::as_str);
+        let target = format!("{method} {}", self.scope.read(cx).preview(&self.draft.url));
+        let name = self.draft.name.clone();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let this = this.clone();
+            let secondary = theme::colors(cx).text_secondary;
+            alert
+                .title(format!("Send “{name}” with {environment}?"))
+                .description(
+                    div()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(12.5))
+                        .text_color(secondary)
+                        .truncate()
+                        .child(target.clone()),
+                )
+                .show_cancel(true)
+                .ok_text("Send")
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, RequestView::send).ok();
+                    true
+                })
+        });
+    }
+
+    /// Sends the request as edited, saved or not, without asking.
     pub fn send(&mut self, cx: &mut Context<Self>) {
         if self.sending.is_some() {
             return;
@@ -703,7 +746,9 @@ impl RequestView {
                     .w(px(84.0))
                     .label("Send")
                     .tooltip_with_action("Send", &SendRequest, Some(actions::WORKSPACE))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(cx)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.request_send(window, cx);
+                    }))
             })
     }
 
@@ -854,13 +899,15 @@ impl Render for RequestView {
             .size_full()
             // Ctrl+Enter sends from anywhere in the request, fields included,
             // which would otherwise take it as their own Enter.
-            .capture_action(cx.listener(|this, enter: &Enter, _, cx| {
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
                 if enter.secondary {
                     cx.stop_propagation();
-                    this.send(cx);
+                    this.request_send(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &SendRequest, _, cx| this.send(cx)))
+            .on_action(cx.listener(|this, _: &SendRequest, window, cx| {
+                this.request_send(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &LeaveEditor, window, cx| {
                 window.focus(&this.focus, cx);
             }))

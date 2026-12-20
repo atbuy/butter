@@ -14,17 +14,18 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+    WindowExt as _, h_flex, v_flex,
 };
 use notify::Watcher as _;
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseTab, CycleAppearance, FocusUrl, GoBack, GoForward, NewCollection,
-    NewFolder, NewRequest, NextTab, OpenCollection, PreviousTab, Quit, ReopenClosedTab,
-    SaveRequest, SendRequest, ToggleSidebar,
+    self, ChooseEnvironment, CloseTab, CycleAppearance, EditEnvironments, FocusUrl, GoBack,
+    GoForward, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection, PreviousTab, Quit,
+    ReopenClosedTab, SaveRequest, SendRequest, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, confirm_unsaved};
+use crate::env_editor::{EnvEditor, EnvEditorEvent};
 use crate::env_switcher::EnvSwitcher;
 use crate::paths::display_path;
 use crate::recent::Recent;
@@ -57,6 +58,8 @@ struct Open {
     editor: Entity<Editor>,
     session: Entity<Session>,
     environments: Entity<EnvSwitcher>,
+    /// The Environments dialog, while open.
+    env_editor: Option<(Entity<EnvEditor>, Subscription)>,
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
@@ -188,6 +191,7 @@ impl Workspace {
                     editor,
                     session,
                     environments,
+                    env_editor: None,
                     _watcher: watcher,
                     _reloads: reloads,
                     _subscriptions: subscriptions,
@@ -297,6 +301,11 @@ impl Workspace {
                         open.session.update(cx, |session, cx| {
                             session.set_collection(Arc::clone(&collection), cx);
                         });
+                        if let Some((env_editor, _)) = &open.env_editor {
+                            env_editor.update(cx, |editor, cx| {
+                                editor.set_collection(Arc::clone(&collection), window, cx);
+                            });
+                        }
                         open.editor.update(cx, |editor, cx| {
                             editor.set_collection(collection, window, cx);
                         });
@@ -380,11 +389,11 @@ impl Workspace {
     }
 
     /// Sends the shown request, wherever the focus is.
-    fn on_send(&mut self, _: &SendRequest, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_send(&mut self, _: &SendRequest, window: &mut Window, cx: &mut Context<Self>) {
         if let Screen::Collection(open) = &self.screen
             && let Some(view) = open.editor.read(cx).active_view().cloned()
         {
-            view.update(cx, RequestView::send);
+            view.update(cx, |view, cx| view.request_send(window, cx));
         }
     }
 
@@ -523,6 +532,33 @@ impl Workspace {
             open.environments
                 .update(cx, |switcher, cx| switcher.toggle(window, cx));
         }
+    }
+
+    /// Opens the Environments dialog, showing the chosen environment.
+    fn on_edit_environments(
+        &mut self,
+        _: &EditEnvironments,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Collection(open) = &mut self.screen else {
+            return;
+        };
+        if open.env_editor.is_some() {
+            return;
+        }
+        let editor = crate::env_editor::open_dialog(open.session.clone(), None, window, cx);
+        let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
+            if let Screen::Collection(open) = &mut this.screen {
+                open.env_editor = None;
+            }
+            window.close_dialog(cx);
+            window.focus(&this.focus, cx);
+            if matches!(event, EnvEditorEvent::Quit) {
+                this.on_quit(&Quit, window, cx);
+            }
+        });
+        open.env_editor = Some((editor, subscription));
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
@@ -994,6 +1030,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_url))
             .on_action(cx.listener(Self::on_send))
             .on_action(cx.listener(Self::on_choose_environment))
+            .on_action(cx.listener(Self::on_edit_environments))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))

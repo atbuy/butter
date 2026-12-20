@@ -262,6 +262,25 @@ impl VarScope {
         self.vars.get(name).cloned().unwrap_or_default()
     }
 
+    /// `text` with each placeholder whose value is known put in, for
+    /// showing what a request goes to. Secrets stay masked, and values only
+    /// known while running stay placeholders. One level deep: a value that
+    /// holds placeholders itself shows them.
+    pub fn preview(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for placeholder in placeholders(text) {
+            let defs = self.definitions(&placeholder.name);
+            if let Some(value) = winner(&defs).and_then(|d| d.value.as_deref()) {
+                out.push_str(&text[at..placeholder.range.start]);
+                out.push_str(value);
+                at = placeholder.range.end;
+            }
+        }
+        out.push_str(&text[at..]);
+        out
+    }
+
     /// Whether a value is set for `name`, or will be while running.
     pub fn is_known(&self, name: &str) -> bool {
         self.definitions(name).iter().any(|d| d.active)

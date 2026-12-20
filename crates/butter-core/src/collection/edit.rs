@@ -41,6 +41,12 @@ pub enum EditError {
     EmptyName,
     /// The name has a line break, which no file format can hold.
     MultilineName,
+    /// The name has a character a file name can't hold on some systems.
+    BadCharacter,
+    /// The name starts with a dot, which hides the file.
+    LeadingDot,
+    /// Another item already has this name.
+    NameTaken(String),
     /// There is no request or folder at this path.
     NotFound(PathBuf),
     /// The destination isn't a folder of the collection.
@@ -61,6 +67,11 @@ impl fmt::Display for EditError {
             EditError::File(err) => err.fmt(f),
             EditError::EmptyName => f.write_str("the name is empty"),
             EditError::MultilineName => f.write_str("the name has a line break"),
+            EditError::BadCharacter => {
+                f.write_str("the name can't have any of / \\ : * ? \" < > |")
+            }
+            EditError::LeadingDot => f.write_str("the name can't start with a dot"),
+            EditError::NameTaken(name) => write!(f, "there is already one named “{name}”"),
             EditError::NotFound(path) => write!(f, "{} is not in the collection", path.display()),
             EditError::NoSuchFolder(path) => {
                 write!(f, "{} is not a folder of the collection", path.display())
@@ -474,21 +485,7 @@ impl Collection {
     }
 
     fn new_folder_file(&self, name: &str, seq: Option<u32>) -> String {
-        match self.format {
-            Format::Butter => butter::write::folder(name, seq, &inherit()),
-            Format::Bru => {
-                let mut doc = Document::new();
-                let mut meta = Block::dict("meta");
-                if let Some(dict) = meta.as_dict_mut() {
-                    dict.set("name", name);
-                    if let Some(seq) = seq {
-                        dict.set("seq", &seq.to_string());
-                    }
-                }
-                doc.push_block(meta);
-                doc.to_string()
-            }
-        }
+        super::settings_file::new_folder_file(self.format, name, seq)
     }
 
     fn folder_file(&self, dir: &Path) -> PathBuf {
@@ -622,13 +619,6 @@ impl Collection {
             });
         }
         write_atomically(&full, text).map_err(|source| EditError::Io { path: full, source })
-    }
-}
-
-fn inherit() -> Defaults {
-    Defaults {
-        auth: Auth::Inherit,
-        ..Defaults::default()
     }
 }
 

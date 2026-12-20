@@ -1,12 +1,13 @@
 //! What sending depends on beyond the request itself, shared by every open
-//! request of a collection: the chosen environment, and the values captured
-//! from responses so far.
+//! request of a collection: the chosen environment, the values captured
+//! from responses so far, and which environments ask before sending.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use butter_core::collection::Collection;
+use butter_core::local::LocalSettings;
 use butter_core::model::Request;
 use gpui::{Context, EventEmitter};
 
@@ -24,6 +25,11 @@ pub struct Session {
     /// Values captured from responses, by name. They last until Butter
     /// closes or the collection is closed.
     captured: BTreeMap<String, String>,
+    /// The collection's settings for this machine.
+    local: LocalSettings,
+    /// Why the settings for this machine couldn't be read, if they couldn't.
+    /// They aren't written then, so the file is never lost.
+    local_error: Option<String>,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -33,11 +39,79 @@ impl Session {
     /// collection has it.
     pub fn new(collection: Arc<Collection>, environment: Option<&str>) -> Self {
         let environment = known(&collection, environment);
+        let (local, local_error) = match LocalSettings::load(&collection.root) {
+            Ok(local) => (local, None),
+            Err(err) => {
+                log::warn!("{err}");
+                (LocalSettings::default(), Some(err))
+            }
+        };
         Self {
             collection,
             environment,
             captured: BTreeMap::new(),
+            local,
+            local_error,
         }
+    }
+
+    /// Whether sending with `environment` asks first.
+    pub fn confirms(&self, environment: &str) -> bool {
+        self.local.confirms(environment)
+    }
+
+    /// Sets whether sending with `environment` asks first, and remembers it
+    /// on this machine.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when it can't be remembered.
+    pub fn set_confirms(
+        &mut self,
+        environment: &str,
+        confirm: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if let Some(err) = &self.local_error {
+            return Err(err.clone());
+        }
+        self.local.set_confirms(environment, confirm);
+        cx.notify();
+        self.local
+            .save(&self.collection.root)
+            .map_err(|err| format!("Couldn't save the setting: {err}"))
+    }
+
+    /// An environment was renamed: it stays chosen, and keeps asking before
+    /// sending if it did.
+    pub fn environment_renamed(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        if self
+            .environment
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(old))
+        {
+            self.environment = Some(new.to_owned());
+            cx.emit(SessionEvent::EnvironmentChosen);
+        }
+        if self.local_error.is_none() && self.local.confirms(old) {
+            self.local.rename_environment(old, new);
+            if let Err(err) = self.local.save(&self.collection.root) {
+                log::warn!("can't save the collection's local settings: {err}");
+            }
+        }
+        cx.notify();
+    }
+
+    /// An environment was deleted: it no longer asks before sending, so one
+    /// made later with the same name starts fresh.
+    pub fn environment_deleted(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.local_error.is_none() && self.local.confirms(name) {
+            self.local.set_confirms(name, false);
+            if let Err(err) = self.local.save(&self.collection.root) {
+                log::warn!("can't save the collection's local settings: {err}");
+            }
+        }
+        cx.notify();
     }
 
     pub fn collection(&self) -> &Arc<Collection> {
