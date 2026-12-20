@@ -268,7 +268,14 @@ fn changes_on_disk_show_unless_there_are_edits(cx: &mut TestAppContext) {
     }
     f.reload(cx);
     let (list_url, health_conflict) = cx.read_entity(&f.editor, |e, cx| {
-        let views: Vec<_> = e.tabs.iter().map(|t| t.view.read(cx)).collect();
+        let views: Vec<_> = e
+            .tabs
+            .iter()
+            .map(|t| match &t.view {
+                super::TabView::Request(view) => view.read(cx),
+                super::TabView::Settings(_) => unreachable!(),
+            })
+            .collect();
         (views[0].url().to_owned(), views[1].has_conflict())
     });
     assert_eq!(list_url, "https://example.test/orders?status=open");
@@ -1420,4 +1427,168 @@ fn pictures_are_shown_and_html_is_coloured(cx: &mut TestAppContext) {
     let spans = cx.read_entity(&doc, |d, _| d.doc().spans(1));
     let names: Vec<&str> = spans.iter().map(|(_, n)| *n).collect();
     assert_eq!(names, ["tag", "attribute", "string", "tag", "tag", "tag"]);
+}
+
+// ----- Folder and collection settings -----
+
+impl Fixture {
+    fn open_settings(&self, dir: &str, cx: &mut VisualTestContext) {
+        self.with_editor(cx, |e, window, cx| {
+            e.open_settings(Path::new(dir), window, cx);
+        });
+    }
+
+    fn settings(&self, cx: &mut VisualTestContext) -> Entity<crate::settings_view::SettingsView> {
+        cx.read_entity(&self.editor, |e, _| {
+            e.active_settings().expect("no settings shown").clone()
+        })
+    }
+
+    /// Types `text` at the end of a cell of the shown settings. Tables: 0
+    /// headers, 1 vars before, 2 vars after.
+    fn type_in_settings(
+        &self,
+        table: usize,
+        row: usize,
+        value: bool,
+        text: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        let settings = self.settings(cx);
+        let input = cx.read_entity(&settings, |s, cx| s.table(table).read(cx).cell(row, value));
+        cx.update(|window, cx| {
+            let focus = input.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn collection_settings_save_as_single_lines(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    let before = f.read("collection.butter");
+    f.open_settings("", cx);
+    assert_eq!(f.tabs(cx), ["collection.butter"]);
+    f.type_in_settings(0, 0, true, "; q=0.9", cx);
+    assert_eq!(f.dirty(cx), 1);
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    assert_eq!(f.dirty(cx), 0);
+    assert_eq!(
+        f.read("collection.butter"),
+        before.replace("\"application/json\"", "\"application/json; q=0.9\"")
+    );
+    // The reload that the save causes changes nothing.
+    f.reload(cx);
+    assert_eq!(f.dirty(cx), 0);
+}
+
+#[gpui::test]
+fn a_folder_gets_a_settings_file_when_first_saved(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    let file = "orders/fulfilment/folder.butter";
+    assert!(!f.root.join(file).exists());
+    f.open_settings("orders/fulfilment", cx);
+    assert_eq!(f.tabs(cx), [file]);
+    // Nothing is written by just looking.
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    assert!(!f.root.join(file).exists());
+    f.type_in_settings(0, 0, false, "X-Step", cx);
+    f.type_in_settings(0, 0, true, "ship", cx);
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    let text = f.read(file);
+    assert!(text.contains("name = \"fulfilment\""), "{text}");
+    assert!(
+        text.contains("{ name = \"X-Step\", value = \"ship\" }"),
+        "{text}"
+    );
+    f.reload(cx);
+    assert_eq!(f.dirty(cx), 0);
+    let collection = Collection::open(&f.root).unwrap();
+    let Some(butter_core::collection::Node::Folder(folder)) =
+        collection.find(Path::new("orders/fulfilment"))
+    else {
+        panic!("the folder is gone");
+    };
+    assert_eq!(folder.defaults.headers.len(), 1);
+    assert_eq!(folder.defaults.auth, butter_core::model::Auth::Inherit);
+}
+
+#[gpui::test]
+fn settings_follow_the_disk_and_renames(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.open_settings("orders", cx);
+    let shown = cx.read_entity(&f.editor, Editor::shown_in_tree);
+    assert_eq!(shown.as_deref(), Some(Path::new("orders")));
+    // Changed on disk without edits: shown as it now is.
+    let file = f.root.join("orders/folder.butter");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("\"orders\" }", "\"sales\" }")).unwrap();
+    f.reload(cx);
+    let settings = f.settings(cx);
+    let value = cx.read_entity(&settings, |s, _| s.draft().headers[0].value.clone());
+    assert_eq!(value, "sales");
+    assert_eq!(f.dirty(cx), 0);
+    // With edits: the person chooses.
+    f.type_in_settings(0, 0, true, "-eu", cx);
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("\"sales\" }", "\"billing\" }")).unwrap();
+    f.reload(cx);
+    assert!(cx.read_entity(&settings, |s, _| s.has_conflict()));
+    // A renamed folder takes its settings tab along.
+    f.with_editor(cx, |e, _, cx| {
+        e.moved(Path::new("orders"), Path::new("sales"), cx);
+    });
+    assert_eq!(f.tabs(cx), ["sales/folder.butter"]);
+}
+
+#[gpui::test]
+fn folder_variables_are_known_as_edited(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.open_settings("orders", cx);
+    let settings = f.settings(cx);
+    let scope = cx.read_entity(&settings, |s, _| s.scope());
+    let sources = |name: &str, cx: &mut VisualTestContext| -> Vec<String> {
+        cx.read_entity(&scope, |s, _| {
+            s.definitions(name)
+                .into_iter()
+                .map(|d| d.source.to_string())
+                .collect()
+        })
+    };
+    assert_eq!(sources("pageSize", cx), ["Folder Orders", "Collection"]);
+    settings.update(cx, |s, cx| {
+        s.show_section(crate::settings_view::Section::Vars, cx);
+    });
+    // Row 2 is the blank row of the variables before the request.
+    f.type_in_settings(1, 2, false, "region", cx);
+    assert_eq!(sources("region", cx), ["Folder Orders"]);
+}
+
+#[gpui::test]
+fn closing_edited_settings_asks_first(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    let before = f.read("orders/folder.butter");
+    f.open_settings("orders", cx);
+    f.type_in_settings(0, 0, true, "-eu", cx);
+    f.with_editor(cx, Editor::close_active);
+    assert_eq!(
+        f.tabs(cx),
+        ["orders/folder.butter"],
+        "closed without asking"
+    );
+    let discard = cx.debug_bounds("discard").map(|b| b.center());
+    cx.simulate_click(
+        discard.expect("no Don't save button"),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(f.tabs(cx), Vec::<String>::new());
+    assert_eq!(f.read("orders/folder.butter"), before);
+    // Ctrl+Shift+T brings settings back like a request.
+    f.with_editor(cx, Editor::reopen_closed);
+    assert_eq!(f.tabs(cx), ["orders/folder.butter"]);
 }

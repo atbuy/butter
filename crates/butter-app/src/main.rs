@@ -21,6 +21,7 @@ mod response_panel;
 mod response_text;
 mod session;
 mod settings;
+mod settings_view;
 mod sidebar;
 mod theme;
 mod var_input;

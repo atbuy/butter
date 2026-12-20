@@ -30,8 +30,9 @@ use gpui_component::{
 };
 
 use crate::actions::{
-    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, NewFolder, NewRequest,
-    RenameItem, RevealItem, SelectFirst, SelectLast, SelectNext, SelectPrevious, ToggleFolder,
+    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, FolderSettings, NewFolder,
+    NewRequest, RenameItem, RevealItem, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+    ToggleFolder,
 };
 use crate::theme::{self, Colors};
 
@@ -52,6 +53,8 @@ pub enum SidebarEvent {
     Moved { old: PathBuf, new: PathBuf },
     /// A request or folder was deleted.
     Deleted(PathBuf),
+    /// Show the settings of this folder.
+    OpenSettings(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -588,6 +591,14 @@ impl Sidebar {
         });
     }
 
+    fn on_folder_settings(&mut self, _: &FolderSettings, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected_row()
+            && self.rows[ix].kind == RowKind::Folder
+        {
+            cx.emit(SidebarEvent::OpenSettings(self.rows[ix].path.clone()));
+        }
+    }
+
     fn on_reveal(&mut self, _: &RevealItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = &self.selected {
             cx.reveal_path(&self.collection.root.join(path));
@@ -832,9 +843,9 @@ impl Sidebar {
         let element = self.draggable(element, row, cx);
 
         let focus = self.focus.clone();
-        let broken = row.kind == RowKind::Broken;
+        let row_kind = row.kind;
         element
-            .context_menu(move |menu, _, _| row_menu(menu, &focus, broken))
+            .context_menu(move |menu, _, _| row_menu(menu, &focus, row_kind))
             .into_any_element()
     }
 
@@ -1066,26 +1077,36 @@ fn row_trailing(ix: usize, row: &Row, muted: Hsla, colors: &Colors) -> Option<An
 
 /// The right-click menu of a row. Its items are the sidebar's actions, so
 /// they show their keys and work on the row just selected.
-fn row_menu(menu: PopupMenu, focus: &FocusHandle, broken: bool) -> PopupMenu {
+fn row_menu(menu: PopupMenu, focus: &FocusHandle, kind: RowKind) -> PopupMenu {
     let menu = menu.action_context(focus.clone());
     let reveal = PopupMenuItem::new("Show in file manager")
         .icon(IconName::FolderOpen)
         .action(Box::new(RevealItem));
-    if broken {
+    if kind == RowKind::Broken {
         return menu.item(reveal);
     }
+    let menu = menu
+        .item(
+            PopupMenuItem::new("New request")
+                .icon(IconName::Plus)
+                .action(Box::new(NewRequest)),
+        )
+        .item(
+            PopupMenuItem::new("New folder")
+                .icon(Icon::empty().path("icons/folder-plus.svg"))
+                .action(Box::new(NewFolder)),
+        )
+        .separator();
+    let menu = if kind == RowKind::Folder {
+        menu.item(
+            PopupMenuItem::new("Settings")
+                .icon(Icon::empty().path("icons/settings-2.svg"))
+                .action(Box::new(FolderSettings)),
+        )
+    } else {
+        menu
+    };
     menu.item(
-        PopupMenuItem::new("New request")
-            .icon(IconName::Plus)
-            .action(Box::new(NewRequest)),
-    )
-    .item(
-        PopupMenuItem::new("New folder")
-            .icon(Icon::empty().path("icons/folder-plus.svg"))
-            .action(Box::new(NewFolder)),
-    )
-    .separator()
-    .item(
         PopupMenuItem::new("Rename")
             .icon(Icon::empty().path("icons/pencil.svg"))
             .action(Box::new(RenameItem)),
@@ -1278,6 +1299,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::on_duplicate))
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_reveal))
+            .on_action(cx.listener(Self::on_folder_settings))
             .size_full()
             .bg(colors.panel)
             .child(Self::render_toolbar(cx))

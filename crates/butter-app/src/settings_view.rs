@@ -1,0 +1,717 @@
+//! The settings of a folder, or of the whole collection, in a tab: the
+//! headers, auth, variables and docs that the requests inside inherit.
+//!
+//! Like a request, the view keeps the settings as they are on disk and as
+//! edited. Saving writes the edited copy through [`SettingsFile`], which
+//! changes only the parts that differ and creates a folder's settings file
+//! when it has none yet.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use butter_core::collection::{Collection, Node, SettingsFile};
+use butter_core::model::{Defaults, KeyValue};
+use gpui::AppContext as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::tab::{Tab, TabBar};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+
+use crate::actions::{LeaveEditor, RevertEditor};
+use crate::auth_editor::{AuthEditor, AuthEditorEvent};
+use crate::docs_editor::{DocsEditor, DocsEditorEvent};
+use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
+use crate::session::Session;
+use crate::theme;
+use crate::var_scope::{CollectionVars, VarScope};
+
+/// The parts of the settings, each on its own tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Headers,
+    Auth,
+    Vars,
+    Docs,
+}
+
+impl Section {
+    const ALL: [Section; 4] = [
+        Section::Headers,
+        Section::Auth,
+        Section::Vars,
+        Section::Docs,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Section::Headers => "Headers",
+            Section::Auth => "Auth",
+            Section::Vars => "Vars",
+            Section::Docs => "Docs",
+        }
+    }
+}
+
+/// The lists edited as tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum List {
+    Headers,
+    VarsBefore,
+    VarsAfter,
+}
+
+impl List {
+    const ALL: [List; 3] = [List::Headers, List::VarsBefore, List::VarsAfter];
+
+    fn of(self, defaults: &Defaults) -> &Vec<KeyValue> {
+        match self {
+            List::Headers => &defaults.headers,
+            List::VarsBefore => &defaults.vars_pre_request,
+            List::VarsAfter => &defaults.vars_post_response,
+        }
+    }
+
+    fn of_mut(self, defaults: &mut Defaults) -> &mut Vec<KeyValue> {
+        match self {
+            List::Headers => &mut defaults.headers,
+            List::VarsBefore => &mut defaults.vars_pre_request,
+            List::VarsAfter => &mut defaults.vars_post_response,
+        }
+    }
+}
+
+pub enum SettingsViewEvent {
+    /// The settings were edited, saved, or replaced from disk.
+    Changed,
+    Notice(String),
+}
+
+pub struct SettingsView {
+    collection_vars: Arc<CollectionVars>,
+    session: Entity<Session>,
+    /// What the headers and auth can use.
+    scope: Entity<VarScope>,
+    /// The folder, relative to the collection root; empty for the
+    /// collection.
+    dir: PathBuf,
+    /// The folder's or the collection's name.
+    name: String,
+    /// The settings as they are on disk.
+    saved: Defaults,
+    /// The settings as edited.
+    draft: Defaults,
+    /// A newer version on disk, while there are unsaved edits.
+    conflict: Option<Defaults>,
+    /// The folder is gone from disk.
+    missing: bool,
+    saving: bool,
+    section: Section,
+    /// One table per [`List`], in that order.
+    tables: [Entity<KvTable>; 3],
+    auth: Entity<AuthEditor>,
+    docs: Entity<DocsEditor>,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<SettingsViewEvent> for SettingsView {}
+
+/// The name and settings of the folder `dir` as the collection read them,
+/// or of the collection when `dir` is empty. `None` when there is no such
+/// folder.
+pub fn settings_of(collection: &Collection, dir: &Path) -> Option<(String, Defaults)> {
+    if dir.as_os_str().is_empty() {
+        return Some((collection.name.clone(), collection.defaults.clone()));
+    }
+    match collection.find(dir) {
+        Some(Node::Folder(folder)) => Some((folder.name.clone(), folder.defaults.clone())),
+        _ => None,
+    }
+}
+
+/// The settings file of the folder `dir`, relative to the collection root,
+/// whether it exists yet or not.
+pub fn settings_path(collection: &Collection, dir: &Path) -> PathBuf {
+    if dir.as_os_str().is_empty() {
+        PathBuf::from(collection.format.collection_file())
+    } else {
+        dir.join(collection.format.folder_file())
+    }
+}
+
+/// The folder whose settings file `path` is (empty for the collection's),
+/// if it is one.
+pub fn settings_dir(collection: &Collection, path: &Path) -> Option<PathBuf> {
+    let format = collection.format;
+    if path == Path::new(format.collection_file()) {
+        return Some(PathBuf::new());
+    }
+    (path.file_name()? == format.folder_file())
+        .then(|| path.parent().map(Path::to_path_buf))
+        .flatten()
+        .filter(|dir| !dir.as_os_str().is_empty())
+}
+
+impl SettingsView {
+    pub fn new(
+        collection_vars: Arc<CollectionVars>,
+        session: Entity<Session>,
+        dir: PathBuf,
+        name: String,
+        defaults: Defaults,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let scope = cx.new(|cx| {
+            let session = session.read(cx);
+            VarScope::for_settings(
+                Arc::clone(&collection_vars),
+                &dir,
+                &defaults,
+                session.environment(),
+                session.captured(),
+            )
+        });
+        let mut subscriptions = vec![cx.observe(&session, |this, _, cx| this.update_scope(cx))];
+        let tables = List::ALL.map(|list| {
+            let (table, subscription) = Self::make_table(list, &defaults, &scope, window, cx);
+            subscriptions.push(subscription);
+            table
+        });
+        let is_collection = dir.as_os_str().is_empty();
+        let auth = cx.new(|cx| {
+            let editor = AuthEditor::new(defaults.auth.clone(), scope.clone(), window, cx);
+            if is_collection {
+                editor.without_inherit()
+            } else {
+                editor
+            }
+        });
+        subscriptions.push(cx.subscribe_in(
+            &auth,
+            window,
+            |this, auth, AuthEditorEvent::Changed, _, cx| {
+                this.draft.auth = auth.read(cx).auth().clone();
+                Self::edited(cx);
+            },
+        ));
+        let folder = collection_vars.root().join(&dir);
+        let docs = cx.new(|_| DocsEditor::new(folder, defaults.docs.clone()));
+        subscriptions.push(cx.subscribe_in(
+            &docs,
+            window,
+            |this, docs, DocsEditorEvent::Changed, _, cx| {
+                this.draft.docs = docs.read(cx).docs().map(str::to_owned);
+                Self::edited(cx);
+            },
+        ));
+        Self {
+            collection_vars,
+            session,
+            scope,
+            dir,
+            name,
+            saved: defaults.clone(),
+            draft: defaults,
+            conflict: None,
+            missing: false,
+            saving: false,
+            section: Section::Headers,
+            tables,
+            auth,
+            docs,
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn make_table(
+        list: List,
+        defaults: &Defaults,
+        scope: &Entity<VarScope>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<KvTable>, Subscription) {
+        let options = match list {
+            List::Headers => Options::new(Shape::Free, ["Header", "Value"]).headers(),
+            _ => Options::new(Shape::Free, ["Name", "Value"]),
+        }
+        .vars(scope.clone());
+        let pairs = list.of(defaults).clone();
+        let id = format!("settings-{list:?}").to_lowercase();
+        let title = match list {
+            List::Headers => "",
+            List::VarsBefore => "Before the request",
+            List::VarsAfter => "From the response",
+        };
+        let table = cx.new(|cx| {
+            let mut table = KvTable::new(id, options, &pairs, window, cx);
+            table.set_title(title);
+            table
+        });
+        let subscription = cx.subscribe_in(
+            &table,
+            window,
+            move |this, table, KvTableEvent::Changed, _, cx| {
+                *list.of_mut(&mut this.draft) = table.read(cx).pairs().to_vec();
+                if list == List::VarsBefore {
+                    this.update_scope(cx);
+                }
+                Self::edited(cx);
+            },
+        );
+        (table, subscription)
+    }
+
+    /// The settings file, relative to the collection root.
+    pub fn path(&self) -> PathBuf {
+        settings_path(self.collection_vars.collection(), &self.dir)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The folder, relative to the collection root; empty for the
+    /// collection.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn is_collection(&self) -> bool {
+        self.dir.as_os_str().is_empty()
+    }
+
+    /// Whether there are edits that aren't saved.
+    pub fn is_dirty(&self) -> bool {
+        !same_settings(&self.draft, &self.saved)
+    }
+
+    #[cfg(test)]
+    pub fn draft(&self) -> &Defaults {
+        &self.draft
+    }
+
+    #[cfg(test)]
+    pub fn table(&self, ix: usize) -> Entity<KvTable> {
+        self.tables[ix].clone()
+    }
+
+    #[cfg(test)]
+    pub fn scope(&self) -> Entity<VarScope> {
+        self.scope.clone()
+    }
+
+    #[cfg(test)]
+    pub fn has_conflict(&self) -> bool {
+        self.conflict.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        cx.notify();
+    }
+
+    /// The folder was renamed or moved: `path` is its settings file's new
+    /// path.
+    pub fn set_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(dir) = path.parent() else {
+            return;
+        };
+        self.dir = dir.to_path_buf();
+        let folder = self.collection_vars.root().join(&self.dir);
+        self.docs.update(cx, |docs, _| docs.set_folder(folder));
+        self.update_scope(cx);
+        cx.notify();
+    }
+
+    /// The collection as read again: the variables around may have changed.
+    pub fn set_collection_vars(&mut self, vars: Arc<CollectionVars>, cx: &mut Context<Self>) {
+        self.collection_vars = vars;
+        self.update_scope(cx);
+    }
+
+    fn update_scope(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        let scope = VarScope::for_settings(
+            Arc::clone(&self.collection_vars),
+            &self.dir,
+            &self.draft,
+            session.environment(),
+            session.captured(),
+        );
+        self.scope.update(cx, |old, cx| {
+            *old = scope;
+            cx.notify();
+        });
+    }
+
+    /// The settings as now read from disk. Without unsaved edits they simply
+    /// replace what is shown; with them, the person chooses.
+    pub fn disk_changed(
+        &mut self,
+        name: &str,
+        defaults: &Defaults,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.missing = false;
+        if self.name != name {
+            name.clone_into(&mut self.name);
+            cx.emit(SettingsViewEvent::Changed);
+        }
+        if same_settings(defaults, &self.saved) {
+            // Scripts aren't edited here; keep what the files now say.
+            self.saved = defaults.clone();
+            cx.notify();
+            return;
+        }
+        if self.is_dirty() {
+            self.conflict = Some(defaults.clone());
+        } else {
+            self.replace(defaults.clone(), window, cx);
+        }
+        cx.emit(SettingsViewEvent::Changed);
+        cx.notify();
+    }
+
+    /// The folder is gone from disk, but there are unsaved edits worth
+    /// keeping.
+    pub fn set_missing(&mut self, cx: &mut Context<Self>) {
+        self.missing = true;
+        cx.notify();
+    }
+
+    fn replace(&mut self, defaults: Defaults, window: &mut Window, cx: &mut Context<Self>) {
+        self.saved = defaults.clone();
+        self.draft = defaults;
+        self.conflict = None;
+        for (list, table) in List::ALL.into_iter().zip(self.tables.clone()) {
+            let pairs = list.of(&self.draft).clone();
+            table.update(cx, |table, cx| table.set_pairs(&pairs, window, cx));
+        }
+        let (auth, docs) = (self.draft.auth.clone(), self.draft.docs.clone());
+        self.auth.update(cx, |e, cx| e.set_auth(&auth, window, cx));
+        self.docs
+            .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
+        self.update_scope(cx);
+    }
+
+    fn edited(cx: &mut Context<Self>) {
+        cx.emit(SettingsViewEvent::Changed);
+        cx.notify();
+    }
+
+    /// Discards the unsaved edits.
+    pub fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.conflict.take().unwrap_or_else(|| self.saved.clone());
+        self.replace(saved, window, cx);
+        cx.emit(SettingsViewEvent::Changed);
+        cx.notify();
+    }
+
+    /// Puts back the saved docs, when they are being edited.
+    fn revert_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self
+            .docs
+            .read(cx)
+            .editor()
+            .is_some_and(|e| e.read(cx).focus_handle(cx).is_focused(window));
+        if !editing {
+            return;
+        }
+        let docs = self.saved.docs.clone();
+        self.draft.docs.clone_from(&docs);
+        self.docs
+            .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
+        cx.emit(SettingsViewEvent::Changed);
+        cx.notify();
+    }
+
+    /// Keeps the edits over a version changed on disk; saving overwrites it.
+    fn keep_mine(&mut self, cx: &mut Context<Self>) {
+        if let Some(disk) = self.conflict.take() {
+            self.saved = disk;
+        }
+        cx.notify();
+    }
+
+    /// Writes the edits to disk, off the UI thread. Returns a task that
+    /// finishes with whether it worked.
+    pub fn save(&mut self, cx: &mut Context<Self>) -> Task<bool> {
+        if !self.is_dirty() || self.saving {
+            return Task::ready(!self.saving);
+        }
+        self.saving = true;
+        let collection = Arc::clone(self.collection_vars.collection());
+        let dir = self.dir.clone();
+        let defaults = self.draft.clone();
+        cx.spawn(async move |this, cx| {
+            let to_write = defaults.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let mut file = SettingsFile::open(&collection, &dir)?;
+                    file.set_defaults(&to_write);
+                    file.save()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok(()) => {
+                        this.saved = defaults;
+                        this.conflict = None;
+                        this.missing = false;
+                        cx.emit(SettingsViewEvent::Changed);
+                        cx.notify();
+                        true
+                    }
+                    Err(err) => {
+                        cx.emit(SettingsViewEvent::Notice(format!(
+                            "Couldn't save the settings of “{}”: {err}",
+                            this.name
+                        )));
+                        false
+                    }
+                }
+            })
+            .unwrap_or(false)
+        })
+    }
+
+    // ----- Drawing -----
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = theme::colors(cx);
+        let path = self.path().to_string_lossy().into_owned();
+        let kind = if self.is_collection() {
+            "Collection"
+        } else {
+            "Folder"
+        };
+        h_flex()
+            .h(px(SETTINGS_BAR_HEIGHT))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .child(
+                Icon::empty()
+                    .path("icons/settings-2.svg")
+                    .small()
+                    .text_color(colors.text_secondary),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(colors.text_secondary)
+                    .child(kind),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .font_semibold()
+                    .truncate()
+                    .child(self.name.clone()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .ml_1()
+                    .truncate()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(12.0))
+                    .text_color(colors.text_secondary)
+                    .child(path),
+            )
+    }
+
+    fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let (message, actions): (&str, bool) = if self.conflict.is_some() {
+            ("Changed on disk since you started editing.", true)
+        } else if self.missing {
+            ("The folder is gone from disk.", false)
+        } else {
+            return None;
+        };
+        Some(
+            h_flex()
+                .mx_3()
+                .mb_2()
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .rounded(theme.radius)
+                .bg(theme.warning.opacity(0.15))
+                .child(div().flex_1().child(message))
+                .when(actions, |d| {
+                    d.child(
+                        Button::new("reload-from-disk")
+                            .small()
+                            .label("Load from disk")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.revert(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("keep-mine")
+                            .small()
+                            .ghost()
+                            .label("Keep my edits")
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.keep_mine(cx)),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn count(&self, section: Section) -> usize {
+        let d = &self.draft;
+        match section {
+            Section::Headers => d.headers.len(),
+            Section::Vars => d.vars_pre_request.len() + d.vars_post_response.len(),
+            Section::Auth | Section::Docs => 0,
+        }
+    }
+
+    fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = Section::ALL
+            .iter()
+            .position(|s| *s == self.section)
+            .unwrap_or(0);
+        let this = cx.entity().downgrade();
+        TabBar::new("settings-sections")
+            .underline()
+            .px_3()
+            .selected_index(selected)
+            .children(Section::ALL.map(|s| {
+                let count = self.count(s);
+                let label: SharedString = if count > 0 {
+                    format!("{} {count}", s.label()).into()
+                } else {
+                    s.label().into()
+                };
+                Tab::new().label(label)
+            }))
+            .on_click(move |ix, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.section = Section::ALL[*ix];
+                    cx.notify();
+                })
+                .ok();
+            })
+    }
+
+    fn render_section(&self) -> AnyElement {
+        let tables = |parts: &[&Entity<KvTable>]| {
+            v_flex()
+                .px_3()
+                .pb_3()
+                .gap_4()
+                .children(parts.iter().map(|t| (*t).clone()))
+                .into_any_element()
+        };
+        match self.section {
+            Section::Headers => tables(&[&self.tables[0]]),
+            Section::Vars => tables(&[&self.tables[1], &self.tables[2]]),
+            Section::Auth => self.auth.clone().into_any_element(),
+            Section::Docs => self.docs.clone().into_any_element(),
+        }
+    }
+}
+
+/// The height of the bar above the sections, the same as a request's URL
+/// bar, so switching tabs doesn't move the sections.
+const SETTINGS_BAR_HEIGHT: f32 = 48.0;
+
+/// Settings compared on what is edited here. Scripts are not, and in
+/// `.butter` collections they aren't even part of the file.
+fn same_settings(a: &Defaults, b: &Defaults) -> bool {
+    a.headers == b.headers
+        && a.auth == b.auth
+        && a.vars_pre_request == b.vars_pre_request
+        && a.vars_post_response == b.vars_post_response
+        && a.docs == b.docs
+}
+
+impl Focusable for SettingsView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().border;
+        v_flex()
+            .id("settings-view")
+            .track_focus(&self.focus)
+            .size_full()
+            .on_action(cx.listener(|this, _: &LeaveEditor, window, cx| {
+                window.focus(&this.focus, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevertEditor, window, cx| {
+                this.revert_docs(window, cx);
+                window.focus(&this.focus, cx);
+            }))
+            .child(self.render_header(cx))
+            .children(self.render_banner(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(self.render_sections(cx))
+                    .child(
+                        div()
+                            .id("settings-section")
+                            .flex_1()
+                            .min_h_0()
+                            .pt_2()
+                            .overflow_y_scroll()
+                            .child(
+                                div()
+                                    .max_w(px(SETTINGS_MAX_WIDTH))
+                                    .child(self.render_section()),
+                            ),
+                    ),
+            )
+    }
+}
+
+/// How wide the sections grow: a tab is as wide as the window, and
+/// two-column tables any wider are hard to read across.
+const SETTINGS_MAX_WIDTH: f32 = 960.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use butter_core::model::Auth;
+
+    #[test]
+    fn scripts_arent_edits() {
+        let a = Defaults {
+            auth: Auth::Inherit,
+            ..Defaults::default()
+        };
+        let b = Defaults {
+            script_pre_request: Some("x".into()),
+            ..a.clone()
+        };
+        assert!(same_settings(&a, &b));
+        let c = Defaults {
+            auth: Auth::None,
+            ..a.clone()
+        };
+        assert!(!same_settings(&a, &c));
+    }
+}

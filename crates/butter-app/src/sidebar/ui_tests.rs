@@ -51,6 +51,9 @@ impl Harness {
                 SidebarEvent::Deleted(path) => {
                     this.events.push(format!("delete {}", path.display()));
                 }
+                SidebarEvent::OpenSettings(path) => {
+                    this.events.push(format!("settings {}", path.display()));
+                }
             },
         );
         window.focus(&sidebar.focus_handle(cx), cx);
@@ -449,4 +452,19 @@ fn files_changed_elsewhere_show_after_a_reload(cx: &mut TestAppContext) {
     assert!(rows.contains(&"Ping".to_owned()));
     // The deleted request was selected; nothing is now.
     assert_eq!(f.selected(cx), None);
+}
+
+#[gpui::test]
+fn folders_open_their_settings(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down down down");
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("orders")));
+    cx.dispatch_action(crate::actions::FolderSettings);
+    cx.run_until_parked();
+    assert_eq!(f.events(cx), ["settings orders"]);
+    // A request has no settings of its own.
+    cx.simulate_keystrokes("down down");
+    cx.dispatch_action(crate::actions::FolderSettings);
+    cx.run_until_parked();
+    assert_eq!(f.events(cx), ["settings orders"]);
 }

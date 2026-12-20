@@ -20,16 +20,15 @@ use gpui_component::{
 use notify::Watcher as _;
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseTab, CycleAppearance, EditEnvironments, FocusUrl, GoBack,
-    GoForward, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection, PreviousTab, Quit,
-    ReopenClosedTab, SaveRequest, SendRequest, ToggleSidebar,
+    self, ChooseEnvironment, CloseTab, CollectionSettings, CycleAppearance, EditEnvironments,
+    FocusUrl, GoBack, GoForward, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection,
+    PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest, ToggleSidebar,
 };
-use crate::editor::{Editor, EditorEvent, confirm_unsaved};
+use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
 use crate::env_switcher::EnvSwitcher;
 use crate::paths::display_path;
 use crate::recent::Recent;
-use crate::request_view::RequestView;
 use crate::session::{Session, SessionEvent};
 use crate::settings::{Appearance, Settings};
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -344,6 +343,9 @@ impl Workspace {
             SidebarEvent::Deleted(path) => {
                 self.with_editor(cx, |editor, cx| editor.deleted(path, cx));
             }
+            SidebarEvent::OpenSettings(dir) => {
+                self.with_editor(cx, |editor, cx| editor.open_settings(dir, window, cx));
+            }
         }
     }
 
@@ -425,8 +427,8 @@ impl Workspace {
         self.with_editor(cx, |editor, cx| editor.go_forward(window, cx));
     }
 
-    /// Requests with unsaved edits.
-    pub fn unsaved(&self, cx: &App) -> Vec<Entity<RequestView>> {
+    /// Requests and settings with unsaved edits.
+    pub fn unsaved(&self, cx: &App) -> Vec<TabView> {
         match &self.screen {
             Screen::Collection(open) => open.editor.read(cx).dirty(cx),
             _ => Vec::new(),
@@ -535,6 +537,17 @@ impl Workspace {
     }
 
     /// Opens the Environments dialog, showing the chosen environment.
+    fn on_collection_settings(
+        &mut self,
+        _: &CollectionSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_editor(cx, |editor, cx| {
+            editor.open_settings(Path::new(""), window, cx);
+        });
+    }
+
     fn on_edit_environments(
         &mut self,
         _: &EditEnvironments,
@@ -853,9 +866,24 @@ impl Workspace {
             .child(img("logo.svg").size(px(22.0)))
             .child(
                 div()
+                    .id("collection-name")
+                    .min_w_0()
+                    .ml(px(-6.0))
+                    .px(px(6.0))
+                    .py_1()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(colors.raised))
                     .font_semibold()
                     .truncate()
-                    .child(collection.name.clone()),
+                    .child(collection.name.clone())
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new("Collection settings")
+                            .build(window, cx)
+                    })
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(CollectionSettings), cx);
+                    }),
             )
             .child(div().flex_1())
             .child(open.environments.clone())
@@ -945,15 +973,18 @@ fn render_vim_status(status: butter_vim::Status, cx: &App) -> impl IntoElement {
 /// Returns whether it may go ahead now; when not, `then` runs once the
 /// person has chosen to save or not.
 pub fn may_close(
-    unsaved: Vec<Entity<RequestView>>,
+    unsaved: Vec<TabView>,
     window: &mut Window,
     cx: &mut App,
     then: impl Fn(&mut Window, &mut App) + 'static,
 ) -> bool {
     let title = match unsaved.as_slice() {
         [] => return true,
-        [one] => format!("Save changes to “{}”?", one.read(cx).name()),
-        many => format!("Save changes to {} requests?", many.len()),
+        [one] => one.save_question(cx),
+        many if many.iter().all(|v| matches!(v, TabView::Request(_))) => {
+            format!("Save changes to {} requests?", many.len())
+        }
+        many => format!("Save changes to {} files?", many.len()),
     };
     confirm_unsaved(&title, unsaved, window, cx, move |go, window, cx| {
         if go {
@@ -1031,6 +1062,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_send))
             .on_action(cx.listener(Self::on_choose_environment))
             .on_action(cx.listener(Self::on_edit_environments))
+            .on_action(cx.listener(Self::on_collection_settings))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))

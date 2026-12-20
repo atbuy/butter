@@ -29,6 +29,10 @@ actions!(
         DeleteItem,
         /// Show the selected item's file in the file manager.
         RevealItem,
+        /// Open the settings of the selected folder in a tab.
+        FolderSettings,
+        /// Open the collection's settings in a tab.
+        CollectionSettings,
         /// Select the row above.
         SelectPrevious,
         /// Select the row below.

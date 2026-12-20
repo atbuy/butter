@@ -1,4 +1,5 @@
-//! The open requests: their tabs, which one is shown, and history.
+//! The open requests and settings: their tabs, which one is shown, and
+//! history.
 //!
 //! Three ways to work, from the `tabMode` setting:
 //!
@@ -22,12 +23,15 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
 };
 
 use crate::request_view::{RequestView, RequestViewEvent};
 use crate::session::Session;
 use crate::settings::TabMode;
+use crate::settings_view::{
+    SettingsView, SettingsViewEvent, settings_dir, settings_of, settings_path,
+};
 use crate::sidebar::method_label;
 use crate::theme;
 use crate::var_scope::CollectionVars;
@@ -39,13 +43,119 @@ const CLOSED_LIMIT: usize = 20;
 const HISTORY_LIMIT: usize = 100;
 
 pub enum EditorEvent {
-    /// Another request is shown, or none.
+    /// Another request or folder is shown, or none.
     Shown(Option<PathBuf>),
     Notice(String),
 }
 
+/// What a tab shows: a request, or the settings of a folder or of the
+/// collection. Either is a file of the collection, saved the same way.
+#[derive(Clone, PartialEq)]
+pub enum TabView {
+    Request(Entity<RequestView>),
+    Settings(Entity<SettingsView>),
+}
+
+impl TabView {
+    /// The file, relative to the collection root. A folder's settings file
+    /// may not exist yet.
+    pub fn path(&self, cx: &App) -> PathBuf {
+        match self {
+            TabView::Request(view) => view.read(cx).path().to_owned(),
+            TabView::Settings(view) => view.read(cx).path(),
+        }
+    }
+
+    /// What to select in the tree while the tab is shown.
+    fn tree_path(&self, cx: &App) -> Option<PathBuf> {
+        match self {
+            TabView::Request(view) => Some(view.read(cx).path().to_owned()),
+            TabView::Settings(view) => {
+                let view = view.read(cx);
+                (!view.is_collection()).then(|| view.dir().to_owned())
+            }
+        }
+    }
+
+    pub fn name(&self, cx: &App) -> String {
+        match self {
+            TabView::Request(view) => view.read(cx).name().to_owned(),
+            TabView::Settings(view) => view.read(cx).name().to_owned(),
+        }
+    }
+
+    /// The question asked before closing it with unsaved edits.
+    pub fn save_question(&self, cx: &App) -> String {
+        match self {
+            TabView::Request(view) => format!("Save changes to “{}”?", view.read(cx).name()),
+            TabView::Settings(view) if view.read(cx).is_collection() => {
+                "Save changes to the collection settings?".to_owned()
+            }
+            TabView::Settings(view) => {
+                format!(
+                    "Save changes to the settings of “{}”?",
+                    view.read(cx).name()
+                )
+            }
+        }
+    }
+
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        match self {
+            TabView::Request(view) => view.read(cx).is_dirty(),
+            TabView::Settings(view) => view.read(cx).is_dirty(),
+        }
+    }
+
+    pub fn save(&self, cx: &mut App) -> Task<bool> {
+        match self {
+            TabView::Request(view) => view.update(cx, RequestView::save),
+            TabView::Settings(view) => view.update(cx, SettingsView::save),
+        }
+    }
+
+    pub fn revert(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            TabView::Request(view) => view.update(cx, |view, cx| view.revert(window, cx)),
+            TabView::Settings(view) => view.update(cx, |view, cx| view.revert(window, cx)),
+        }
+    }
+
+    fn set_path(&self, path: PathBuf, cx: &mut App) {
+        match self {
+            TabView::Request(view) => view.update(cx, |view, cx| view.set_path(path, cx)),
+            TabView::Settings(view) => view.update(cx, |view, cx| view.set_path(&path, cx)),
+        }
+    }
+
+    fn set_collection_vars(&self, vars: Arc<CollectionVars>, cx: &mut App) {
+        match self {
+            TabView::Request(view) => {
+                view.update(cx, |view, cx| view.set_collection_vars(vars, cx));
+            }
+            TabView::Settings(view) => {
+                view.update(cx, |view, cx| view.set_collection_vars(vars, cx));
+            }
+        }
+    }
+
+    fn set_missing(&self, cx: &mut App) {
+        match self {
+            TabView::Request(view) => view.update(cx, RequestView::set_missing),
+            TabView::Settings(view) => view.update(cx, SettingsView::set_missing),
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            TabView::Request(view) => view.clone().into_any_element(),
+            TabView::Settings(view) => view.clone().into_any_element(),
+        }
+    }
+}
+
 struct OpenTab {
-    view: Entity<RequestView>,
+    view: TabView,
     /// Replaced by the next request previewed.
     preview: bool,
     _subscription: Subscription,
@@ -86,47 +196,79 @@ impl Editor {
     }
 
     fn position(&self, path: &Path, cx: &App) -> Option<usize> {
-        self.tabs
-            .iter()
-            .position(|t| t.view.read(cx).path() == path)
+        self.tabs.iter().position(|t| t.view.path(cx) == path)
     }
 
     fn active_path(&self, cx: &App) -> Option<PathBuf> {
         self.active
             .and_then(|ix| self.tabs.get(ix))
-            .map(|t| t.view.read(cx).path().to_owned())
+            .map(|t| t.view.path(cx))
     }
 
-    /// The paths of the open requests, in tab order.
+    /// The paths of the open tabs' files, in tab order.
     #[cfg(test)]
     pub fn open_paths(&self, cx: &App) -> Vec<PathBuf> {
-        self.tabs
-            .iter()
-            .map(|t| t.view.read(cx).path().to_owned())
-            .collect()
+        self.tabs.iter().map(|t| t.view.path(cx)).collect()
     }
 
-    pub fn active_view(&self) -> Option<&Entity<RequestView>> {
+    /// The tab shown.
+    pub fn active_tab(&self) -> Option<&TabView> {
         self.active
             .and_then(|ix| self.tabs.get(ix))
             .map(|t| &t.view)
     }
 
-    /// Requests with unsaved edits.
-    pub fn dirty(&self, cx: &App) -> Vec<Entity<RequestView>> {
+    /// The request shown, if a request is.
+    pub fn active_view(&self) -> Option<&Entity<RequestView>> {
+        match self.active_tab()? {
+            TabView::Request(view) => Some(view),
+            TabView::Settings(_) => None,
+        }
+    }
+
+    /// The settings shown, if settings are.
+    #[cfg(test)]
+    pub fn active_settings(&self) -> Option<&Entity<SettingsView>> {
+        match self.active_tab()? {
+            TabView::Settings(view) => Some(view),
+            TabView::Request(_) => None,
+        }
+    }
+
+    /// Tabs with unsaved edits.
+    pub fn dirty(&self, cx: &App) -> Vec<TabView> {
         self.tabs
             .iter()
-            .filter(|t| t.view.read(cx).is_dirty())
+            .filter(|t| t.view.is_dirty(cx))
             .map(|t| t.view.clone())
             .collect()
     }
 
+    /// Whether `path` is a request, or the settings file of a folder or of
+    /// the collection, that can be opened in a tab.
+    fn can_open(&self, path: &Path) -> bool {
+        match settings_dir(&self.collection, path) {
+            Some(dir) => settings_of(&self.collection, &dir).is_some(),
+            None => matches!(self.collection.find(path), Some(Node::Request(_))),
+        }
+    }
+
     // ----- Opening and showing -----
 
-    /// Shows the request at `path`. `keep` is false for a single click in the
-    /// tree, which previews it when previews are on.
+    /// Shows the settings of the folder `dir`, or of the collection when
+    /// `dir` is empty, in a tab of their own.
+    pub fn open_settings(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let path = settings_path(&self.collection, dir);
+        self.open(&path, true, window, cx);
+    }
+
+    /// Shows the request at `path`, or the settings whose file it is. `keep`
+    /// is false for a single click in the tree, which previews a request
+    /// when previews are on.
     pub fn open(&mut self, path: &Path, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let keep = keep || self.mode != TabMode::Preview;
+        let settings = settings_dir(&self.collection, path);
+        // Settings are opened on purpose, never previewed.
+        let keep = keep || settings.is_some() || self.mode != TabMode::Preview;
         if let Some(ix) = self.position(path, cx) {
             if keep {
                 self.tabs[ix].preview = false;
@@ -134,15 +276,28 @@ impl Editor {
             self.activate(ix, true, cx);
             return;
         }
-        let Some(Node::Request(entry)) = self.collection.find(path) else {
-            return;
-        };
-        let request = entry.request.clone();
         let vars = Arc::clone(&self.vars);
         let session = self.session.clone();
-        let view =
-            cx.new(|cx| RequestView::new(vars, session, path.to_owned(), request, window, cx));
-        let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
+        let (view, subscription) = if let Some(dir) = settings {
+            let Some((name, defaults)) = settings_of(&self.collection, &dir) else {
+                return;
+            };
+            let view =
+                cx.new(|cx| SettingsView::new(vars, session, dir, name, defaults, window, cx));
+            let subscription = cx.subscribe(&view, |_, _, event, cx| {
+                Self::on_settings_event(event, cx);
+            });
+            (TabView::Settings(view), subscription)
+        } else {
+            let Some(Node::Request(entry)) = self.collection.find(path) else {
+                return;
+            };
+            let request = entry.request.clone();
+            let view =
+                cx.new(|cx| RequestView::new(vars, session, path.to_owned(), request, window, cx));
+            let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
+            (TabView::Request(view), subscription)
+        };
         let tab = OpenTab {
             view,
             preview: !keep,
@@ -154,7 +309,7 @@ impl Editor {
         let replace = self
             .tabs
             .iter()
-            .position(|t| t.preview && !t.view.read(cx).is_dirty())
+            .position(|t| t.preview && !t.view.is_dirty(cx))
             .filter(|_| !keep);
         let ix = if let Some(ix) = replace {
             self.tabs[ix] = tab;
@@ -186,8 +341,13 @@ impl Editor {
             self.drop_hidden_clean(cx);
         }
         self.scroll.scroll_to_item(self.active.unwrap_or(0));
-        cx.emit(EditorEvent::Shown(self.active_path(cx)));
+        cx.emit(EditorEvent::Shown(self.shown_in_tree(cx)));
         cx.notify();
+    }
+
+    /// What the tree should select for the tab shown.
+    fn shown_in_tree(&self, cx: &App) -> Option<PathBuf> {
+        self.active_tab().and_then(|t| t.tree_path(cx))
     }
 
     /// Without tabs, only the request shown and those with unsaved edits
@@ -197,8 +357,7 @@ impl Editor {
             return;
         };
         let shown = self.tabs[active].view.clone();
-        self.tabs
-            .retain(|t| t.view == shown || t.view.read(cx).is_dirty());
+        self.tabs.retain(|t| t.view == shown || t.view.is_dirty(cx));
         self.active = self.tabs.iter().position(|t| t.view == shown);
     }
 
@@ -234,10 +393,8 @@ impl Editor {
             let Some(path) = next else {
                 return;
             };
-            // Skip requests that no longer exist.
-            if self.position(&path, cx).is_none()
-                && !matches!(self.collection.find(&path), Some(Node::Request(_)))
-            {
+            // Skip what no longer exists.
+            if self.position(&path, cx).is_none() && !self.can_open(&path) {
                 continue;
             }
             if let Some(current) = current {
@@ -258,7 +415,7 @@ impl Editor {
 
     pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(path) = self.closed.pop() {
-            if matches!(self.collection.find(&path), Some(Node::Request(_))) {
+            if self.can_open(&path) {
                 self.open(&path, true, window, cx);
                 return;
             }
@@ -268,9 +425,8 @@ impl Editor {
     // ----- Saving and closing -----
 
     pub fn save_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_view().cloned() {
-            view.update(cx, super::request_view::RequestView::save)
-                .detach();
+        if let Some(view) = self.active_tab().cloned() {
+            view.save(cx).detach();
         }
     }
 
@@ -286,14 +442,14 @@ impl Editor {
             return;
         };
         let view = tab.view.clone();
-        if !view.read(cx).is_dirty() {
+        if !view.is_dirty(cx) {
             self.remove(&view, cx);
             return;
         }
-        let name = view.read(cx).name().to_owned();
+        let question = view.save_question(cx);
         let this = cx.entity().downgrade();
         confirm_unsaved(
-            &format!("Save changes to “{name}”?"),
+            &question,
             vec![view.clone()],
             window,
             cx,
@@ -305,12 +461,12 @@ impl Editor {
         );
     }
 
-    fn remove(&mut self, view: &Entity<RequestView>, cx: &mut Context<Self>) {
+    fn remove(&mut self, view: &TabView, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| &t.view == view) else {
             return;
         };
         let tab = self.tabs.remove(ix);
-        self.closed.push(tab.view.read(cx).path().to_owned());
+        self.closed.push(tab.view.path(cx));
         if self.closed.len() > CLOSED_LIMIT {
             self.closed.remove(0);
         }
@@ -322,7 +478,7 @@ impl Editor {
             Some(active) if active == ix => Some(ix.min(self.tabs.len() - 1)),
             other => other,
         };
-        cx.emit(EditorEvent::Shown(self.active_path(cx)));
+        cx.emit(EditorEvent::Shown(self.shown_in_tree(cx)));
         cx.notify();
     }
 
@@ -339,21 +495,39 @@ impl Editor {
         self.collection = collection;
         let mut gone = Vec::new();
         for tab in &self.tabs {
-            let vars = Arc::clone(&self.vars);
-            tab.view
-                .update(cx, |view, cx| view.set_collection_vars(vars, cx));
-            let path = tab.view.read(cx).path().to_owned();
-            match self.collection.find(&path) {
-                Some(Node::Request(entry)) => {
-                    let request = entry.request.clone();
-                    tab.view
-                        .update(cx, |view, cx| view.disk_changed(&request, window, cx));
+            tab.view.set_collection_vars(Arc::clone(&self.vars), cx);
+            let found = match &tab.view {
+                TabView::Request(view) => {
+                    let path = view.read(cx).path().to_owned();
+                    match self.collection.find(&path) {
+                        Some(Node::Request(entry)) => {
+                            let request = entry.request.clone();
+                            view.update(cx, |view, cx| view.disk_changed(&request, window, cx));
+                            true
+                        }
+                        _ => false,
+                    }
                 }
-                _ if tab.view.read(cx).is_dirty() => {
-                    tab.view
-                        .update(cx, super::request_view::RequestView::set_missing);
+                TabView::Settings(view) => {
+                    let dir = view.read(cx).dir().to_owned();
+                    match settings_of(&self.collection, &dir) {
+                        Some((name, defaults)) => {
+                            view.update(cx, |view, cx| {
+                                view.disk_changed(&name, &defaults, window, cx);
+                            });
+                            true
+                        }
+                        None => false,
+                    }
                 }
-                _ => gone.push(tab.view.clone()),
+            };
+            if found {
+                continue;
+            }
+            if tab.view.is_dirty(cx) {
+                tab.view.set_missing(cx);
+            } else {
+                gone.push(tab.view.clone());
             }
         }
         for view in gone {
@@ -366,9 +540,8 @@ impl Editor {
     pub fn moved(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
         let remap = |p: &Path| p.strip_prefix(old).ok().map(|rest| new.join(rest));
         for tab in &self.tabs {
-            let path = tab.view.read(cx).path().to_owned();
-            if let Some(path) = remap(&path) {
-                tab.view.update(cx, |view, cx| view.set_path(path, cx));
+            if let Some(path) = remap(&tab.view.path(cx)) {
+                tab.view.set_path(path, cx);
             }
         }
         for path in self
@@ -381,7 +554,7 @@ impl Editor {
                 *path = new;
             }
         }
-        cx.emit(EditorEvent::Shown(self.active_path(cx)));
+        cx.emit(EditorEvent::Shown(self.shown_in_tree(cx)));
         cx.notify();
     }
 
@@ -391,13 +564,20 @@ impl Editor {
         let doomed: Vec<_> = self
             .tabs
             .iter()
-            .filter(|t| t.view.read(cx).path().starts_with(path))
+            .filter(|t| t.view.path(cx).starts_with(path))
             .map(|t| t.view.clone())
             .collect();
         for view in doomed {
             self.remove(&view, cx);
         }
         self.closed.retain(|p| !p.starts_with(path));
+    }
+
+    fn on_settings_event(event: &SettingsViewEvent, cx: &mut Context<Self>) {
+        match event {
+            SettingsViewEvent::Changed => cx.notify(),
+            SettingsViewEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
+        }
     }
 
     fn on_view_event(
@@ -410,7 +590,10 @@ impl Editor {
         match event {
             RequestViewEvent::Changed => cx.notify(),
             RequestViewEvent::Engaged => {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| &t.view == view)
+                if let Some(tab) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.view == TabView::Request(view.clone()))
                     && tab.preview
                 {
                     tab.preview = false;
@@ -454,10 +637,27 @@ impl Editor {
     ) -> AnyElement {
         let colors = theme::colors(cx);
         let border = cx.theme().border;
-        let view = tab.view.read(cx);
         let active = self.active == Some(ix);
-        let dirty = view.is_dirty();
-        let method = view.method();
+        let dirty = tab.view.is_dirty(cx);
+        let name = tab.view.name(cx);
+        let leading = match &tab.view {
+            TabView::Request(view) => {
+                let method = view.read(cx).method();
+                div()
+                    .flex_none()
+                    .font_family("JetBrains Mono")
+                    .font_bold()
+                    .text_size(px(10.5))
+                    .text_color(method.map_or(colors.method_other, |m| colors.method(m)))
+                    .child(method.map_or("—", method_label))
+                    .into_any_element()
+            }
+            TabView::Settings(_) => Icon::empty()
+                .path("icons/settings-2.svg")
+                .xsmall()
+                .text_color(colors.text_secondary)
+                .into_any_element(),
+        };
         let group: gpui::SharedString = format!("tab-{ix}").into();
         h_flex()
             .id(("tab", ix))
@@ -473,21 +673,13 @@ impl Editor {
             .cursor_pointer()
             .when(active, |d| d.bg(selected_bg))
             .when(!active, |d| d.text_color(colors.text_secondary))
-            .child(
-                div()
-                    .flex_none()
-                    .font_family("JetBrains Mono")
-                    .font_bold()
-                    .text_size(px(10.5))
-                    .text_color(method.map_or(colors.method_other, |m| colors.method(m)))
-                    .child(method.map_or("—", method_label)),
-            )
+            .child(leading)
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .when(tab.preview, gpui::Styled::italic)
-                    .child(view.name().to_owned()),
+                    .child(name),
             )
             .child(
                 div()
@@ -541,8 +733,8 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match self.active_view() {
-            Some(view) => view.clone().into_any_element(),
+        let body = match self.active_tab() {
+            Some(view) => view.element(),
             None => div()
                 .size_full()
                 .flex()
@@ -565,7 +757,7 @@ impl Render for Editor {
 /// or saving failed.
 pub fn confirm_unsaved(
     title: &str,
-    views: Vec<Entity<RequestView>>,
+    views: Vec<TabView>,
     window: &mut Window,
     cx: &mut App,
     done: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -601,7 +793,7 @@ pub fn confirm_unsaved(
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
                                 for view in &discard_views {
-                                    view.update(cx, |view, cx| view.revert(window, cx));
+                                    view.revert(window, cx);
                                 }
                                 on_discard(true, window, cx);
                             }),
@@ -613,10 +805,8 @@ pub fn confirm_unsaved(
                             .label("Save")
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
-                                let saves: Vec<Task<bool>> = save_views
-                                    .iter()
-                                    .map(|v| v.update(cx, super::request_view::RequestView::save))
-                                    .collect();
+                                let saves: Vec<Task<bool>> =
+                                    save_views.iter().map(|v| v.save(cx)).collect();
                                 let on_save = on_save.clone();
                                 window
                                     .spawn(cx, async move |cx| {

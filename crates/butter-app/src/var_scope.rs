@@ -108,6 +108,11 @@ impl CollectionVars {
     pub fn root(&self) -> &Path {
         &self.collection.root
     }
+
+    /// The collection as read when these were worked out.
+    pub fn collection(&self) -> &Arc<Collection> {
+        &self.collection
+    }
 }
 
 /// Calls `f` on every folder, outer folders first.
@@ -116,6 +121,36 @@ fn visit_folders(items: &[Node], f: &mut impl FnMut(&Folder)) {
         if let Node::Folder(folder) = node {
             f(folder);
             visit_folders(&folder.items, f);
+        }
+    }
+}
+
+/// Adds the enabled variables of every environment, the chosen one first;
+/// the others are listed but not used.
+fn environment_vars(
+    collection: &Collection,
+    environment: Option<&str>,
+    add: &mut impl FnMut(&str, SharedString, Option<String>, bool),
+) {
+    let chosen = |name: &str| environment.is_some_and(|e| e.eq_ignore_ascii_case(name));
+    let (active, others): (Vec<_>, Vec<_>) = collection
+        .environments
+        .iter()
+        .partition(|e| chosen(&e.name));
+    for env in active.into_iter().chain(others) {
+        let active = chosen(&env.name);
+        let source: SharedString = if active {
+            format!("Environment {}", env.name).into()
+        } else {
+            format!("Environment {}, not chosen", env.name).into()
+        };
+        for var in env.variables.iter().filter(|v| v.enabled) {
+            let value = if var.secret {
+                MASK.to_owned()
+            } else {
+                var.value.clone()
+            };
+            add(&var.name, source.clone(), Some(value), active);
         }
     }
 }
@@ -147,7 +182,17 @@ pub fn script_sets(script: &str) -> Vec<String> {
     names
 }
 
-/// The variables one request can use.
+/// Whose variables a scope is worked out for, as now edited.
+#[derive(Clone, Copy)]
+enum Owner<'a> {
+    /// The request at this path.
+    Request(&'a Path, &'a Request),
+    /// The settings of the folder at this path, or of the collection when
+    /// the path is empty.
+    Settings(&'a Path, &'a Defaults),
+}
+
+/// The variables one request, or one folder's settings, can use.
 pub struct VarScope {
     shared: Arc<CollectionVars>,
     /// Every name with where it's set, highest priority first.
@@ -162,6 +207,33 @@ impl VarScope {
         shared: Arc<CollectionVars>,
         path: &Path,
         request: &Request,
+        environment: Option<&str>,
+        captured: &BTreeMap<String, String>,
+    ) -> Self {
+        Self::build(shared, Owner::Request(path, request), environment, captured)
+    }
+
+    /// The scope of the settings of the folder `dir`, or of the collection
+    /// when `dir` is empty, as `defaults` now read: what their headers and
+    /// auth can use.
+    pub fn for_settings(
+        shared: Arc<CollectionVars>,
+        dir: &Path,
+        defaults: &Defaults,
+        environment: Option<&str>,
+        captured: &BTreeMap<String, String>,
+    ) -> Self {
+        Self::build(
+            shared,
+            Owner::Settings(dir, defaults),
+            environment,
+            captured,
+        )
+    }
+
+    fn build(
+        shared: Arc<CollectionVars>,
+        owner: Owner<'_>,
         environment: Option<&str>,
         captured: &BTreeMap<String, String>,
     ) -> Self {
@@ -182,57 +254,74 @@ impl VarScope {
         }
         // This request's own entries are taken from `request`, which may
         // have edits not yet saved.
+        let own_path = match owner {
+            Owner::Request(path, _) => Some(path),
+            Owner::Settings(..) => None,
+        };
         for (name, sources) in &shared.set_later {
             for (source, from) in sources {
-                if from.as_deref() != Some(path) {
+                if own_path.is_none() || from.as_deref() != own_path {
                     add(name, source.clone(), None, true);
                 }
             }
         }
-        for pair in enabled(&request.vars_post_response) {
-            add(&pair.name, "After this request".into(), None, true);
-        }
-        for name in [
-            &request.script_pre_request,
-            &request.script_post_response,
-            &request.tests,
-        ]
-        .into_iter()
-        .flat_map(|s| script_sets(s.as_deref().unwrap_or_default()))
-        {
-            add(&name, "Script in this request".into(), None, true);
-        }
-        for pair in enabled(&request.vars_pre_request) {
-            add(&pair.name, "Request".into(), Some(pair.value.clone()), true);
-        }
-        for folder in collection.folders_of(path).into_iter().rev() {
+        // The folders the variables are inherited from, and the collection
+        // variables as they now read.
+        let (folders, collection_vars) = match owner {
+            Owner::Request(path, request) => {
+                for pair in enabled(&request.vars_post_response) {
+                    add(&pair.name, "After this request".into(), None, true);
+                }
+                for name in [
+                    &request.script_pre_request,
+                    &request.script_post_response,
+                    &request.tests,
+                ]
+                .into_iter()
+                .flat_map(|s| script_sets(s.as_deref().unwrap_or_default()))
+                {
+                    add(&name, "Script in this request".into(), None, true);
+                }
+                for pair in enabled(&request.vars_pre_request) {
+                    add(&pair.name, "Request".into(), Some(pair.value.clone()), true);
+                }
+                (
+                    collection.folders_of(path),
+                    &collection.defaults.vars_pre_request,
+                )
+            }
+            Owner::Settings(dir, _) if dir.as_os_str().is_empty() => (Vec::new(), &Vec::new()),
+            Owner::Settings(dir, defaults) => {
+                let mut folders = collection.folders_of(dir);
+                let name = match folders.last() {
+                    Some(folder) if folder.path == dir => folders.pop().map(|f| f.name.clone()),
+                    _ => None,
+                }
+                .unwrap_or_else(|| {
+                    dir.file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                });
+                let source: SharedString = format!("Folder {name}").into();
+                for pair in enabled(&defaults.vars_pre_request) {
+                    add(&pair.name, source.clone(), Some(pair.value.clone()), true);
+                }
+                (folders, &collection.defaults.vars_pre_request)
+            }
+        };
+        for folder in folders.into_iter().rev() {
             for pair in enabled(&folder.defaults.vars_pre_request) {
                 let source = format!("Folder {}", folder.name).into();
                 add(&pair.name, source, Some(pair.value.clone()), true);
             }
         }
-        let chosen = |name: &str| environment.is_some_and(|e| e.eq_ignore_ascii_case(name));
-        let (active, others): (Vec<_>, Vec<_>) = collection
-            .environments
-            .iter()
-            .partition(|e| chosen(&e.name));
-        for env in active.into_iter().chain(others) {
-            let active = chosen(&env.name);
-            let source: SharedString = if active {
-                format!("Environment {}", env.name).into()
-            } else {
-                format!("Environment {}, not chosen", env.name).into()
-            };
-            for var in env.variables.iter().filter(|v| v.enabled) {
-                let value = if var.secret {
-                    MASK.to_owned()
-                } else {
-                    var.value.clone()
-                };
-                add(&var.name, source.clone(), Some(value), active);
+        environment_vars(collection, environment, &mut add);
+        let collection_vars = match owner {
+            Owner::Settings(dir, defaults) if dir.as_os_str().is_empty() => {
+                &defaults.vars_pre_request
             }
-        }
-        for pair in enabled(&collection.defaults.vars_pre_request) {
+            _ => collection_vars,
+        };
+        for pair in enabled(collection_vars) {
             add(
                 &pair.name,
                 "Collection".into(),

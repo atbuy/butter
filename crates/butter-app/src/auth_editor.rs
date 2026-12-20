@@ -109,6 +109,9 @@ pub struct AuthEditor {
     /// The request's variables, for the fields.
     scope: Entity<VarScope>,
     stash: HashMap<Kind, Auth>,
+    /// Whether Inherit is offered: not for the collection, which has
+    /// nothing to inherit from.
+    inherit: bool,
     fields: Vec<Field>,
     subscriptions: Vec<Subscription>,
 }
@@ -126,11 +129,18 @@ impl AuthEditor {
             auth,
             scope,
             stash: HashMap::new(),
+            inherit: true,
             fields: Vec::new(),
             subscriptions: Vec::new(),
         };
         this.build(window, cx);
         this
+    }
+
+    /// Leaves Inherit out of the methods offered.
+    pub fn without_inherit(mut self) -> Self {
+        self.inherit = false;
+        self
     }
 
     pub fn auth(&self) -> &Auth {
@@ -294,6 +304,7 @@ impl Render for AuthEditor {
         let current = Kind::of(&self.auth);
         let label = current.map_or_else(|| other_label(&self.auth), |k| k.label().to_owned());
         let this = cx.entity().downgrade();
+        let inherit = self.inherit;
         let row = |label: &'static str| {
             div()
                 .w(px(120.0))
@@ -323,7 +334,10 @@ impl Render for AuthEditor {
                         .label(label)
                         .dropdown_caret(true)
                         .dropdown_menu(move |menu, _, _| {
-                            Kind::ALL.into_iter().fold(menu, |menu, kind| {
+                            let kinds = Kind::ALL
+                                .into_iter()
+                                .filter(move |k| inherit || *k != Kind::Inherit);
+                            kinds.fold(menu, |menu, kind| {
                                 let this = this.clone();
                                 menu.item(
                                     PopupMenuItem::new(kind.label())
