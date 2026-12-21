@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use rustls::RootCertStore;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// The value of `User-Agent` when the request doesn't set one.
@@ -143,7 +144,7 @@ impl Default for Options {
 }
 
 /// Everything that happened for one request: one hop, plus one per redirect.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Exchange {
     pub hops: Vec<Hop>,
 }
@@ -170,7 +171,7 @@ impl Exchange {
 }
 
 /// One request and its response.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hop {
     pub request: SentRequest,
     pub response: Response,
@@ -180,17 +181,18 @@ pub struct Hop {
 }
 
 /// A request as it was sent, with the headers Butter added.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SentRequest {
     pub method: String,
     pub url: String,
     pub version: &'static str,
     pub headers: Vec<(String, String)>,
+    #[serde(with = "bytes")]
     pub body: Vec<u8>,
 }
 
 /// A response as it was received.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Response {
     pub version: String,
     pub status: u16,
@@ -199,6 +201,7 @@ pub struct Response {
     /// In the order received, with names in the case received.
     pub headers: Vec<(String, String)>,
     /// The body, decoded when it was compressed and `decompress` is on.
+    #[serde(with = "bytes")]
     pub body: Vec<u8>,
     /// The body's size as sent, before decoding.
     pub encoded_size: usize,
@@ -221,9 +224,11 @@ impl Response {
 }
 
 /// The raw bytes of one hop.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Raw {
+    #[serde(with = "bytes")]
     pub request: Vec<u8>,
+    #[serde(with = "bytes")]
     pub response: Vec<u8>,
     /// `true` for HTTP/1.1, where these are the bytes on the wire (inside
     /// TLS). `false` for HTTP/2, where they are rebuilt from the frames.
@@ -233,7 +238,7 @@ pub struct Raw {
 }
 
 /// Where the time of one hop went. Phases that didn't happen are zero.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Timing {
     /// Looking up the host's addresses.
     pub dns: Duration,
@@ -251,7 +256,7 @@ pub struct Timing {
 }
 
 /// The connection a hop used.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {
     pub remote: SocketAddr,
     pub local: SocketAddr,
@@ -259,7 +264,7 @@ pub struct Connection {
 }
 
 /// Details of a TLS connection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsInfo {
     /// Such as `TLSv1.3`.
     pub version: String,
@@ -268,13 +273,15 @@ pub struct TlsInfo {
     /// The protocol agreed on, such as `h2`.
     pub alpn: Option<String>,
     /// The server's certificates in DER form, its own first.
+    #[serde(with = "bytes_list")]
     pub certificates: Vec<Vec<u8>>,
     /// Whether certificate checks were skipped.
     pub insecure: bool,
 }
 
 /// What kind of failure stopped a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     /// The request itself is wrong, such as an invalid URL or header.
     InvalidRequest,
@@ -290,7 +297,7 @@ pub enum ErrorKind {
 }
 
 /// Why a request failed, with the hops that completed before it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendError {
     pub kind: ErrorKind,
     pub message: String,
@@ -767,5 +774,73 @@ pub(crate) fn capped(bytes: &[u8], limit: usize, truncated: &mut bool) -> Vec<u8
         bytes[..limit].to_vec()
     } else {
         bytes.to_vec()
+    }
+}
+
+/// Bytes as base64 text, much smaller in JSON than a list of numbers.
+mod bytes {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&BASE64.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(d)?;
+        BASE64.decode(text).map_err(serde::de::Error::custom)
+    }
+}
+
+mod bytes_list {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[allow(clippy::ptr_arg, reason = "serde passes the field as it is")]
+    pub fn serialize<S: Serializer>(list: &Vec<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(list.iter().map(|b| BASE64.encode(b)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<u8>>, D::Error> {
+        Vec::<String>::deserialize(d)?
+            .into_iter()
+            .map(|t| BASE64.decode(t).map_err(serde::de::Error::custom))
+            .collect()
+    }
+}
+
+/// A [`SentRequest`] as read back: its version is owned until it's matched
+/// to one of the versions sent.
+#[derive(Deserialize)]
+struct SentRequestRead {
+    method: String,
+    url: String,
+    version: String,
+    headers: Vec<(String, String)>,
+    #[serde(with = "bytes")]
+    body: Vec<u8>,
+}
+
+impl<'de> Deserialize<'de> for SentRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        SentRequestRead::deserialize(d).map(Into::into)
+    }
+}
+
+impl From<SentRequestRead> for SentRequest {
+    fn from(read: SentRequestRead) -> Self {
+        SentRequest {
+            method: read.method,
+            url: read.url,
+            version: match read.version.as_str() {
+                "HTTP/2" => "HTTP/2",
+                "HTTP/1.0" => "HTTP/1.0",
+                _ => "HTTP/1.1",
+            },
+            headers: read.headers,
+            body: read.body,
+        }
     }
 }

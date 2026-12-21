@@ -54,7 +54,7 @@ fn open(mode: TabMode, cx: &mut TestAppContext) -> (Fixture, &mut VisualTestCont
     let (_, cx) = cx.add_window_view(|window, cx| {
         crate::theme::apply(Appearance::Dark, window, cx);
         let s = cx.new(|_| Session::new(Arc::clone(&collection), Some("local")));
-        let e = cx.new(|_| Editor::new(collection, s.clone(), mode));
+        let e = cx.new(|cx| Editor::new(collection, s.clone(), mode, cx));
         editor = Some(e.clone());
         session = Some(s);
         let harness = cx.new(|_| Harness { editor: e });
@@ -273,7 +273,7 @@ fn changes_on_disk_show_unless_there_are_edits(cx: &mut TestAppContext) {
             .iter()
             .map(|t| match &t.view {
                 super::TabView::Request(view) => view.read(cx),
-                super::TabView::Settings(_) => unreachable!(),
+                super::TabView::Settings(_) | super::TabView::History(_) => unreachable!(),
             })
             .collect();
         (views[0].url().to_owned(), views[1].has_conflict())

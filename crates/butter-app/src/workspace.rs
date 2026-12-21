@@ -22,11 +22,13 @@ use notify::Watcher as _;
 use crate::actions::{
     self, ChooseEnvironment, CloseTab, CollectionSettings, CycleAppearance, EditEnvironments,
     FocusUrl, GoBack, GoForward, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection,
-    OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest, ToggleSidebar,
+    OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest, ShowHistory,
+    ShowRequests, ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
 use crate::env_switcher::EnvSwitcher;
+use crate::history_list::{HistoryList, HistoryListEvent};
 use crate::paths::display_path;
 use crate::recent::Recent;
 use crate::session::{Session, SessionEvent};
@@ -55,6 +57,9 @@ enum Screen {
 struct Open {
     collection: Arc<Collection>,
     sidebar: Entity<Sidebar>,
+    history: Entity<HistoryList>,
+    /// Whether the sidebar shows the history rather than the requests.
+    showing_history: bool,
     editor: Entity<Editor>,
     session: Entity<Session>,
     environments: Entity<EnvSwitcher>,
@@ -63,7 +68,7 @@ struct Open {
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
@@ -172,17 +177,32 @@ impl Workspace {
                 let collection = Arc::new(collection);
                 let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&collection), cx));
                 let environment = self.recent.environment(&collection.root);
-                let session = cx.new(|_| Session::new(Arc::clone(&collection), environment));
+                let keep_history = self.settings.keep_history;
+                let session = cx.new(|cx| {
+                    let mut session = Session::new(Arc::clone(&collection), environment);
+                    session.set_recording(keep_history);
+                    if let Some(base) = crate::paths::state_dir() {
+                        let store = butter_core::history::Store::for_collection(
+                            &base.join("history"),
+                            &collection.root,
+                            butter_core::history::Limits::default(),
+                        );
+                        session.keep_history(store, cx);
+                    }
+                    session
+                });
+                let history = cx.new(|cx| HistoryList::new(session.clone(), window, cx));
                 let environments = cx.new(|cx| EnvSwitcher::new(session.clone(), cx));
                 let mode = self.settings.tab_mode;
                 let editor =
-                    cx.new(|_| Editor::new(Arc::clone(&collection), session.clone(), mode));
+                    cx.new(|cx| Editor::new(Arc::clone(&collection), session.clone(), mode, cx));
                 let subscriptions = [
                     cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
                     cx.subscribe_in(&editor, window, Self::on_editor_event),
                     cx.subscribe(&session, |this, session, event, cx| {
                         this.on_session_event(&session, event, cx);
                     }),
+                    cx.subscribe_in(&history, window, Self::on_history_event),
                 ];
                 let (watcher, reloads) = Self::watch(&collection.root, window, cx);
                 sidebar.update(cx, |sidebar, cx| {
@@ -191,6 +211,8 @@ impl Workspace {
                 self.screen = Screen::Collection(Box::new(Open {
                     collection,
                     sidebar,
+                    history,
+                    showing_history: false,
                     editor,
                     session,
                     environments,
@@ -358,6 +380,93 @@ impl Workspace {
         }
     }
 
+    fn on_history_event(
+        &mut self,
+        _: &Entity<HistoryList>,
+        event: &HistoryListEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            HistoryListEvent::Open(id) => {
+                self.with_editor(cx, |editor, cx| editor.open_history(id, window, cx));
+            }
+            HistoryListEvent::Restore(id) => self.restore(id.clone(), window, cx),
+        }
+    }
+
+    /// Reads a sent request from the history and puts it back in its
+    /// editor.
+    fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let Some(store) = open.session.read(cx).history_store().cloned() else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let entry = cx.background_spawn(async move { store.load(&id) }).await;
+            this.update_in(cx, |this, window, cx| {
+                let restored = entry.map_err(|e| e.to_string()).and_then(|entry| {
+                    let path = PathBuf::from(&entry.summary.path);
+                    entry.request().map(|request| (path, request))
+                });
+                match restored {
+                    Ok((path, request)) => this.with_editor(cx, |editor, cx| {
+                        editor.restore(&path, request, window, cx);
+                    }),
+                    Err(err) => {
+                        this.notice = Some(
+                            format!("Couldn't read the request from the history: {err}").into(),
+                        );
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows the requests or the history in the sidebar, with the focus in
+    /// it.
+    fn show_history(&mut self, history: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &mut self.screen else {
+            return;
+        };
+        open.showing_history = history;
+        self.sidebar_open = true;
+        if history {
+            open.history
+                .update(cx, |list, cx| list.focus_list(window, cx));
+        } else {
+            let focus = open.sidebar.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_show_history(&mut self, _: &ShowHistory, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_history(true, window, cx);
+    }
+
+    fn on_show_requests(&mut self, _: &ShowRequests, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_history(false, window, cx);
+    }
+
+    fn on_toggle_history(
+        &mut self,
+        _: &ToggleHistory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let showing = match &self.screen {
+            Screen::Collection(open) => open.showing_history && self.sidebar_open,
+            _ => return,
+        };
+        self.show_history(!showing, window, cx);
+    }
+
     fn on_editor_event(
         &mut self,
         _: &Entity<Editor>,
@@ -460,8 +569,9 @@ impl Workspace {
     }
 
     fn new_item(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        if let Screen::Collection(open) = &self.screen {
+        if let Screen::Collection(open) = &mut self.screen {
             self.sidebar_open = true;
+            open.showing_history = false;
             open.sidebar
                 .update(cx, |sidebar, cx| sidebar.new_item(kind, cx));
             cx.notify();
@@ -644,6 +754,12 @@ impl Workspace {
             Change::VimMode(on) => {
                 self.settings.vim_mode = *on;
                 vim_mode::set_on(*on, cx);
+            }
+            Change::KeepHistory(on) => {
+                self.settings.keep_history = *on;
+                if let Screen::Collection(open) = &self.screen {
+                    open.session.update(cx, |s, _| s.set_recording(*on));
+                }
             }
         }
         cx.notify();
@@ -1028,7 +1144,13 @@ impl Workspace {
                                 .flex_none()
                                 .border_r_1()
                                 .border_color(theme.border)
-                                .child(open.sidebar.clone()),
+                                .map(|d| {
+                                    if open.showing_history {
+                                        d.child(open.history.clone())
+                                    } else {
+                                        d.child(open.sidebar.clone())
+                                    }
+                                }),
                         )
                     })
                     .child(main),
@@ -1155,6 +1277,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open))
             .on_action(cx.listener(Self::on_new_collection))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_show_history))
+            .on_action(cx.listener(Self::on_show_requests))
+            .on_action(cx.listener(Self::on_toggle_history))
             .on_action(cx.listener(Self::on_cycle_appearance))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_new_request))

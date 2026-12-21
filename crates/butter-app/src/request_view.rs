@@ -315,6 +315,12 @@ impl RequestView {
             return;
         }
         let job = self.session.read(cx).job(&self.path, self.draft.clone());
+        // What the history keeps: the request as it is now, edits and all.
+        let kept = (
+            self.path.clone(),
+            self.draft.clone(),
+            job.environment.clone(),
+        );
         let handle = engine::send(job);
         let abort = handle.abort_handle();
         self.response.update(cx, ResponsePanel::set_sending);
@@ -328,8 +334,13 @@ impl RequestView {
                     Err(err) => Sent::not_prepared(format!("Sending stopped unexpectedly: {err}")),
                 };
                 let captured = sent.captured.clone();
-                this.session.update(cx, |s, cx| s.capture(captured, cx));
-                this.response.update(cx, |r, cx| r.set_sent(sent, cx));
+                let sent = Arc::new(sent);
+                let (path, request, environment) = kept;
+                this.session.update(cx, |s, cx| {
+                    s.capture(captured, cx);
+                    s.record(path, request, environment, Arc::clone(&sent), cx);
+                });
+                this.response.update(cx, |r, cx| r.set_shared(sent, cx));
                 cx.notify();
             })
             .ok();
@@ -521,10 +532,39 @@ impl RequestView {
         cx.notify();
     }
 
+    /// Puts `request`, as it was sent earlier, in the editor. What the
+    /// history doesn't keep (the name, the place in the folder, scripts and
+    /// tests) stays as it is; saving writes the rest.
+    pub fn restore(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        let current = &self.draft;
+        let kind = if matches!(request.body, Body::GraphQl { .. }) {
+            butter_core::model::RequestKind::GraphQl
+        } else {
+            butter_core::model::RequestKind::Http
+        };
+        self.draft = Request {
+            name: current.name.clone(),
+            seq: current.seq,
+            kind,
+            script_pre_request: current.script_pre_request.clone(),
+            script_post_response: current.script_post_response.clone(),
+            tests: current.tests.clone(),
+            ..request
+        };
+        self.show_draft(window, cx);
+        cx.emit(RequestViewEvent::Changed);
+        cx.notify();
+    }
+
     fn replace(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         self.saved = request.clone();
         self.draft = request;
         self.conflict = None;
+        self.show_draft(window, cx);
+    }
+
+    /// Shows the draft in every field.
+    fn show_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_url(window, cx);
         for list in List::ALL {
             self.show_list(list, window, cx);

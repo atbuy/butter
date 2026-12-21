@@ -912,6 +912,7 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "jiff 0.2.46",
  "log",
  "lsp-types",
  "notify",

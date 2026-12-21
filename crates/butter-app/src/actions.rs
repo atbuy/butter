@@ -13,6 +13,12 @@ actions!(
         NewCollection,
         /// Show or hide the sidebar.
         ToggleSidebar,
+        /// Show the collection's requests in the sidebar.
+        ShowRequests,
+        /// Show the requests sent in the sidebar.
+        ShowHistory,
+        /// Switch the sidebar between the requests and the history.
+        ToggleHistory,
         /// Switch between System, Light and Dark.
         CycleAppearance,
         /// Quit Butter.

@@ -69,6 +69,7 @@ pub enum Change {
     Appearance(Appearance),
     TabMode(TabMode),
     VimMode(bool),
+    KeepHistory(bool),
 }
 
 pub enum SettingsDialogEvent {
@@ -91,6 +92,7 @@ pub struct SettingsDialog {
     appearance: Appearance,
     tab_mode: TabMode,
     vim_mode: bool,
+    keep_history: bool,
     search: Entity<InputState>,
     query: String,
     /// The command whose shortcut is being recorded.
@@ -149,6 +151,7 @@ impl SettingsDialog {
             appearance: settings.appearance,
             tab_mode: settings.tab_mode,
             vim_mode: settings.vim_mode,
+            keep_history: settings.keep_history,
             search,
             query: String::new(),
             recording: None,
@@ -186,6 +189,7 @@ impl SettingsDialog {
             Change::Appearance(appearance) => self.appearance = *appearance,
             Change::TabMode(mode) => self.tab_mode = *mode,
             Change::VimMode(on) => self.vim_mode = *on,
+            Change::KeepHistory(on) => self.keep_history = *on,
         }
         cx.emit(SettingsDialogEvent::Changed(change));
         cx.notify();
@@ -589,6 +593,16 @@ impl SettingsDialog {
                         .label("Vim keys in the code editors")
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
                             this.change(Change::VimMode(*on), cx);
+                        })),
+                ),
+            )
+            .child(
+                field("History").child(
+                    Switch::new("keep-history")
+                        .checked(self.keep_history)
+                        .label("Keep the requests you send on this computer")
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            this.change(Change::KeepHistory(*on), cx);
                         })),
                 ),
             )

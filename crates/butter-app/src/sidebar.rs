@@ -35,9 +35,9 @@ use crate::actions::{
 };
 use crate::theme::{self, Colors};
 
-const ROW_HEIGHT: f32 = 28.0;
+pub(crate) const ROW_HEIGHT: f32 = 28.0;
 const INDENT: f32 = 14.0;
-const TOOLBAR_HEIGHT: f32 = 36.0;
+pub(crate) const TOOLBAR_HEIGHT: f32 = 36.0;
 
 /// What the sidebar asks the workspace to do.
 pub enum SidebarEvent {
@@ -908,21 +908,13 @@ impl Sidebar {
 
     fn render_toolbar(cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let colors = theme::colors(cx);
         h_flex()
             .h(px(TOOLBAR_HEIGHT))
             .flex_none()
             .pl(px(14.0))
             .pr(px(6.0))
             .gap_1()
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(11.5))
-                    .font_semibold()
-                    .text_color(colors.text_secondary)
-                    .child("Requests"),
-            )
+            .child(crate::history_list::sidebar_switch(false, cx))
             .child(
                 Button::new("new-request")
                     .ghost()

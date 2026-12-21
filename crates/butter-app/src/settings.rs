@@ -79,6 +79,8 @@ pub struct Settings {
     pub tab_mode: TabMode,
     /// Vim keys in the code editors.
     pub vim_mode: bool,
+    /// Whether the requests sent are kept on this machine.
+    pub keep_history: bool,
     /// Where the settings live; `None` when there is no home folder.
     path: Option<PathBuf>,
     /// The file as read, to write back with only our keys changed.
@@ -94,6 +96,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             tab_mode: TabMode::default(),
             vim_mode: false,
+            keep_history: true,
             path: None,
             raw: Map::new(),
             writable: false,
@@ -159,6 +162,13 @@ impl Settings {
             &mut settings.vim_mode,
             &mut problems,
         );
+        read_key(
+            &raw,
+            "keepHistory",
+            "true or false",
+            &mut settings.keep_history,
+            &mut problems,
+        );
         settings.raw = raw;
         let problem = (!problems.is_empty()).then(|| error(path, problems.join("; ")));
         (settings, problem)
@@ -186,6 +196,8 @@ impl Settings {
         );
         self.raw
             .insert("vimMode".to_owned(), Value::Bool(self.vim_mode));
+        self.raw
+            .insert("keepHistory".to_owned(), Value::Bool(self.keep_history));
         let mut text = serde_json::to_string_pretty(&self.raw).map_err(io::Error::other)?;
         text.push('\n');
         paths::write_atomic(path, text.as_bytes())
@@ -238,7 +250,7 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false\n}\n"
+            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false,\n  \"keepHistory\": true\n}\n"
         );
     }
 
@@ -250,6 +262,21 @@ mod tests {
         let (settings, problem) = Settings::load_from(&path);
         assert!(!settings.vim_mode);
         assert!(problem.unwrap().message.contains("true or false"));
+    }
+
+    #[test]
+    fn history_is_kept_unless_switched_off() {
+        let (_dir, path) = file("{}");
+        assert!(Settings::load_from(&path).0.keep_history);
+        let (_dir, path) = file(r#"{ "keepHistory": false }"#);
+        let (mut settings, problem) = Settings::load_from(&path);
+        assert!(!settings.keep_history && problem.is_none());
+        settings.save().unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""keepHistory": false"#)
+        );
     }
 
     #[test]

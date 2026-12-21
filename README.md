@@ -17,6 +17,7 @@ Butter is a desktop app and command-line tool for building, sending and testing 
 - **Built-in Git panel.** Stage, diff, commit, pull and push without leaving the app.
 - **Import and export.** OpenAPI, cURL and HAR, and collections from other API clients, with a report of anything that couldn't be converted.
 - **See exactly what happened.** The raw request and response, every redirect hop with its status and timing, and a breakdown of DNS, connect, TLS and wait times.
+- **Request history.** Every request you send is kept on your computer with its response, grouped by day and searchable. Open one to see what came back, or restore it into its editor. Secret values are masked before anything is written, and history can be switched off in Settings.
 - **Authentication.** Basic, Bearer, API key, Digest, OAuth 2.0, AWS Signature v4, NTLM and client certificates, inherited from collection to folder to request.
 - **Variables and environments.** Collection, environment, folder and request variables, plus values set before a request or captured from its response.
 - **Scripts and tests.** JavaScript, or Python using whichever interpreter you choose.

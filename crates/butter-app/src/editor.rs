@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::{Collection, Node};
+use butter_core::model::Request;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -26,6 +27,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
 };
 
+use crate::history_view::{self, HistoryView, HistoryViewEvent};
 use crate::request_view::{RequestView, RequestViewEvent};
 use crate::session::Session;
 use crate::settings::TabMode;
@@ -48,12 +50,14 @@ pub enum EditorEvent {
     Notice(String),
 }
 
-/// What a tab shows: a request, or the settings of a folder or of the
-/// collection. Either is a file of the collection, saved the same way.
+/// What a tab shows: a request, the settings of a folder or of the
+/// collection, or a request sent earlier. The first two are files of the
+/// collection, saved the same way; a sent request is only looked at.
 #[derive(Clone, PartialEq)]
 pub enum TabView {
     Request(Entity<RequestView>),
     Settings(Entity<SettingsView>),
+    History(Entity<HistoryView>),
 }
 
 impl TabView {
@@ -63,6 +67,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.read(cx).path().to_owned(),
             TabView::Settings(view) => view.read(cx).path(),
+            TabView::History(view) => history_view::tab_path(view.read(cx).id()),
         }
     }
 
@@ -74,6 +79,7 @@ impl TabView {
                 let view = view.read(cx);
                 (!view.is_collection()).then(|| view.dir().to_owned())
             }
+            TabView::History(_) => None,
         }
     }
 
@@ -81,6 +87,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.read(cx).name().to_owned(),
             TabView::Settings(view) => view.read(cx).name().to_owned(),
+            TabView::History(view) => view.read(cx).name().to_owned(),
         }
     }
 
@@ -97,6 +104,7 @@ impl TabView {
                     view.read(cx).name()
                 )
             }
+            TabView::History(_) => String::new(),
         }
     }
 
@@ -104,6 +112,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.read(cx).is_dirty(),
             TabView::Settings(view) => view.read(cx).is_dirty(),
+            TabView::History(_) => false,
         }
     }
 
@@ -111,6 +120,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::save),
             TabView::Settings(view) => view.update(cx, SettingsView::save),
+            TabView::History(_) => Task::ready(true),
         }
     }
 
@@ -118,6 +128,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.revert(window, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.revert(window, cx)),
+            TabView::History(_) => {}
         }
     }
 
@@ -125,6 +136,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.set_path(path, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.set_path(&path, cx)),
+            TabView::History(_) => {}
         }
     }
 
@@ -136,6 +148,7 @@ impl TabView {
             TabView::Settings(view) => {
                 view.update(cx, |view, cx| view.set_collection_vars(vars, cx));
             }
+            TabView::History(_) => {}
         }
     }
 
@@ -143,6 +156,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::set_missing),
             TabView::Settings(view) => view.update(cx, SettingsView::set_missing),
+            TabView::History(_) => {}
         }
     }
 
@@ -150,6 +164,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.clone().into_any_element(),
             TabView::Settings(view) => view.clone().into_any_element(),
+            TabView::History(view) => view.clone().into_any_element(),
         }
     }
 }
@@ -175,12 +190,19 @@ pub struct Editor {
     back: Vec<PathBuf>,
     forward: Vec<PathBuf>,
     scroll: ScrollHandle,
+    _session: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
 
 impl Editor {
-    pub fn new(collection: Arc<Collection>, session: Entity<Session>, mode: TabMode) -> Self {
+    pub fn new(
+        collection: Arc<Collection>,
+        session: Entity<Session>,
+        mode: TabMode,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscription = cx.observe(&session, |this, _, cx| this.close_forgotten(cx));
         Self {
             vars: Arc::new(CollectionVars::new(Arc::clone(&collection))),
             session,
@@ -192,6 +214,27 @@ impl Editor {
             back: Vec::new(),
             forward: Vec::new(),
             scroll: ScrollHandle::new(),
+            _session: subscription,
+        }
+    }
+
+    /// Closes the tabs of sent requests removed from the history.
+    fn close_forgotten(&mut self, cx: &mut Context<Self>) {
+        let history = self.session.read(cx).history();
+        let forgotten: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| match &t.view {
+                TabView::History(view) => {
+                    let id = view.read(cx).id();
+                    !history.iter().any(|s| s.id == id)
+                }
+                _ => false,
+            })
+            .map(|t| t.view.clone())
+            .collect();
+        for view in forgotten {
+            self.remove(&view, cx);
         }
     }
 
@@ -241,7 +284,7 @@ impl Editor {
     pub fn active_view(&self) -> Option<&Entity<RequestView>> {
         match self.active_tab()? {
             TabView::Request(view) => Some(view),
-            TabView::Settings(_) => None,
+            TabView::Settings(_) | TabView::History(_) => None,
         }
     }
 
@@ -250,7 +293,7 @@ impl Editor {
     pub fn active_settings(&self) -> Option<&Entity<SettingsView>> {
         match self.active_tab()? {
             TabView::Settings(view) => Some(view),
-            TabView::Request(_) => None,
+            TabView::Request(_) | TabView::History(_) => None,
         }
     }
 
@@ -265,7 +308,10 @@ impl Editor {
 
     /// Whether `path` is a request, or the settings file of a folder or of
     /// the collection, that can be opened in a tab.
-    fn can_open(&self, path: &Path) -> bool {
+    fn can_open(&self, path: &Path, cx: &App) -> bool {
+        if let Some(id) = history_view::entry_id(path) {
+            return self.session.read(cx).history().iter().any(|s| s.id == id);
+        }
         match settings_dir(&self.collection, path) {
             Some(dir) => settings_of(&self.collection, &dir).is_some(),
             None => matches!(self.collection.find(path), Some(Node::Request(_))),
@@ -285,6 +331,11 @@ impl Editor {
     /// is false for a single click in the tree, which previews a request
     /// when previews are on.
     pub fn open(&mut self, path: &Path, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = history_view::entry_id(path) {
+            let id = id.to_owned();
+            self.open_history(&id, window, cx);
+            return;
+        }
         let settings = settings_dir(&self.collection, path);
         // Settings are opened on purpose, never previewed.
         let keep = keep || settings.is_some() || self.mode != TabMode::Preview;
@@ -339,6 +390,68 @@ impl Editor {
             ix
         };
         self.activate(ix, true, cx);
+    }
+
+    /// Shows a request sent earlier. One tab shows the history: opening
+    /// another entry takes its place.
+    pub fn open_history(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let path = history_view::tab_path(id);
+        if let Some(ix) = self.position(&path, cx) {
+            self.activate(ix, true, cx);
+            return;
+        }
+        let session = self.session.read(cx);
+        let (Some(summary), Some(store)) = (
+            session.history().iter().find(|s| s.id == id).cloned(),
+            session.history_store().cloned(),
+        ) else {
+            return;
+        };
+        let view = cx.new(|cx| HistoryView::new(summary, store, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            let HistoryViewEvent::Restore { path, request } = event;
+            this.restore(path, request.clone(), window, cx);
+        });
+        let tab = OpenTab {
+            view: TabView::History(view),
+            preview: false,
+            _subscription: subscription,
+        };
+        let ix = if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.view, TabView::History(_)))
+        {
+            self.tabs[ix] = tab;
+            ix
+        } else {
+            let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
+            self.tabs.insert(ix, tab);
+            ix
+        };
+        self.activate(ix, true, cx);
+    }
+
+    /// Opens the request at `path` and puts `request`, as it was sent
+    /// earlier, in its editor as unsaved edits.
+    pub fn restore(
+        &mut self,
+        path: &Path,
+        request: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.collection.find(path), Some(Node::Request(_))) {
+            cx.emit(EditorEvent::Notice(format!(
+                "“{}” is no longer in the collection.",
+                request.name
+            )));
+            return;
+        }
+        self.open(path, true, window, cx);
+        if let Some(view) = self.active_view().cloned() {
+            view.update(cx, |view, cx| view.restore(request, window, cx));
+        }
     }
 
     fn activate(&mut self, ix: usize, record: bool, cx: &mut Context<Self>) {
@@ -413,7 +526,7 @@ impl Editor {
                 return;
             };
             // Skip what no longer exists.
-            if self.position(&path, cx).is_none() && !self.can_open(&path) {
+            if self.position(&path, cx).is_none() && !self.can_open(&path, cx) {
                 continue;
             }
             if let Some(current) = current {
@@ -434,7 +547,7 @@ impl Editor {
 
     pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(path) = self.closed.pop() {
-            if self.can_open(&path) {
+            if self.can_open(&path, cx) {
                 self.open(&path, true, window, cx);
                 return;
             }
@@ -539,6 +652,7 @@ impl Editor {
                         None => false,
                     }
                 }
+                TabView::History(_) => true,
             };
             if found {
                 continue;
@@ -674,11 +788,8 @@ impl Editor {
                     .child(method.map_or("—", method_label))
                     .into_any_element()
             }
-            TabView::Settings(_) => Icon::empty()
-                .path("icons/settings-2.svg")
-                .xsmall()
-                .text_color(colors.text_secondary)
-                .into_any_element(),
+            TabView::Settings(_) => tab_icon("icons/settings-2.svg", colors.text_secondary),
+            TabView::History(_) => tab_icon("icons/history.svg", colors.text_secondary),
         };
         let group: gpui::SharedString = format!("tab-{ix}").into();
         h_flex()
@@ -782,6 +893,15 @@ impl Render for Editor {
 /// Asks whether to save `views` before going on. `done` runs with true when
 /// the edits were saved or thrown away, and false when the person cancelled
 /// or saving failed.
+/// The icon at the start of a tab that shows no request.
+fn tab_icon(path: &'static str, color: gpui::Hsla) -> AnyElement {
+    Icon::empty()
+        .path(path)
+        .xsmall()
+        .text_color(color)
+        .into_any_element()
+}
+
 pub fn confirm_unsaved(
     title: &str,
     views: Vec<TabView>,

@@ -12,6 +12,8 @@ mod engine;
 mod env_editor;
 mod env_switcher;
 mod headers;
+mod history_list;
+mod history_view;
 mod keymap;
 mod kv_table;
 mod new_collection;

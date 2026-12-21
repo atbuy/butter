@@ -1,17 +1,19 @@
 //! What sending depends on beyond the request itself, shared by every open
 //! request of a collection: the chosen environment, the values captured
-//! from responses so far, and which environments ask before sending.
+//! from responses so far, which environments ask before sending, and the
+//! requests sent so far.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::Collection;
+use butter_core::history::{Record, Store, Summary};
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
-use gpui::{Context, EventEmitter};
+use gpui::{AppContext as _, Context, EventEmitter};
 
-use crate::engine::Job;
+use crate::engine::{Job, Outcome, Sent};
 
 pub enum SessionEvent {
     /// Another environment was chosen, or none.
@@ -30,6 +32,12 @@ pub struct Session {
     /// Why the settings for this machine couldn't be read, if they couldn't.
     /// They aren't written then, so the file is never lost.
     local_error: Option<String>,
+    /// Where sent requests are kept.
+    history: Option<Store>,
+    /// Whether new sends are kept; those kept already stay either way.
+    recording: bool,
+    /// The requests sent, newest first.
+    sent: Vec<Summary>,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -52,7 +60,124 @@ impl Session {
             captured: BTreeMap::new(),
             local,
             local_error,
+            history: None,
+            recording: true,
+            sent: Vec::new(),
         }
+    }
+
+    /// Keeps sent requests in `store`, and reads the ones kept before.
+    pub fn keep_history(&mut self, store: Store, cx: &mut Context<Self>) {
+        self.history = Some(store.clone());
+        Self::reload_history(store, cx);
+    }
+
+    fn reload_history(store: Store, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let list = cx.background_spawn(async move { store.list() }).await;
+            this.update(cx, |this, cx| {
+                this.sent = list;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Keeps the requests sent from now on, or stops keeping them.
+    pub fn set_recording(&mut self, on: bool) {
+        self.recording = on;
+    }
+
+    /// The requests sent, newest first.
+    pub fn history(&self) -> &[Summary] {
+        &self.sent
+    }
+
+    pub fn history_store(&self) -> Option<&Store> {
+        self.history.as_ref()
+    }
+
+    /// Keeps a finished send, off the UI thread. Requests that couldn't be
+    /// prepared weren't sent, so aren't kept.
+    pub fn record(
+        &mut self,
+        path: PathBuf,
+        request: Request,
+        environment: Option<String>,
+        sent: Arc<Sent>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.history.clone().filter(|_| self.recording) else {
+            return;
+        };
+        if matches!(sent.outcome, Outcome::NotPrepared(_)) {
+            return;
+        }
+        let root = self.collection.root.clone();
+        cx.spawn(async move |this, cx| {
+            let list = cx
+                .background_spawn(async move {
+                    let outcome = match &sent.outcome {
+                        Outcome::Response(exchange) => Ok(exchange),
+                        Outcome::NotSent(err) => Err(err),
+                        Outcome::NotPrepared(_) => return None,
+                    };
+                    let record = Record {
+                        path: &path,
+                        request: &request,
+                        environment: environment.as_deref(),
+                        outcome,
+                        secrets: &sent.secrets,
+                        warnings: &sent.warnings,
+                    };
+                    if let Err(err) = store.add(&record, &root) {
+                        log::warn!("can't keep the request in the history: {err}");
+                        return None;
+                    }
+                    Some(store.list())
+                })
+                .await;
+            if let Some(list) = list {
+                this.update(cx, |this, cx| {
+                    this.sent = list;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Forgets one sent request.
+    pub fn forget(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(store) = self.history.clone() else {
+            return;
+        };
+        self.sent.retain(|s| s.id != id);
+        cx.notify();
+        let id = id.to_owned();
+        cx.background_spawn(async move {
+            if let Err(err) = store.remove(&id) {
+                log::warn!("can't remove the request from the history: {err}");
+            }
+        })
+        .detach();
+    }
+
+    /// Forgets every sent request.
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.history.clone() else {
+            return;
+        };
+        self.sent.clear();
+        cx.notify();
+        cx.background_spawn(async move {
+            if let Err(err) = store.clear() {
+                log::warn!("can't clear the history: {err}");
+            }
+        })
+        .detach();
     }
 
     /// Whether sending with `environment` asks first.

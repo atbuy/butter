@@ -10,6 +10,7 @@ pub mod butter;
 pub mod capture;
 pub mod collection;
 pub mod cookies;
+pub mod history;
 pub mod http;
 pub mod json_format;
 pub mod local;

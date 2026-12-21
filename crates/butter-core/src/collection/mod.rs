@@ -26,6 +26,18 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub use edit::{EditError, Kind, file_stem};
+
+/// Reads a request from `.butter` text, as [`crate::butter::write::request`]
+/// writes it.
+///
+/// # Errors
+///
+/// Returns why the text isn't valid TOML.
+pub fn parse_butter_request(text: &str, fallback_name: &str) -> Result<Request, String> {
+    let parsed = toml_edit::Document::parse(text.to_owned()).map_err(|e| e.to_string())?;
+    let mut reader = butter_map::Reader::new(parsed.raw());
+    Ok(butter_map::request(&parsed, &mut reader, fallback_name))
+}
 pub use env_file::EnvironmentFile;
 pub use request_file::{FileError, RequestFile};
 pub use settings_file::SettingsFile;

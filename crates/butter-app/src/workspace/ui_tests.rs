@@ -168,6 +168,137 @@ fn a_request_is_picked_edited_sent_and_saved(cx: &mut TestAppContext) {
     assert!(saved.contains(&url), "{saved}");
 }
 
+// History.
+
+fn history_len(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+    cx.read_entity(w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.session.read(cx).history().len(),
+        _ => 0,
+    })
+}
+
+/// Waits for `n` sends to be kept: they are written off the UI thread.
+fn wait_for_history(w: &Entity<Workspace>, n: usize, cx: &mut VisualTestContext) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if history_len(w, cx) >= n {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the send wasn't kept within 5 seconds");
+}
+
+fn active_tab(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<crate::editor::TabView> {
+    cx.read_entity(w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.editor.read(cx).active_tab().cloned(),
+        _ => None,
+    })
+}
+
+#[gpui::test]
+fn sent_requests_are_kept_shown_and_restored(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply(r#"{"ok":true}"#)));
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    cx.executor().allow_parking();
+
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter");
+    let view = shown(&w, cx).expect("no request shown");
+    let sent_url = format!("http://127.0.0.1:{}/health?v=1", server.port);
+    cx.simulate_keystrokes("ctrl-l ctrl-a");
+    cx.simulate_input(&sent_url);
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_for_response(&view, cx);
+    wait_for_history(&w, 1, cx);
+    // Kept in the state folder, never in the collection.
+    let kept = f.dir.path().join("home/.local/state/butter/history");
+    assert!(kept.is_dir());
+    assert!(!f.root.join(".butter/history").exists());
+
+    // Edited again after the send, and saved.
+    cx.simulate_keystrokes("ctrl-l ctrl-a");
+    cx.simulate_input("http://example.test/other");
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(unsaved(&w, cx), 0);
+
+    // Ctrl+H shows the history, the newest entry selected; Enter opens it.
+    cx.simulate_keystrokes("ctrl-h");
+    cx.run_until_parked();
+    let tree = a11y_tree(cx);
+    let entries = labels(&tree, "ListItem");
+    assert_eq!(entries, ["GET Health check"], "{entries:?}");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let Some(crate::editor::TabView::History(sent)) = active_tab(&w, cx) else {
+        panic!("the sent request isn't shown");
+    };
+    let response = cx.read_entity(&sent, |v, _| v.response());
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if !cx.read_entity(&response, |r, _| r.summary()).is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        cx.read_entity(&response, |r, _| r.summary()),
+        "200 OK · 11 B"
+    );
+
+    // Restore puts the request back as it was sent, as an unsaved edit.
+    sent.update(cx, crate::history_view::HistoryView::restore);
+    cx.run_until_parked();
+    let view = shown(&w, cx).expect("the request isn't shown");
+    assert_eq!(cx.read_entity(&view, |v, _| v.url().to_owned()), sent_url);
+    assert_eq!(unsaved(&w, cx), 1);
+
+    // Ctrl+H again goes back to the requests.
+    cx.simulate_keystrokes("ctrl-h");
+    cx.run_until_parked();
+    assert!(cx.read_entity(&w, |w, _| match &w.screen {
+        Screen::Collection(open) => !open.showing_history,
+        _ => false,
+    }));
+    // With history switched off, sends aren't kept; earlier ones stay.
+    w.update_in(cx, |w, window, cx| {
+        assert!(
+            w.apply_change(
+                &crate::settings_dialog::Change::KeepHistory(false),
+                window,
+                cx
+            )
+            .is_none()
+        );
+    });
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_for_response(&view, cx);
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(history_len(&w, cx), 1);
+
+    // Clearing the history closes the tab that showed a sent request.
+    let session = cx.read_entity(&w, |w, _| match &w.screen {
+        Screen::Collection(open) => open.session.clone(),
+        _ => panic!("no collection open"),
+    });
+    session.update(cx, crate::session::Session::clear_history);
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if history_len(&w, cx) == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let tabs = cx.read_entity(&w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.editor.read(cx).open_paths(cx).len(),
+        _ => 0,
+    });
+    assert_eq!(tabs, 1, "the history tab is still open");
+}
+
 // Screen reader support.
 
 /// The accessibility tree of the last frame, after screen reader support was
@@ -304,6 +435,16 @@ fn every_control_has_a_name(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-enter");
     wait_for_response(&view, cx);
     missing.extend(unnamed("response", &a11y_tree(cx)));
+
+    wait_for_history(&w, 1, cx);
+    cx.simulate_keystrokes("ctrl-h");
+    cx.run_until_parked();
+    missing.extend(unnamed("history", &a11y_tree(cx)));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    missing.extend(unnamed("sent request", &a11y_tree(cx)));
+    cx.simulate_keystrokes("ctrl-h");
+    cx.run_until_parked();
 
     cx.simulate_keystrokes("ctrl-e");
     cx.run_until_parked();

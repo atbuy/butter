@@ -23,6 +23,7 @@ gpui = "=0.3.0"
 gpui-component = { version = "=1.0.0", features = ["tree-sitter", "tree-sitter-graphql", "tree-sitter-html"] }
 gpui-kit-assets = "=1.0.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+jiff = "0.2.46"
 log = "0.4.35"
 # The version the UI toolkit uses, for its completion and hover types.
 lsp-types = "=0.97.0"

@@ -30,7 +30,7 @@ use crate::actions::{
     FocusUrl, FormatBody, GoBack, GoForward, NewCollection, NewFolder, NewRequest, NextTab,
     OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem, ReopenClosedTab, SaveRequest,
     SelectAllText, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, ToggleFolder,
-    ToggleSidebar,
+    ToggleHistory, ToggleSidebar,
 };
 use crate::paths;
 use crate::settings::SettingsError;
@@ -158,6 +158,14 @@ pub const COMMANDS: &[Command] = &[
         Window,
         ToggleSidebar,
         ["ctrl-b"]
+    ),
+    command!(
+        "toggleHistory",
+        "Show the history or the requests",
+        General,
+        Window,
+        ToggleHistory,
+        ["ctrl-h"]
     ),
     command!(
         "chooseEnvironment",

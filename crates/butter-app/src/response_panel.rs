@@ -120,13 +120,19 @@ impl ResponsePanel {
         }
     }
 
+    #[cfg(test)]
     pub fn set_sent(&mut self, sent: Sent, cx: &mut Context<Self>) {
+        self.set_shared(Arc::new(sent), cx);
+    }
+
+    /// Shows a finished send that is kept elsewhere too.
+    pub fn set_shared(&mut self, sent: Arc<Sent>, cx: &mut Context<Self>) {
         let image = match &sent.outcome {
             Outcome::Response(exchange) => image_of(exchange),
             _ => None,
         };
         self.state = State::Sent(Box::new(Shown {
-            sent: Arc::new(sent),
+            sent,
             pretty: None,
             raw: None,
             image,
@@ -1187,7 +1193,7 @@ fn status_text(status: u16, reason: &str) -> String {
     }
 }
 
-fn status_color(status: u16, cx: &App) -> Hsla {
+pub(crate) fn status_color(status: u16, cx: &App) -> Hsla {
     let colors = theme::colors(cx);
     match status {
         200..=299 => colors.status_success,
@@ -1199,7 +1205,7 @@ fn status_color(status: u16, cx: &App) -> Hsla {
 }
 
 /// What went wrong, in a few words; the engine's message says the rest.
-fn error_title(kind: ErrorKind) -> &'static str {
+pub(crate) fn error_title(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::InvalidRequest => "Invalid request",
         ErrorKind::Dns => "Host not found",
