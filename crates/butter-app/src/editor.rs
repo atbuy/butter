@@ -23,6 +23,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
 };
@@ -255,6 +256,14 @@ impl Editor {
             self.drop_hidden_clean(cx);
         }
         cx.notify();
+    }
+
+    /// The open request tab of `path`, if there is one.
+    pub fn request_view(&self, path: &Path, cx: &App) -> Option<&Entity<RequestView>> {
+        self.tabs.iter().find_map(|t| match &t.view {
+            TabView::Request(view) if view.read(cx).path() == path => Some(view),
+            _ => None,
+        })
     }
 
     fn position(&self, path: &Path, cx: &App) -> Option<usize> {
@@ -770,6 +779,49 @@ impl Editor {
             .children(tabs)
     }
 
+    /// The end of a tab: the unsaved-edits dot, which gives way to the
+    /// close button on hover.
+    fn tab_end(
+        ix: usize,
+        dirty: bool,
+        group: gpui::SharedString,
+        close: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = theme::colors(cx);
+        div()
+            .size(px(20.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(colors.accent_text)
+                    .when(!dirty, gpui::Styled::invisible)
+                    .group_hover(group.clone(), gpui::Styled::invisible),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .invisible()
+                    .group_hover(group, gpui::Styled::visible)
+                    .child(
+                        Button::new(("close-tab", ix))
+                            .accessibility_label(close)
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.close(ix, window, cx);
+                            })),
+                    ),
+            )
+    }
+
     fn render_tab(
         &self,
         ix: usize,
@@ -799,7 +851,7 @@ impl Editor {
             TabView::History(_) => tab_icon("icons/history.svg", colors.text_secondary),
         };
         let group: gpui::SharedString = format!("tab-{ix}").into();
-        h_flex()
+        let element = h_flex()
             .id(("tab", ix))
             .role(gpui::Role::Tab)
             .aria_label(name.clone())
@@ -825,41 +877,7 @@ impl Editor {
                     .when(tab.preview, gpui::Styled::italic)
                     .child(name),
             )
-            .child(
-                div()
-                    .size(px(20.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .size(px(8.0))
-                            .rounded_full()
-                            .bg(colors.accent_text)
-                            .when(!dirty, gpui::Styled::invisible)
-                            .group_hover(group.clone(), gpui::Styled::invisible),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .invisible()
-                            .group_hover(group, gpui::Styled::visible)
-                            .child(
-                                Button::new(("close-tab", ix))
-                                    .accessibility_label(close)
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            cx.stop_propagation();
-                                            this.close(ix, window, cx);
-                                        },
-                                    )),
-                            ),
-                    ),
-            )
+            .child(Self::tab_end(ix, dirty, group, close, cx))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.click_count() > 1
                     && let Some(tab) = this.tabs.get_mut(ix)
@@ -872,7 +890,20 @@ impl Editor {
                 MouseButton::Middle,
                 cx.listener(move |this, _: &MouseUpEvent, window, cx| this.close(ix, window, cx)),
             )
-            .into_any_element()
+            // The menu is about the tab clicked: show it first.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                    this.activate(ix, false, cx);
+                }),
+            );
+        if matches!(tab.view, TabView::Request(_)) {
+            element
+                .context_menu(crate::copy_code::submenu)
+                .into_any_element()
+        } else {
+            element.into_any_element()
+        }
     }
 }
 

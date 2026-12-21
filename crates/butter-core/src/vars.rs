@@ -201,6 +201,8 @@ pub struct Variables {
     /// Lowest priority first.
     layers: Vec<Layer>,
     process_env: HashMap<String, String>,
+    /// Secrets are left as their `{{name}}` placeholders.
+    keep_secrets: bool,
 }
 
 impl Variables {
@@ -221,6 +223,14 @@ impl Variables {
     /// The layer with this source, if there is one, for editing.
     pub fn layer_mut(&mut self, source: &Source) -> Option<&mut Layer> {
         self.layers.iter_mut().find(|l| &l.source == source)
+    }
+
+    /// The same variables, but with every secret left as its `{{name}}`
+    /// placeholder, as in a request shown or copied without its secrets.
+    #[must_use]
+    pub fn keeping_secrets(mut self) -> Self {
+        self.keep_secrets = true;
+        self
     }
 
     /// Sets the values `{{process.env.NAME}}` reads.
@@ -285,6 +295,9 @@ impl Variables {
             note(out, Issue::Missing(name.to_owned()));
             return None;
         };
+        if value.secret && self.keep_secrets {
+            return None;
+        }
         if let Some(reason) = &value.unavailable {
             note(
                 out,

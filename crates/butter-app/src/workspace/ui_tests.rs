@@ -944,3 +944,81 @@ fn requests_go_through_the_collections_proxy(cx: &mut TestAppContext) {
         crate::settings_view::Section::Proxy
     );
 }
+
+#[gpui::test]
+fn a_request_is_copied_as_code(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, vcx) = window(Some(f.root.join("orders/list-orders.butter")), cx);
+    assert!(shown(&w, vcx).is_some());
+    let clipboard = |vcx: &mut VisualTestContext| {
+        vcx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    };
+
+    vcx.dispatch_action(crate::actions::CopyAsCurl);
+    vcx.run_until_parked();
+    // The folder's header and auth are in; no environment is chosen, so
+    // baseUrl stays as it is.
+    assert_eq!(
+        clipboard(vcx),
+        "curl '{{baseUrl}}/orders?status=open' \\
+  --header 'Accept: application/json' \\
+  --header 'X-Team: orders' \\
+  --header 'Authorization: Bearer {{token}}'
+"
+    );
+
+    // Edits not saved yet are copied too.
+    let view = shown(&w, vcx).unwrap();
+    view.update(vcx, |v, cx| {
+        v.set_method(butter_core::model::Method::Delete, cx);
+    });
+    vcx.dispatch_action(crate::actions::CopyAsPython);
+    vcx.run_until_parked();
+    assert!(
+        clipboard(vcx).contains("response = requests.delete(\n"),
+        "{}",
+        clipboard(vcx)
+    );
+
+    // The choice to keep variables is remembered in the settings.
+    vcx.dispatch_action(crate::actions::ToggleCopyVariables);
+    vcx.run_until_parked();
+    assert!(vcx.read_entity(&w, |w, _| !w.settings.copy_fills_variables));
+    vcx.dispatch_action(crate::actions::CopyAsHttpie);
+    vcx.run_until_parked();
+    assert!(
+        clipboard(vcx).starts_with("http DELETE '{{baseUrl}}/orders?status=open' \\\n"),
+        "{}",
+        clipboard(vcx)
+    );
+    // Secrets are put in for one copy only.
+    vcx.dispatch_action(crate::actions::ToggleCopyVariables);
+    vcx.dispatch_action(crate::actions::ToggleCopySecrets);
+    vcx.run_until_parked();
+    assert!(vcx.update(|_, cx| crate::copy_code::choices(cx).secrets_once));
+    vcx.dispatch_action(crate::actions::CopyAsCurl);
+    vcx.run_until_parked();
+    assert!(!vcx.update(|_, cx| crate::copy_code::choices(cx).secrets_once));
+}
+
+#[gpui::test]
+fn a_request_in_the_tree_is_copied_as_code(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, vcx) = window(Some(f.root.clone()), cx);
+    focus_tree(&w, vcx);
+    // The first request at the top level: the tree lists folders first.
+    vcx.simulate_keystrokes("end");
+    vcx.run_until_parked();
+    vcx.dispatch_action(crate::actions::CopyAsFetch);
+    vcx.run_until_parked();
+    let code = vcx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+    assert!(
+        code.starts_with("const response = await fetch(\"{{baseUrl}}/health\""),
+        "{code}"
+    );
+}

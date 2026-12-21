@@ -25,7 +25,7 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::actions::{self, LeaveEditor, RevertEditor, SendRequest};
@@ -488,7 +488,7 @@ impl RequestView {
         (self.body.clone(), self.auth.clone(), self.docs.clone())
     }
 
-    #[cfg(test)]
+    /// The request as edited, saved or not.
     pub fn draft(&self) -> &Request {
         &self.draft
     }
@@ -836,7 +836,7 @@ impl RequestView {
         cx.notify();
     }
 
-    fn set_method(&mut self, method: Method, cx: &mut Context<Self>) {
+    pub(crate) fn set_method(&mut self, method: Method, cx: &mut Context<Self>) {
         if self.draft.method != Some(method) {
             self.draft.method = Some(method);
             cx.emit(RequestViewEvent::Engaged);
@@ -936,6 +936,14 @@ impl RequestView {
                         }
                     }))
                     .child(self.url_field.clone()),
+            )
+            .child(
+                Button::new("copy-as")
+                    .ghost()
+                    .icon(IconName::Copy)
+                    .accessibility_label("Copy as")
+                    .tooltip("Copy as")
+                    .dropdown_menu(|menu, _, cx| crate::copy_code::items(menu, cx)),
             )
             .child(if self.sending.is_some() {
                 Button::new("cancel")

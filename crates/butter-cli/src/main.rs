@@ -313,6 +313,15 @@ Examples:
   butter run orders --env staging --env-var token=abc123
   butter run users/get-user.bru -q --body | jq .name
   butter run . --env ci --output json > results.json
+  butter run users/get-user.bru --env local --print curl
+
+Printing requests:
+  --print writes each request as code that sends it, in place of sending
+  it: a cURL or HTTPie command, JavaScript fetch, or Python requests. The
+  headers and auth from its folders and collection are included. Variables
+  are filled in, or kept as {{name}} with --keep-vars; secret values stay
+  as their {{name}} unless --show-secrets is given. Anything the language
+  can't send, such as Digest auth in fetch, is noted in a comment.
 
 Authentication:
   Each request uses its own auth, or its folder's or collection's.
@@ -455,6 +464,27 @@ struct RunArgs {
                 \"localhost,.internal,10.0.0.0/8\", or * for all"
     )]
     no_proxy: Option<String>,
+
+    /// Print each request as code instead of sending it
+    #[arg(
+        long,
+        value_name = "LANGUAGE",
+        value_parser = parse_language,
+        help = "Print each request as code instead of sending it: curl, httpie, fetch or python"
+    )]
+    print: Option<butter_core::snippet::Language>,
+
+    /// With --print: keep variables as {{name}} instead of filling them in
+    #[arg(long, requires = "print")]
+    keep_vars: bool,
+
+    /// With --print: fill in secret values too
+    #[arg(long, requires = "print", conflicts_with = "keep_vars")]
+    show_secrets: bool,
+}
+
+fn parse_language(text: &str) -> Result<butter_core::snippet::Language, String> {
+    text.parse()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

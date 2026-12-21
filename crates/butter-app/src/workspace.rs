@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use butter_core::collection::{Collection, Kind};
+use butter_core::collection::{Collection, Kind, Node};
+use butter_core::snippet::{self, Language};
 use gpui::AppContext as _;
+use gpui::BorrowAppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, Focusable,
@@ -21,10 +23,11 @@ use gpui_component::{
 use notify::Watcher as _;
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseTab, CollectionSettings, ConvertCollection, CycleAppearance,
-    EditEnvironments, FocusUrl, GoBack, GoForward, ImportFile, NewCollection, NewFolder,
-    NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab,
-    SaveRequest, SendRequest, ShowHistory, ShowRequests, ToggleHistory, ToggleSidebar,
+    self, ChooseEnvironment, CloseTab, CollectionSettings, ConvertCollection, CopyAsCurl,
+    CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance, EditEnvironments, FocusUrl, GoBack,
+    GoForward, ImportFile, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection,
+    OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest, ShowHistory,
+    ShowRequests, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -102,6 +105,7 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         theme::apply(settings.appearance, window, cx);
+        crate::copy_code::init(settings.copy_fills_variables, cx);
         let follow_desktop = cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.appearance == Appearance::System {
                 theme::apply(Appearance::System, window, cx);
@@ -377,6 +381,9 @@ impl Workspace {
             }
             SidebarEvent::OpenSettings(dir) => {
                 self.with_editor(cx, |editor, cx| editor.open_settings(dir, window, cx));
+            }
+            SidebarEvent::CopyAs { path, language } => {
+                self.copy_as(*language, Some(path.clone()), window, cx);
             }
         }
     }
@@ -768,6 +775,102 @@ impl Workspace {
     ) {
         self.with_editor(cx, |editor, cx| {
             editor.open_settings(Path::new(""), window, cx);
+        });
+    }
+
+    /// Copies a request as code: the one at `path`, or the one shown. An
+    /// open tab's request is copied as edited, saved or not.
+    fn copy_as(
+        &mut self,
+        language: Language,
+        path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let editor = open.editor.read(cx);
+        let view = match &path {
+            Some(path) => editor.request_view(path, cx),
+            None => editor.active_view(),
+        };
+        let (path, request) = match (view, path) {
+            (Some(view), _) => {
+                let view = view.read(cx);
+                (view.path().to_owned(), view.draft().clone())
+            }
+            (None, Some(path)) => match open.collection.find(&path) {
+                Some(Node::Request(entry)) => (path, entry.request.clone()),
+                _ => return,
+            },
+            (None, None) => return,
+        };
+        let choices = crate::copy_code::choices(cx);
+        let options = snippet::Options {
+            language,
+            fill_variables: choices.fill_variables,
+            show_secrets: choices.fill_variables && choices.secrets_once,
+        };
+        if choices.secrets_once {
+            // Secrets are asked for one copy at a time.
+            cx.update_global::<crate::copy_code::CopyChoices, _>(|c, _| c.secrets_once = false);
+        }
+        let job = open.session.read(cx).job(&path, request);
+        cx.spawn_in(window, async move |this, cx| {
+            let code = cx
+                .background_spawn(async move { crate::engine::write_code(&job, options) })
+                .await;
+            this.update_in(cx, |this, window, cx| match code {
+                Ok(code) => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(code));
+                    window.push_notification(
+                        gpui_component::notification::Notification::success(format!(
+                            "Copied as {}",
+                            language.label()
+                        )),
+                        cx,
+                    );
+                }
+                Err(message) => {
+                    this.notice = Some(message.into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Fill in variables in requests copied as code, or keep them; the
+    /// choice is remembered.
+    fn on_toggle_copy_variables(
+        &mut self,
+        _: &ToggleCopyVariables,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fill = !crate::copy_code::choices(cx).fill_variables;
+        cx.update_global::<crate::copy_code::CopyChoices, _>(|c, _| c.fill_variables = fill);
+        self.settings.copy_fills_variables = fill;
+        if let Err(err) = self.settings.save() {
+            self.notice = Some(format!("Couldn't save the settings: {err}").into());
+            cx.notify();
+        }
+    }
+
+    #[allow(
+        clippy::unused_self,
+        reason = "action handlers are methods of the view"
+    )]
+    fn on_toggle_copy_secrets(
+        &mut self,
+        _: &ToggleCopySecrets,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.update_global::<crate::copy_code::CopyChoices, _>(|c, _| {
+            c.secrets_once = !c.secrets_once;
         });
     }
 
@@ -1458,6 +1561,20 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_edit_environments))
             .on_action(cx.listener(Self::on_collection_settings))
             .on_action(cx.listener(Self::on_convert))
+            .on_action(cx.listener(|this, _: &CopyAsCurl, window, cx| {
+                this.copy_as(Language::Curl, None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyAsHttpie, window, cx| {
+                this.copy_as(Language::Httpie, None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyAsFetch, window, cx| {
+                this.copy_as(Language::Fetch, None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyAsPython, window, cx| {
+                this.copy_as(Language::Python, None, window, cx);
+            }))
+            .on_action(cx.listener(Self::on_toggle_copy_variables))
+            .on_action(cx.listener(Self::on_toggle_copy_secrets))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))

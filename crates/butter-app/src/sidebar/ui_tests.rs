@@ -54,6 +54,10 @@ impl Harness {
                 SidebarEvent::OpenSettings(path) => {
                     this.events.push(format!("settings {}", path.display()));
                 }
+                SidebarEvent::CopyAs { path, language } => {
+                    this.events
+                        .push(format!("copy {} {}", path.display(), language.key()));
+                }
             },
         );
         window.focus(&sidebar.focus_handle(cx), cx);

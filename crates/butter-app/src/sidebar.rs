@@ -54,6 +54,11 @@ pub enum SidebarEvent {
     Deleted(PathBuf),
     /// Show the settings of this folder.
     OpenSettings(PathBuf),
+    /// Copy this request as code.
+    CopyAs {
+        path: PathBuf,
+        language: butter_core::snippet::Language,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -598,6 +603,20 @@ impl Sidebar {
         }
     }
 
+    /// Copies the selected request as code, if a request is selected.
+    fn copy_as(&mut self, language: butter_core::snippet::Language, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected_row() else {
+            return;
+        };
+        let row = &self.rows[ix];
+        if row.kind == RowKind::Request {
+            cx.emit(SidebarEvent::CopyAs {
+                path: row.path.clone(),
+                language,
+            });
+        }
+    }
+
     fn on_reveal(&mut self, _: &RevealItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = &self.selected {
             cx.reveal_path(&self.collection.root.join(path));
@@ -843,7 +862,7 @@ impl Sidebar {
         let focus = self.focus.clone();
         let row_kind = row.kind;
         element
-            .context_menu(move |menu, _, _| row_menu(menu, &focus, row_kind))
+            .context_menu(move |menu, window, cx| row_menu(menu, &focus, row_kind, window, cx))
             .into_any_element()
     }
 
@@ -1093,7 +1112,13 @@ fn row_trailing(ix: usize, row: &Row, muted: Hsla, colors: &Colors) -> Option<An
 
 /// The right-click menu of a row. Its items are the sidebar's actions, so
 /// they show their keys and work on the row just selected.
-fn row_menu(menu: PopupMenu, focus: &FocusHandle, kind: RowKind) -> PopupMenu {
+fn row_menu(
+    menu: PopupMenu,
+    focus: &FocusHandle,
+    kind: RowKind,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let menu = menu.action_context(focus.clone());
     let reveal = PopupMenuItem::new("Show in file manager")
         .icon(IconName::FolderOpen)
@@ -1125,7 +1150,7 @@ fn row_menu(menu: PopupMenu, focus: &FocusHandle, kind: RowKind) -> PopupMenu {
                 .action(Box::new(FolderSettings)),
         )
     } else {
-        menu
+        crate::copy_code::submenu(menu, window, cx)
     };
     menu.item(
         PopupMenuItem::new("Rename")
@@ -1320,6 +1345,22 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_reveal))
             .on_action(cx.listener(Self::on_folder_settings))
+            .on_action(cx.listener(|this, _: &crate::actions::CopyAsCurl, _, cx| {
+                this.copy_as(butter_core::snippet::Language::Curl, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::CopyAsHttpie, _, cx| {
+                    this.copy_as(butter_core::snippet::Language::Httpie, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::actions::CopyAsFetch, _, cx| {
+                this.copy_as(butter_core::snippet::Language::Fetch, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::CopyAsPython, _, cx| {
+                    this.copy_as(butter_core::snippet::Language::Python, cx);
+                }),
+            )
             .size_full()
             .bg(colors.panel)
             .child(Self::render_toolbar(cx))

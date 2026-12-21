@@ -18,5 +18,6 @@ pub mod local;
 pub mod model;
 pub mod prepare;
 pub mod secrets;
+pub mod snippet;
 pub mod url_params;
 pub mod vars;

@@ -15,6 +15,7 @@ use butter_core::local::LocalSettings;
 use butter_core::model::Environment;
 use butter_core::prepare::{Context, prepare};
 use butter_core::secrets::{self, MemoryStore, SecretStore};
+use butter_core::snippet;
 use butter_core::vars::{Layer, Source, Variables};
 
 use crate::report::{self, Reporter};
@@ -77,6 +78,9 @@ pub async fn run(args: RunArgs) -> Outcome {
             return Outcome::Usage;
         }
     };
+    if let Some(language) = args.print {
+        return print_code(&plan, &args, language);
+    }
     let client = match client(&args) {
         Ok(client) => client,
         Err(message) => {
@@ -229,6 +233,64 @@ async fn send_one(
         Err(err) => RanResult::NotSent(err),
     };
     ran
+}
+
+/// `--print`: each request as code, in place of sending it.
+fn print_code(plan: &Plan, args: &RunArgs, language: snippet::Language) -> Outcome {
+    let collection = &plan.collection;
+    let items = plan.items();
+    // The store is only opened when secret values are asked for.
+    let secrets: Box<dyn SecretStore> = if args.show_secrets {
+        plan.secret_store()
+    } else {
+        Box::new(MemoryStore::new())
+    };
+    let options = snippet::Options {
+        language,
+        fill_variables: !args.keep_vars,
+        show_secrets: args.show_secrets,
+    };
+    let comment = if language == snippet::Language::Fetch {
+        "//"
+    } else {
+        "#"
+    };
+    let mut outcome = Outcome::Passed;
+    for problem in &plan.broken {
+        report::usage_error(problem);
+        outcome = Outcome::Usage;
+    }
+    for (i, (folders, entry)) in items.iter().enumerate() {
+        let request = &entry.request;
+        let mut vars = Variables::for_request(
+            collection,
+            folders,
+            request,
+            plan.environment(),
+            secrets.as_ref(),
+        );
+        vars.push(plan.overrides.clone());
+        let context = Context {
+            collection,
+            folders,
+        };
+        match snippet::write(request, context, &vars, options) {
+            Ok(code) => {
+                if i > 0 {
+                    println!();
+                }
+                if items.len() > 1 {
+                    println!("{comment} {} ({})", request.name, entry.path.display());
+                }
+                print!("{code}");
+            }
+            Err(err) => {
+                report::usage_error(&format!("{}: {err}", entry.path.display()));
+                outcome = outcome.max(Outcome::Failed);
+            }
+        }
+    }
+    outcome
 }
 
 fn client(args: &RunArgs) -> Result<Client, String> {

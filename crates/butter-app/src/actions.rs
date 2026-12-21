@@ -79,6 +79,19 @@ actions!(
         FocusUrl,
         /// Send the shown request.
         SendRequest,
+        /// Copy the request as a cURL command.
+        CopyAsCurl,
+        /// Copy the request as an HTTPie command.
+        CopyAsHttpie,
+        /// Copy the request as JavaScript fetch code.
+        CopyAsFetch,
+        /// Copy the request as Python requests code.
+        CopyAsPython,
+        /// Switch between filling in variables and keeping them as
+        /// `{{name}}` when copying requests as code.
+        ToggleCopyVariables,
+        /// Put secret values in the next request copied as code.
+        ToggleCopySecrets,
         /// Choose the environment requests are sent with.
         ChooseEnvironment,
         /// Edit the collection's environments and their variables.

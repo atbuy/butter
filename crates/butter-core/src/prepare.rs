@@ -105,7 +105,7 @@ pub fn prepare(
     };
 
     let url = out.fill(&request.url);
-    let url = fill_path_params(&url, &request.path_params, &mut out);
+    let url = fill_path_params(&url, &request.path_params, &mut |t| out.fill(t));
 
     let mut headers = Headers::default();
     let layers = std::iter::once(&context.collection.defaults.headers)
@@ -246,7 +246,11 @@ impl Headers {
 }
 
 /// Replaces `:name` path segments with the request's path parameters.
-fn fill_path_params(url: &str, params: &[KeyValue], out: &mut Filler<'_>) -> String {
+pub(crate) fn fill_path_params(
+    url: &str,
+    params: &[KeyValue],
+    fill: &mut dyn FnMut(&str) -> String,
+) -> String {
     if params.iter().all(|p| !p.enabled) {
         return url.to_owned();
     }
@@ -269,7 +273,7 @@ fn fill_path_params(url: &str, params: &[KeyValue], out: &mut Filler<'_>) -> Str
                 .iter()
                 .rev()
                 .find(|p| p.enabled && p.name == name)
-                .map_or_else(|| segment.to_owned(), |p| out.fill(&p.value))
+                .map_or_else(|| segment.to_owned(), |p| fill(&p.value))
         })
         .collect();
     format!("{origin}{}{query}", path.join("/"))

@@ -8,6 +8,7 @@ mod certificates_view;
 mod client_certificate_form;
 mod code_editor;
 mod convert_dialog;
+mod copy_code;
 mod doc_view;
 mod docs_editor;
 mod editor;

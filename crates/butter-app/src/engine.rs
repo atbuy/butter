@@ -16,6 +16,7 @@ use butter_core::local::LocalSettings;
 use butter_core::model::Request;
 use butter_core::prepare::{Context, prepare};
 use butter_core::secrets::{self, MemoryStore, SecretStore};
+use butter_core::snippet;
 use butter_core::vars::{Source, Variables};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
@@ -173,6 +174,44 @@ fn prepare_job(job: Job) -> Result<(Job, Sent), Box<Sent>> {
         captured: Vec::new(),
     };
     Ok((job, sent))
+}
+
+/// The request of `job` written as code, with its variables as `options`
+/// says. The secret store is only opened when secret values are asked for.
+pub fn write_code(job: &Job, options: snippet::Options) -> Result<String, String> {
+    let collection = &job.collection;
+    let environment = job
+        .environment
+        .as_deref()
+        .and_then(|name| collection.environment(name));
+    let store: Box<dyn SecretStore> = match environment {
+        Some(_) if options.show_secrets && job.secrets.is_some() => Box::new(
+            std::sync::Arc::clone(job.secrets.as_ref().expect("checked")),
+        ),
+        Some(env) if options.show_secrets && env.variables.iter().any(|v| v.secret) => {
+            secrets::open(&collection.root)
+        }
+        _ => Box::new(MemoryStore::new()),
+    };
+    let folders = collection.folders_of(&job.path);
+    let mut vars = Variables::for_request(
+        collection,
+        &folders,
+        &job.request,
+        environment,
+        store.as_ref(),
+    );
+    if let Some(layer) = vars.layer_mut(&Source::Runtime) {
+        for (name, value) in &job.runtime {
+            layer.set(name, value, false);
+        }
+    }
+    let context = Context {
+        collection,
+        folders: &folders,
+    };
+    snippet::write(&job.request, context, &vars, options)
+        .map_err(|err| capitalized(&err.to_string()))
 }
 
 /// The engine's messages start in lower case, to fit after a prefix.

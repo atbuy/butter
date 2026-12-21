@@ -72,6 +72,10 @@ impl fmt::Display for SettingsError {
 }
 
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each setting is an independent switch"
+)]
 pub struct Settings {
     /// The theme's name.
     pub theme: String,
@@ -81,6 +85,8 @@ pub struct Settings {
     pub vim_mode: bool,
     /// Whether the requests sent are kept on this machine.
     pub keep_history: bool,
+    /// Whether requests copied as code have their variables filled in.
+    pub copy_fills_variables: bool,
     /// Where the settings live; `None` when there is no home folder.
     path: Option<PathBuf>,
     /// The file as read, to write back with only our keys changed.
@@ -97,6 +103,7 @@ impl Default for Settings {
             tab_mode: TabMode::default(),
             vim_mode: false,
             keep_history: true,
+            copy_fills_variables: true,
             path: None,
             raw: Map::new(),
             writable: false,
@@ -169,6 +176,13 @@ impl Settings {
             &mut settings.keep_history,
             &mut problems,
         );
+        read_key(
+            &raw,
+            "copyFillsVariables",
+            "true or false",
+            &mut settings.copy_fills_variables,
+            &mut problems,
+        );
         settings.raw = raw;
         let problem = (!problems.is_empty()).then(|| error(path, problems.join("; ")));
         (settings, problem)
@@ -198,6 +212,10 @@ impl Settings {
             .insert("vimMode".to_owned(), Value::Bool(self.vim_mode));
         self.raw
             .insert("keepHistory".to_owned(), Value::Bool(self.keep_history));
+        self.raw.insert(
+            "copyFillsVariables".to_owned(),
+            Value::Bool(self.copy_fills_variables),
+        );
         let mut text = serde_json::to_string_pretty(&self.raw).map_err(io::Error::other)?;
         text.push('\n');
         paths::write_atomic(path, text.as_bytes())
@@ -250,7 +268,7 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false,\n  \"keepHistory\": true\n}\n"
+            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true\n}\n"
         );
     }
 
