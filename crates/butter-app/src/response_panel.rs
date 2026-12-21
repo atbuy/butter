@@ -233,6 +233,21 @@ impl ResponsePanel {
             .collect()
     }
 
+    /// The headers the last request went with, auth included, secrets
+    /// hidden unless revealed.
+    fn sent_headers(&self) -> Vec<(String, String)> {
+        let (Some(shown), Some(exchange)) = (self.shown(), self.exchange()) else {
+            return Vec::new();
+        };
+        exchange
+            .last()
+            .request
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), self.mask(&shown.sent, value)))
+            .collect()
+    }
+
     fn cookies(&self) -> Vec<SetCookie> {
         let (Some(shown), Some(exchange)) = (self.shown(), self.exchange()) else {
             return Vec::new();
@@ -405,11 +420,11 @@ impl ResponsePanel {
             View::Pretty => shown.pretty.as_ref(),
             View::Raw => shown.raw.as_ref(),
             View::Headers => {
-                return self
-                    .headers()
-                    .into_iter()
-                    .map(|(n, v)| format!("{n}: {v}"))
-                    .collect();
+                let line = |(n, v): (String, String)| format!("{n}: {v}");
+                let mut lines: Vec<String> = self.headers().into_iter().map(line).collect();
+                lines.push("Request".to_owned());
+                lines.extend(self.sent_headers().into_iter().map(line));
+                return lines;
             }
             View::Timeline => return self.timeline_rows(),
         };
@@ -777,6 +792,7 @@ impl ResponsePanel {
                 .child(div().flex_1().min_w_0().child(value))
         };
         let cookies = self.cookies();
+        let sent = self.sent_headers();
         div()
             .id("response-headers")
             .size_full()
@@ -788,6 +804,7 @@ impl ResponsePanel {
                     .gap_1()
                     .font_family("JetBrains Mono")
                     .text_size(px(CODE_SIZE))
+                    .child(section_title("Response", cx))
                     .children(self.headers().into_iter().map(|(n, v)| row(n, v)))
                     .when(!cookies.is_empty(), |list| {
                         list.child(section_title("Cookies", cx))
@@ -804,6 +821,10 @@ impl ResponsePanel {
                                             .child(cookie_attributes(&c)),
                                     )
                             }))
+                    })
+                    .when(!sent.is_empty(), |list| {
+                        list.child(section_title("Request", cx))
+                            .children(sent.into_iter().map(|(n, v)| row(n, v)))
                     }),
             )
             .into_any_element()
@@ -1287,5 +1308,60 @@ mod tests {
         );
         let c = cookies::parse_set_cookie("pref=x").unwrap();
         assert_eq!(cookie_attributes(&c), "Session cookie");
+    }
+    #[gpui::test]
+    fn sent_headers_show_what_auth_added_with_secrets_hidden(cx: &mut gpui::TestAppContext) {
+        use butter_core::http::{Hop, Raw, Response, SentRequest, Timing};
+        let address = "127.0.0.1:80".parse().unwrap();
+        let hop = Hop {
+            request: SentRequest {
+                method: "GET".into(),
+                url: "http://h/".into(),
+                version: "HTTP/1.1",
+                headers: vec![
+                    ("Host".into(), "h".into()),
+                    ("Authorization".into(), "Bearer t0ps3cret".into()),
+                ],
+                body: Vec::new(),
+            },
+            response: Response {
+                version: "HTTP/1.1".into(),
+                status: 200,
+                reason: "OK".into(),
+                headers: vec![("Content-Length".into(), "0".into())],
+                body: Vec::new(),
+                encoded_size: 0,
+                decode_error: None,
+            },
+            raw: Raw::default(),
+            timing: Timing::default(),
+            connection: butter_core::http::Connection {
+                remote: address,
+                local: address,
+                tls: None,
+            },
+        };
+        let sent = Sent {
+            outcome: Outcome::Response(Exchange { hops: vec![hop] }),
+            request: None,
+            secrets: vec!["t0ps3cret".into()],
+            warnings: Vec::new(),
+            captured: Vec::new(),
+        };
+        let panel = cx.new(|_| ResponsePanel::new());
+        panel.update(cx, |p, cx| p.set_sent(sent, cx));
+        let lines = cx.read(|cx| panel.read(cx).lines(View::Headers, cx));
+        assert_eq!(
+            lines,
+            [
+                "Content-Length: 0".to_owned(),
+                "Request".into(),
+                "Host: h".into(),
+                format!("Authorization: Bearer {MASK}"),
+            ]
+        );
+        panel.update(cx, |p, cx| p.set_reveal(true, cx));
+        let lines = cx.read(|cx| panel.read(cx).lines(View::Headers, cx));
+        assert_eq!(lines[3], "Authorization: Bearer t0ps3cret");
     }
 }

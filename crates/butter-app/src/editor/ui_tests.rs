@@ -1727,6 +1727,15 @@ fn digest_auth_is_answered_and_the_challenge_shown(cx: &mut TestAppContext) {
         timeline[..2],
         [format!("GET {url} 401"), format!("GET {url} 200")]
     );
+    // What auth added shows with the headers the request was sent with.
+    let headers = f.lines(View::Headers, cx);
+    let request = headers.iter().position(|l| l == "Request").unwrap();
+    assert!(
+        headers[request..]
+            .iter()
+            .any(|l| l.starts_with("Authorization: Digest username=\"ada\", realm=\"shop\"")),
+        "{headers:?}"
+    );
 }
 
 #[gpui::test]

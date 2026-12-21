@@ -133,6 +133,18 @@ Examples:
   butter run users/get-user.bru -q --body | jq .name
   butter run . --env ci --output json > results.json
 
+Authentication:
+  Each request uses its own auth, or its folder's or collection's.
+  Basic, Bearer, API key  set a header or a query parameter
+  Digest, NTLM            answer the server's 401 challenge and send again;
+                          NTLM always uses HTTP/1.1
+  WSSE                    sets the X-WSSE header
+  AWS Signature v4        signs the finished request; a named profile is read
+                          from ~/.aws/credentials or ~/.aws/config, or the
+                          files in AWS_SHARED_CREDENTIALS_FILE and AWS_CONFIG_FILE
+  OAuth 2.0               not supported yet: the request isn't sent
+  --raw shows every header each request was sent with.
+
 Exit codes:
   0  every request got a 1xx, 2xx or 3xx response
   1  a request got a 4xx or 5xx response, or could not be prepared
