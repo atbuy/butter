@@ -7,9 +7,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 fn butter(dir: &Path, args: &[&str], stdin: Option<&str>) -> Output {
+    // Secrets never reach this computer's keyring: with no session bus to
+    // find one, they go to the collection's encrypted file, with a key
+    // kept in the test's folder.
     let mut child = Command::new(env!("CARGO_BIN_EXE_butter"))
         .args(args)
         .current_dir(dir)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/nonexistent/butter-test-bus",
+        )
+        .env("XDG_DATA_HOME", dir.join(".test-data"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -25,6 +33,14 @@ fn butter(dir: &Path, args: &[&str], stdin: Option<&str>) -> Output {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../butter-core/tests/fixtures/import")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn har() -> PathBuf {
@@ -249,4 +265,137 @@ fn an_imported_command_sends_what_curl_would() {
         "{echo}"
     );
     assert!(echo.trim_end().ends_with("\nnote=a+b%26c"), "{echo}");
+}
+
+#[test]
+fn a_collection_file_with_its_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let (collection, environment) = (fixture("collection-v21.json"), fixture("environment.json"));
+    let out = butter(
+        dir.path(),
+        &["import", &collection, &environment, "--color", "never"],
+        None,
+    );
+    // Some of it couldn't be carried over: see the report.
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.starts_with("Imported 12 requests in 1 folder and 1 environment from a set of files into the new collection shop-api/ (.butter files)\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\nkept, not used yet  Scripts are kept as they are, but Butter doesn't run scripts yet.\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\nnot imported        The method PURGE"),
+        "{stdout}"
+    );
+    let root = dir.path().join("shop-api");
+    let settings = fs::read_to_string(root.join("collection.butter")).unwrap();
+    assert!(settings.contains("name = \"Shop API\""), "{settings}");
+    assert!(settings.contains("{{token}}"), "{settings}");
+    assert!(root.join("collection.pre.js").is_file());
+    let env = fs::read_to_string(root.join("environments/Development.butter")).unwrap();
+    assert!(env.contains("token"), "{env}");
+    assert!(!env.contains("dev-token-123"), "{env}");
+    assert!(root.join(".butter/secrets.json").is_file());
+}
+
+#[test]
+fn a_workspace_into_an_existing_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = butter(dir.path(), &["new", "mine", "--format", "bru"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let workspace = fixture("workspace-v5.yaml");
+    let out = butter(
+        dir.path(),
+        &["import", &workspace, "--into", "mine", "--output", "json"],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["source"], "workspace export (version 5)");
+    assert_eq!(json["new_collection"], false);
+    assert_eq!(json["requests"], 2);
+    assert_eq!(json["written"], serde_json::json!(["shop"]));
+    assert_eq!(
+        json["environments_written"],
+        serde_json::json!(["Local", "Production"])
+    );
+    assert_eq!(json["secrets_not_stored"], serde_json::json!([]));
+    let levels: Vec<&str> = json["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["level"].as_str().unwrap())
+        .collect();
+    assert_eq!(levels, ["lost", "skipped", "inactive"]);
+    // The workspace's own settings are in its folder.
+    let folder = fs::read_to_string(dir.path().join("mine/shop/folder.bru")).unwrap();
+    assert!(
+        folder.contains("baseUrl: https://shop.example.test"),
+        "{folder}"
+    );
+    assert!(dir.path().join("mine/shop/documents/folder.bru").is_file());
+}
+
+#[test]
+fn standard_input_only_on_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let environment = fixture("environment.json");
+    let out = butter(
+        dir.path(),
+        &["import", "-", &environment],
+        Some("curl x.test"),
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("- (standard input) can only be imported on its own"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn an_imported_workspace_runs_with_its_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = echo_server();
+    let workspace = dir.path().join("workspace.yaml");
+    fs::write(
+        &workspace,
+        format!(
+            "_type: export\n__export_format: 4\nresources:\n  - {{_id: wrk_1, name: Ping, _type: workspace}}\n  - {{_id: env_1, parentId: wrk_1, name: Base, data: {{host: '{base}'}}, _type: environment}}\n  - {{_id: env_2, parentId: env_1, name: Live, data: {{password: hunter2}}, isPrivate: true, _type: environment}}\n  - _id: req_1\n    parentId: wrk_1\n    name: Ping\n    method: GET\n    url: '{{{{ _.host }}}}/ping'\n    authentication: {{type: basic, username: me, password: '{{{{ _.password }}}}'}}\n    _type: request\n"
+        ),
+    )
+    .unwrap();
+    let out = butter(
+        dir.path(),
+        &["import", workspace.to_str().unwrap(), "--into", "ping"],
+        None,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let env = fs::read_to_string(dir.path().join("ping/environments/Live.butter")).unwrap();
+    assert!(!env.contains("hunter2"), "{env}");
+
+    let out = butter(
+        dir.path(),
+        &["run", "ping/ping.butter", "--env", "Live", "--body", "-q"],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let echo = text(&out.stdout);
+    assert!(echo.starts_with("GET /ping HTTP/1.1"), "{echo}");
+    // The password came from the secret store: what is printed masks it.
+    assert!(
+        echo.to_ascii_lowercase()
+            .contains("authorization: basic ••••••"),
+        "{echo}"
+    );
 }

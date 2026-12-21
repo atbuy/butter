@@ -40,6 +40,7 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 toml_edit = "0.25.22"
 url = "2.5.9"
 x509-parser = { version = "0.18.1", default-features = false }
+yaml-rust2 = "0.13.2"
 zeroize = "1.9.2"
 
 [dev-dependencies]

@@ -1,0 +1,184 @@
+{
+  "_type": "export",
+  "__export_format": 4,
+  "__export_date": "2026-12-01T10:00:00.000Z",
+  "__export_source": "desktop.app:v10.0.0",
+  "resources": [
+    {
+      "_id": "req_3",
+      "parentId": "fld_1",
+      "name": "Upload document",
+      "method": "POST",
+      "url": "{{ _.baseUrl }}/documents",
+      "metaSortKey": -200,
+      "body": {
+        "mimeType": "multipart/form-data",
+        "params": [
+          { "name": "title", "value": "{{ _.docTitle }}" },
+          { "name": "file", "type": "file", "fileName": "/home/me/report.pdf" },
+          { "name": "draft", "value": "true", "disabled": true }
+        ]
+      },
+      "headers": [{ "name": "Content-Type", "value": "multipart/form-data" }],
+      "authentication": {},
+      "parameters": [],
+      "settingEncodeUrl": true,
+      "settingFollowRedirects": "global",
+      "_type": "request"
+    },
+    {
+      "_id": "wrk_1",
+      "parentId": null,
+      "name": "Shop",
+      "description": "The shop's API.",
+      "scope": "collection",
+      "_type": "workspace"
+    },
+    {
+      "_id": "fld_1",
+      "parentId": "wrk_1",
+      "name": "Documents",
+      "description": "",
+      "environment": { "docTitle": "Quarterly report" },
+      "metaSortKey": -100,
+      "authentication": { "type": "bearer", "token": "{{ _.token }}", "prefix": "" },
+      "headers": [{ "name": "X-Team", "value": "docs" }],
+      "preRequestScript": "req.addHeader({ key: 'X-Req', value: '1' });",
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_2",
+      "parentId": "fld_1",
+      "name": "List documents",
+      "method": "GET",
+      "url": "{{ _.baseUrl }}/documents?archived=false",
+      "metaSortKey": -300,
+      "parameters": [
+        { "name": "page", "value": "{{ _.paging.page }}" },
+        { "name": "debug", "value": "1", "disabled": true }
+      ],
+      "headers": [{ "name": "Accept", "value": "application/json" }],
+      "authentication": {},
+      "body": {},
+      "description": "Newest first.",
+      "_type": "request"
+    },
+    {
+      "_id": "req_1",
+      "parentId": "wrk_1",
+      "name": "Create order",
+      "method": "POST",
+      "url": "{{ _.baseUrl }}/orders/:shop",
+      "pathParameters": [{ "name": "shop", "value": "main" }],
+      "metaSortKey": -50,
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\"id\": \"{% uuid 'v4' %}\", \"item\": \"{{ _.item }}\"}"
+      },
+      "headers": [{ "name": "Content-Type", "value": "application/json" }],
+      "authentication": {
+        "type": "apikey",
+        "key": "session",
+        "value": "{{ _.session }}",
+        "addTo": "cookie"
+      },
+      "afterResponseScript": "const body = res.json();",
+      "settingFollowRedirects": "off",
+      "settingEncodeUrl": false,
+      "_type": "request"
+    },
+    {
+      "_id": "req_4",
+      "parentId": "wrk_1",
+      "name": "Search",
+      "method": "POST",
+      "url": "{{ _.baseUrl }}/graphql",
+      "metaSortKey": -40,
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"{ orders { id } }\",\"variables\":{\"first\":5}}"
+      },
+      "headers": [{ "name": "Content-Type", "value": "application/json" }],
+      "authentication": { "type": "bearer", "token": "abc", "prefix": "Token" },
+      "_type": "request"
+    },
+    {
+      "_id": "req_5",
+      "parentId": "wrk_1",
+      "name": "Sign in",
+      "method": "POST",
+      "url": "{{ _.baseUrl }}/login",
+      "metaSortKey": -30,
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [{ "name": "user", "value": "ada" }]
+      },
+      "headers": [{ "name": "Content-Type", "value": "application/x-www-form-urlencoded" }],
+      "authentication": {
+        "type": "oauth2",
+        "grantType": "authorization_code",
+        "authorizationUrl": "https://auth.example.test/authorize",
+        "accessTokenUrl": "https://auth.example.test/token",
+        "clientId": "shop",
+        "clientSecret": "",
+        "redirectUrl": "http://localhost/callback",
+        "usePkce": true,
+        "credentialsInBody": false,
+        "audience": "shop-api",
+        "accessToken": "old"
+      },
+      "_type": "request"
+    },
+    {
+      "_id": "ws-req_1",
+      "parentId": "wrk_1",
+      "name": "Live orders",
+      "url": "wss://shop.example.test/live",
+      "metaSortKey": -20,
+      "_type": "websocket_request"
+    },
+    {
+      "_id": "env_base",
+      "parentId": "wrk_1",
+      "name": "Base Environment",
+      "data": {
+        "baseUrl": "https://shop.example.test",
+        "paging": { "page": 1, "size": 50 },
+        "tags": ["a", "b"]
+      },
+      "_type": "environment"
+    },
+    {
+      "_id": "env_dev",
+      "parentId": "env_base",
+      "name": "Local",
+      "data": { "baseUrl": "http://localhost:3000", "token": "local-token" },
+      "metaSortKey": 1,
+      "isPrivate": false,
+      "_type": "environment"
+    },
+    {
+      "_id": "env_prod",
+      "parentId": "env_base",
+      "name": "Production",
+      "data": { "token": "prod-token", "session": "prod-session" },
+      "metaSortKey": 2,
+      "isPrivate": true,
+      "_type": "environment"
+    },
+    {
+      "_id": "jar_1",
+      "parentId": "wrk_1",
+      "name": "Default Jar",
+      "cookies": [{ "key": "sid", "value": "1", "domain": "shop.example.test" }],
+      "_type": "cookie_jar"
+    },
+    {
+      "_id": "spc_1",
+      "parentId": "wrk_1",
+      "fileName": "Shop",
+      "contents": "",
+      "_type": "api_spec"
+    }
+  ]
+}

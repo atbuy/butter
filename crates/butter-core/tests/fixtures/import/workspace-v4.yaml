@@ -1,0 +1,20 @@
+_type: export
+__export_format: 4
+resources:
+  - _id: wrk_1
+    parentId: null
+    name: Tiny
+    _type: workspace
+  - _id: req_1
+    parentId: wrk_1
+    name: Ping
+    method: get
+    url: "{{ host }}/ping"
+    headers:
+      - name: Accept
+        value: text/plain
+    authentication:
+      type: basic
+      username: me
+      password: "{{ _.password }}"
+    _type: request

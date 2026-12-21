@@ -224,8 +224,24 @@ fn bru(doc: &mut Document, old: &Defaults, new: &Defaults) {
         }
         bru_auth(doc, &new.auth);
     }
-    if old.docs != new.docs {
-        sync_text(doc, "docs", new.docs.as_deref().unwrap_or_default());
+    let texts = [
+        (
+            "script:pre-request",
+            &old.script_pre_request,
+            &new.script_pre_request,
+        ),
+        (
+            "script:post-response",
+            &old.script_post_response,
+            &new.script_post_response,
+        ),
+        ("tests", &old.tests, &new.tests),
+        ("docs", &old.docs, &new.docs),
+    ];
+    for (block, old, new) in texts {
+        if old != new {
+            sync_text(doc, block, new.as_deref().unwrap_or_default());
+        }
     }
 }
 

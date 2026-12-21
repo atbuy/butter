@@ -1,0 +1,25 @@
+{
+  "info": {
+    "name": "Old API",
+    "schema": "https://schema.example.test/json/collection/v2.0.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Status",
+      "request": {
+        "auth": {
+          "type": "digest",
+          "digest": { "username": "ops", "password": "pw", "realm": "old", "algorithm": "MD5" }
+        },
+        "method": "GET",
+        "header": "Accept: text/plain\nX-Trace: on\n",
+        "url": {
+          "protocol": "https",
+          "host": ["old", "example", "test"],
+          "port": "8443",
+          "path": ["status"]
+        }
+      }
+    }
+  ]
+}

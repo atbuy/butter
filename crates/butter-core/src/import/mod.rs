@@ -1,11 +1,13 @@
-//! Bringing requests in from elsewhere: cURL commands and HAR files.
+//! Bringing requests in from elsewhere: cURL commands, HAR files, and the
+//! collection, environment and workspace files other API clients export.
 //!
-//! [`read`] works out what a file or a piece of text is, converts it to
-//! Butter's model, and returns an [`Import`]: the requests and folders found,
-//! and a [`Report`] of everything that was left out or changed on the way,
-//! and why. Nothing is dropped without a note in the report.
-//! [`Collection::add_items`](crate::collection::Collection::add_items) then
-//! writes the items into a collection, in either file format.
+//! [`read`] works out what a file or a piece of text is, by its content
+//! alone, converts it to Butter's model, and returns an [`Import`]: the
+//! requests and folders found, the collection's own settings and
+//! environments, and a [`Report`] of everything that was left out or changed
+//! on the way, and why. Nothing is dropped without a note in the report.
+//! [`Collection::add_import`](crate::collection::Collection::add_import)
+//! then writes it into a collection, in either file format.
 //!
 //! ```
 //! use butter_core::import::{self, Options};
@@ -17,24 +19,37 @@
 //! assert!(import.report.is_complete());
 //! ```
 
+mod collection_v2;
+mod convert;
 pub mod curl;
 pub mod har;
 mod shell;
+mod structured;
+mod workspace;
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 pub use shell::Dialect;
 
-use crate::model::{Defaults, Request};
+use crate::model::{Defaults, Environment, Request};
 
-/// What was read.
+/// What was read. Formats are told apart by their content and described in
+/// neutral words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     /// One or more cURL commands, written for the given shell.
     Curl(Dialect),
     /// An HTTP archive, as browsers' developer tools save it.
     Har,
+    /// A collection file in the widely used format 2.0 or 2.1 (`minor`).
+    Collection { minor: u8 },
+    /// An environment file that goes with such a collection.
+    Environment,
+    /// A workspace export, version 4 (JSON or YAML) or 5 (YAML).
+    Workspace { version: u8 },
+    /// Several files read together.
+    Several,
 }
 
 impl fmt::Display for Source {
@@ -42,6 +57,10 @@ impl fmt::Display for Source {
         match self {
             Source::Curl(dialect) => write!(f, "cURL command ({dialect})"),
             Source::Har => f.write_str("HAR file"),
+            Source::Collection { minor } => write!(f, "collection file (format 2.{minor})"),
+            Source::Environment => f.write_str("environment file"),
+            Source::Workspace { version } => write!(f, "workspace export (version {version})"),
+            Source::Several => f.write_str("set of files"),
         }
     }
 }
@@ -71,12 +90,60 @@ impl Item {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
     pub source: Source,
+    /// The collection's name, when the source has one.
+    pub name: Option<String>,
     /// Requests and folders, in order.
     pub items: Vec<Item>,
+    /// What the collection gives every request: headers, auth, variables and
+    /// scripts. `None` when the source has no such thing.
+    pub defaults: Option<Defaults>,
+    /// Environments, with secret values filled in (they go to the secret
+    /// store, never into files).
+    pub environments: Vec<Environment>,
     pub report: Report,
 }
 
 impl Import {
+    /// An import of `items` with no name, settings or environments.
+    pub(crate) fn of_items(source: Source, items: Vec<Item>, report: Report) -> Self {
+        Self {
+            source,
+            name: None,
+            items,
+            defaults: None,
+            environments: Vec::new(),
+            report,
+        }
+    }
+
+    /// Several imports as one: a collection file with its environment
+    /// files, say. The first name and settings are kept; items,
+    /// environments and notes are joined in order.
+    pub fn merge(imports: Vec<Import>) -> Option<Import> {
+        let mut imports = imports.into_iter();
+        let mut merged = imports.next()?;
+        for import in imports {
+            merged.source = Source::Several;
+            if merged.name.is_none() {
+                merged.name = import.name;
+            }
+            if merged.defaults.is_none() {
+                merged.defaults = import.defaults;
+            }
+            merged.items.extend(import.items);
+            merged.environments.extend(import.environments);
+            for note in import.report.notes {
+                if note.places.is_empty() {
+                    merged.report.add(note.level, note.message.clone(), "");
+                }
+                for place in &note.places {
+                    merged.report.add(note.level, note.message.clone(), place);
+                }
+            }
+        }
+        Some(merged)
+    }
+
     /// Every request, in order, folders included.
     pub fn requests(&self) -> impl Iterator<Item = &Request> {
         fn walk<'a>(items: &'a [Item], out: &mut Vec<&'a Request>) {
@@ -136,7 +203,7 @@ impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ImportError::NotRecognized => f.write_str(
-                "this isn't something Butter can import: expected a cURL command or a HAR file",
+                "this isn't something Butter can import: expected a cURL command, a HAR file, or a collection, environment or workspace export",
             ),
             ImportError::Invalid { source, message } => {
                 write!(f, "can't read the {source}: {message}")
@@ -151,13 +218,20 @@ impl std::error::Error for ImportError {}
 /// Works out what `text` is, by its content alone.
 pub fn detect(text: &str) -> Option<Source> {
     let trimmed = text.trim_start_matches('\u{feff}').trim_start();
-    if trimmed.starts_with('{') {
-        // A HAR file has a `log` object with `entries`; reading the start is
-        // enough to tell it from other JSON.
-        let head: String = trimmed.chars().take(4096).collect();
-        return (head.contains("\"log\"")).then_some(Source::Har);
+    if curl::find_command(trimmed).is_some() {
+        return Some(Source::Curl(Dialect::guess(trimmed)));
     }
-    curl::find_command(trimmed).map(|_| Source::Curl(Dialect::guess(trimmed)))
+    if trimmed.starts_with('{') {
+        // HAR files can be large: their start tells them apart without
+        // reading the whole file twice.
+        let head: String = trimmed.chars().take(4096).collect();
+        if head.contains("\"log\"") && !head.contains("\"info\"") && !head.contains("\"_type\"") {
+            return Some(Source::Har);
+        }
+    }
+    structured::parse(trimmed)
+        .ok()
+        .and_then(|value| structured::classify(&value))
 }
 
 /// Reads `text`, whatever it is.
@@ -170,7 +244,17 @@ pub fn read(text: &str, options: &Options) -> Result<Import, ImportError> {
     match detect(text) {
         Some(Source::Har) => har::read(text, options),
         Some(Source::Curl(_)) => curl::read(text),
-        None => Err(ImportError::NotRecognized),
+        Some(source @ (Source::Collection { .. } | Source::Environment)) => {
+            let value = structured::parse(text.trim_start_matches('\u{feff}'))
+                .map_err(|message| ImportError::Invalid { source, message })?;
+            collection_v2::read(&value, source)
+        }
+        Some(source @ Source::Workspace { .. }) => {
+            let value = structured::parse(text.trim_start_matches('\u{feff}'))
+                .map_err(|message| ImportError::Invalid { source, message })?;
+            workspace::read(&value, source)
+        }
+        Some(Source::Several) | None => Err(ImportError::NotRecognized),
     }
 }
 
@@ -186,6 +270,9 @@ pub enum Level {
     /// change how curl runs or prints, responses and timings of a HAR file,
     /// entries the filters didn't take.
     Skipped,
+    /// Kept as it was, but Butter doesn't use it yet: scripts, until Butter
+    /// runs scripts.
+    Inactive,
 }
 
 impl Level {
@@ -194,6 +281,7 @@ impl Level {
             Level::Lost => "not imported",
             Level::Changed => "changed",
             Level::Skipped => "left out",
+            Level::Inactive => "kept, not used yet",
         }
     }
 }

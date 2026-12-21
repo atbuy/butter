@@ -1,0 +1,202 @@
+{
+  "info": {
+    "name": "Shop API",
+    "description": "Orders and users of the shop.",
+    "schema": "https://schema.example.test/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://shop.example.test/api" },
+    { "key": "pageSize", "value": 20, "type": "number" },
+    { "key": "signingKey", "value": "s3cr3t", "type": "secret" },
+    { "key": "legacy", "value": "x", "disabled": true }
+  ],
+  "event": [
+    { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["console.log('collection');"] } }
+  ],
+  "item": [
+    {
+      "name": "Users",
+      "description": "Everything about users.",
+      "auth": {
+        "type": "basic",
+        "basic": [
+          { "key": "username", "value": "admin" },
+          { "key": "password", "value": "{{adminPassword}}" }
+        ]
+      },
+      "variable": [{ "key": "usersPath", "value": "users" }],
+      "event": [
+        { "listen": "test", "script": { "exec": "test('ok', () => expect(res.status).to.equal(200));" } }
+      ],
+      "item": [
+        {
+          "name": "List users",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "X-Debug", "value": "1", "disabled": true }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users?page=1&limit={{pageSize}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["users"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "{{pageSize}}" },
+                { "key": "sort", "value": "name", "disabled": true }
+              ]
+            },
+            "description": "All users, a page at a time."
+          },
+          "response": [{ "name": "Example", "code": 200, "body": "[]" }]
+        },
+        {
+          "name": "Get user",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/:id",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", ":id"],
+              "variable": [{ "key": "id", "value": "42" }]
+            }
+          }
+        },
+        {
+          "name": "Create user",
+          "event": [
+            { "listen": "prerequest", "script": { "exec": ["vars.set('now', Date.now());", ""] } },
+            { "listen": "test", "script": { "exec": ["test('created', () => expect(res.status).to.equal(201));"] } }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"{{$guid}}\",\n  \"name\": \"Ada\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/users"
+          }
+        },
+        {
+          "name": "Upload avatar",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "multipart/form-data; boundary=abc" }],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "caption", "value": "Me", "type": "text" },
+                { "key": "image", "type": "file", "src": "/home/me/avatar.png", "contentType": "image/png" },
+                { "key": "thumb", "type": "file", "src": [] },
+                { "key": "old", "value": "x", "type": "text", "disabled": true }
+              ]
+            },
+            "url": "{{baseUrl}}/users/me/avatar"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Log in",
+      "request": {
+        "auth": {
+          "type": "apikey",
+          "apikey": [
+            { "key": "in", "value": "query" },
+            { "key": "key", "value": "api_key" },
+            { "key": "value", "value": "{{apiKey}}" }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            { "key": "user", "value": "ada" },
+            { "key": "remember", "value": "1", "disabled": true }
+          ]
+        },
+        "url": "{{baseUrl}}/login"
+      },
+      "protocolProfileBehavior": { "followRedirects": false }
+    },
+    {
+      "name": "Search",
+      "request": {
+        "method": "POST",
+        "body": {
+          "mode": "graphql",
+          "graphql": { "query": "query { users { id } }", "variables": "{\"first\": 10}" }
+        },
+        "url": "{{baseUrl}}/graphql"
+      }
+    },
+    {
+      "name": "Token",
+      "request": {
+        "auth": {
+          "type": "oauth2",
+          "oauth2": [
+            { "key": "grant_type", "value": "client_credentials" },
+            { "key": "accessTokenUrl", "value": "https://auth.example.test/token" },
+            { "key": "clientId", "value": "shop" },
+            { "key": "clientSecret", "value": "{{clientSecret}}" },
+            { "key": "scope", "value": "orders" },
+            { "key": "accessToken", "value": "eyJ.old.token" },
+            { "key": "audience", "value": "shop-api" },
+            { "key": "addTokenTo", "value": "header" }
+          ]
+        },
+        "method": "GET",
+        "url": "{{baseUrl}}/orders"
+      }
+    },
+    {
+      "name": "Signed",
+      "request": {
+        "auth": {
+          "type": "hawk",
+          "hawk": [{ "key": "authId", "value": "id" }, { "key": "authKey", "value": "key" }]
+        },
+        "method": "GET",
+        "url": "{{baseUrl}}/signed"
+      }
+    },
+    {
+      "name": "Import feed",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/xml" }],
+        "body": { "mode": "raw", "raw": "<feed/>" },
+        "url": "{{baseUrl}}/feed"
+      }
+    },
+    {
+      "name": "Upload file",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "text/csv" }],
+        "body": { "mode": "file", "file": { "src": "data/orders.csv" } },
+        "url": "{{baseUrl}}/orders/import"
+      }
+    },
+    {
+      "name": "Purge",
+      "request": {
+        "method": "PURGE",
+        "body": { "mode": "raw", "raw": "ignored", "disabled": true },
+        "url": "{{baseUrl}}/cache"
+      }
+    },
+    { "name": "Health", "request": "https://shop.example.test/health" }
+  ]
+}

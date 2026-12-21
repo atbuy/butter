@@ -1,0 +1,106 @@
+type: collection.example.test/5.0
+name: Shop
+meta:
+  id: wrk_1
+  created: 1765000000000
+  modified: 1765000000000
+  description: The shop's API.
+collection:
+  - name: Documents
+    meta:
+      id: fld_1
+      sortKey: -100
+    children:
+      - url: "{{ _.baseUrl }}/documents"
+        name: List documents
+        meta:
+          id: req_2
+          sortKey: -300
+          description: Newest first.
+        method: GET
+        parameters:
+          - name: page
+            value: "{{ _.paging.page }}"
+        headers:
+          - name: Accept
+            value: application/json
+        settings:
+          renderRequestBody: true
+          encodeUrl: true
+          followRedirects: global
+          cookies:
+            send: true
+            store: false
+          rebuildPath: true
+    environment:
+      docTitle: Quarterly report
+    headers:
+      - name: X-Team
+        value: docs
+    authentication:
+      type: basic
+      username: docs
+      password: "{{ _.docsPassword }}"
+    scripts:
+      preRequest: |-
+        console.log("folder");
+      afterResponse: ""
+  - url: "{{ _.baseUrl }}/orders"
+    name: Create order
+    meta:
+      id: req_1
+      sortKey: -50
+    method: POST
+    body:
+      mimeType: application/json
+      text: |-
+        {
+          "item": "{{ _.item }}"
+        }
+    headers:
+      - name: Content-Type
+        value: application/json
+      - name: X-Old
+        value: "1"
+        disabled: true
+    authentication:
+      type: iam
+      accessKeyId: AKIA
+      secretAccessKey: "{{ _.awsSecret }}"
+      region: eu-west-1
+      service: execute-api
+    scripts:
+      preRequest: ""
+      afterResponse: |-
+        const order = res.json();
+  - url: grpc.example.test:443
+    name: Orders stream
+    meta:
+      id: greq_1
+      sortKey: -10
+    protoMethodName: /orders.Orders/Watch
+cookieJar:
+  name: Default Jar
+  meta:
+    id: jar_1
+  cookies: []
+environments:
+  name: Base Environment
+  meta:
+    id: env_base
+  data:
+    baseUrl: https://shop.example.test
+    paging:
+      page: 1
+  subEnvironments:
+    - name: Local
+      meta:
+        id: env_dev
+      data:
+        baseUrl: http://localhost:3000
+    - name: Production
+      meta:
+        id: env_prod
+      data:
+        awsSecret: prod-secret
+      isPrivate: true

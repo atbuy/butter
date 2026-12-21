@@ -427,11 +427,7 @@ pub fn read(text: &str, options: &Options) -> Result<Import, ImportError> {
     }
 
     let items = by_host(kept);
-    Ok(Import {
-        source: Source::Har,
-        items,
-        report,
-    })
+    Ok(Import::of_items(Source::Har, items, report))
 }
 
 /// Notes for what the archive held but wasn't imported.

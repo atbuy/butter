@@ -621,41 +621,38 @@ impl Workspace {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: Some("Import".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = picked.await
-                && let Some(path) = paths.pop()
+            if let Ok(Ok(Some(paths))) = picked.await
+                && !paths.is_empty()
             {
-                this.update_in(cx, |this, window, cx| this.import(path, window, cx))
+                this.update_in(cx, |this, window, cx| this.import(paths, window, cx))
                     .ok();
             }
         })
         .detach();
     }
 
-    /// A file or folder dropped on the window: a folder opens as a
-    /// collection, a file is imported.
+    /// Files or a folder dropped on the window: a folder opens as a
+    /// collection, files are imported together.
     fn on_drop_paths(
         &mut self,
         paths: &ExternalPaths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = paths.paths().first().cloned() else {
-            return;
-        };
-        if path.is_dir() {
-            self.open(path, window, cx);
-        } else {
-            self.import(path, window, cx);
+        if let Some(dir) = paths.paths().iter().find(|p| p.is_dir()) {
+            self.open(dir.clone(), window, cx);
+        } else if !paths.paths().is_empty() {
+            self.import(paths.paths().to_vec(), window, cx);
         }
     }
 
-    /// Reads `path` and shows the Import dialog for it: into the folder
+    /// Reads `paths` and shows the Import dialog for them: into the folder
     /// selected in the open collection, or a new collection.
-    pub fn import(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn import(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let destination = match &self.screen {
             Screen::Collection(open) => crate::import_dialog::Destination::Into {
                 root: open.collection.root.clone(),
@@ -674,7 +671,7 @@ impl Workspace {
         };
         cx.spawn_in(window, async move |this, cx| {
             let loaded = cx
-                .background_spawn(async move { crate::import_dialog::load(&path) })
+                .background_spawn(async move { crate::import_dialog::load(&paths) })
                 .await;
             this.update_in(cx, |this, window, cx| match loaded {
                 Err(message) => {

@@ -83,29 +83,42 @@ struct NewArgs {
 
 const IMPORT_EXAMPLES: &str = "\
 Examples:
+  butter import shop.json dev.json prod.json
+  butter import workspace.yaml --into apis/shop --format bru
   butter import session.har --type fetch --host api.shop.test
   butter import session.har --into shop/recorded --dry-run
   pbpaste | butter import - --into my-api
   butter import calls.sh --into my-api --report import-report.txt
 
-What is read:
-  cURL commands  one or more, as copied from a browser or written for bash,
-                 Windows' cmd or PowerShell; each URL becomes a request.
-                 Shell variables become {{process.env.NAME}}.
-  HAR files      one request per entry, in a folder per host when there are
-                 several. Responses and timings aren't imported, and
-                 requests repeated with the same method, URL and body are
-                 imported once.
+What is read (each file is recognised by what it holds):
+  cURL commands     one or more, as copied from a browser or written for
+                    bash, Windows' cmd or PowerShell; each URL becomes a
+                    request. Shell variables become {{process.env.NAME}}.
+  HAR files         one request per entry, in a folder per host when there
+                    are several. Responses and timings aren't imported, and
+                    requests repeated with the same method, URL and body are
+                    imported once.
+  Collection files  format 2.0 and 2.1, with folders, auth, variables and
+                    scripts at every level. Give their environment files
+                    after them to import those too.
+  Workspace exports version 4 (JSON or YAML) and 5 (YAML): folders,
+                    requests, the base environment as the collection's
+                    variables, and the other environments.
 
 Where it goes:
   --into names a collection, or one of its folders, to add the requests to,
   or a new or empty folder to make a collection in. Without it a new
-  collection is made next to the file, named after it.
+  collection is made next to the file, named after the imported collection
+  or the file. Added to an existing collection, an imported collection gets
+  a folder of its own, holding its settings. Values marked secret go to the
+  collection's secret store, never into its files.
 
 The report:
-  not imported  something the source meant to send has no place in Butter
-  changed       carried over in another form; the same is sent
-  left out      not needed, such as options that only change what curl prints
+  not imported        something the source meant to send has no place in Butter
+  changed             carried over in another form; the same is sent
+  left out            not needed, such as options that only change what curl prints
+  kept, not used yet  kept as written, but Butter doesn't use it yet: scripts
+                      and OAuth 2.0 settings
 
 Exit codes:
   0  everything was imported
@@ -114,8 +127,10 @@ Exit codes:
 
 #[derive(Debug, Args)]
 struct ImportArgs {
-    /// A file of cURL commands or a HAR file, or - for standard input
-    source: PathBuf,
+    /// The files to import, or - for standard input: cURL commands, a HAR file, a
+    /// collection file with its environment files, or a workspace export
+    #[arg(required = true, value_name = "FILE")]
+    sources: Vec<PathBuf>,
 
     /// A collection or one of its folders, or a new folder for a new collection
     #[arg(long, value_name = "DIR")]
@@ -125,7 +140,7 @@ struct ImportArgs {
     #[arg(long, value_enum, value_name = "FORMAT")]
     format: Option<FileFormat>,
 
-    /// A new collection's name [default: the source file's name]
+    /// A new collection's name [default: the imported collection's, or the file's name]
     #[arg(long)]
     name: Option<String>,
 

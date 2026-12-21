@@ -79,11 +79,7 @@ pub fn read(text: &str) -> Result<Import, ImportError> {
     if items.is_empty() {
         return Err(ImportError::Empty(source));
     }
-    Ok(Import {
-        source,
-        items,
-        report,
-    })
+    Ok(Import::of_items(source, items, report))
 }
 
 /// What an option does to the import.

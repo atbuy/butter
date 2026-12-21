@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub use add::{Added, ImportSettings};
 pub use edit::{EditError, Kind, file_stem};
 
 /// Reads a request from `.butter` text, as [`crate::butter::write::request`]

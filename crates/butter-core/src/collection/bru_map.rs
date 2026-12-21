@@ -155,7 +155,14 @@ fn form_part(pair: KeyValue) -> FormPart {
         .strip_prefix("@file(")
         .and_then(|s| s.strip_suffix(')'))
     {
-        Some(paths) => PartValue::Files(paths.split('|').map(PathBuf::from).collect()),
+        // `@file()` is a file part with no file chosen yet.
+        Some(paths) => PartValue::Files(
+            paths
+                .split('|')
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+        ),
         None => PartValue::Text(rest.to_owned()),
     };
     FormPart {

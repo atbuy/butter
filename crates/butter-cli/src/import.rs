@@ -1,11 +1,13 @@
-//! `butter import`: cURL commands and HAR files into a collection.
+//! `butter import`: cURL commands, HAR files, and other clients' collection,
+//! environment and workspace exports into a collection.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use anstream::println;
-use butter_core::collection::{Collection, Format as FileKind};
+use butter_core::collection::{Added, Collection, Format as FileKind, ImportSettings};
 use butter_core::import::{self, Import, Item, Level, Note, Options};
+use butter_core::secrets;
 use serde_json::{Value, json};
 
 use crate::report::usage_error;
@@ -28,25 +30,14 @@ enum Destination {
 }
 
 pub fn import(args: &ImportArgs) -> Outcome {
-    let text = match read_source(&args.source) {
-        Ok(text) => text,
+    let imported = match read_all(args) {
+        Ok(imported) => imported,
         Err(message) => {
             usage_error(&message);
             return Outcome::Usage;
         }
     };
-    let options = Options {
-        hosts: args.hosts.clone(),
-        kinds: args.kinds.clone(),
-    };
-    let imported = match import::read(&text, &options) {
-        Ok(imported) => imported,
-        Err(err) => {
-            usage_error(&format!("{}: {err}", source_label(&args.source)));
-            return Outcome::Usage;
-        }
-    };
-    let destination = match destination(args) {
+    let destination = match destination(args, &imported) {
         Ok(destination) => destination,
         Err(message) => {
             usage_error(&message);
@@ -55,10 +46,10 @@ pub fn import(args: &ImportArgs) -> Outcome {
     };
 
     let written = if args.dry_run {
-        Vec::new()
+        Added::default()
     } else {
         match write(&destination, args, &imported) {
-            Ok(paths) => paths,
+            Ok(added) => added,
             Err(message) => {
                 usage_error(&message);
                 return Outcome::Usage;
@@ -77,7 +68,7 @@ pub fn import(args: &ImportArgs) -> Outcome {
     }
 
     match args.output {
-        Format::Pretty => print_pretty(args, &destination, &imported),
+        Format::Pretty => print_pretty(args, &destination, &imported, &written),
         Format::Json => print_json(args, &destination, &imported, &written),
     }
     if imported.report.is_complete() {
@@ -85,6 +76,26 @@ pub fn import(args: &ImportArgs) -> Outcome {
     } else {
         Outcome::Failed
     }
+}
+
+/// Reads every source and makes one import of them, in order.
+fn read_all(args: &ImportArgs) -> Result<Import, String> {
+    let stdin = Path::new("-");
+    if args.sources.len() > 1 && args.sources.iter().any(|s| s == stdin) {
+        return Err("- (standard input) can only be imported on its own".to_owned());
+    }
+    let options = Options {
+        hosts: args.hosts.clone(),
+        kinds: args.kinds.clone(),
+    };
+    let mut imports = Vec::new();
+    for source in &args.sources {
+        let text = read_source(source)?;
+        let imported = import::read(&text, &options)
+            .map_err(|err| format!("{}: {err}", source_label(source)))?;
+        imports.push(imported);
+    }
+    Ok(Import::merge(imports).expect("clap asks for at least one file"))
 }
 
 fn read_source(source: &Path) -> Result<String, String> {
@@ -115,8 +126,15 @@ fn file_kind(format: FileFormat) -> FileKind {
     }
 }
 
-fn destination(args: &ImportArgs) -> Result<Destination, String> {
-    let stdin = args.source == Path::new("-");
+fn destination(args: &ImportArgs, imported: &Import) -> Result<Destination, String> {
+    let first = &args.sources[0];
+    let stdin = first == Path::new("-");
+    let file_name = || {
+        first
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     let into = match &args.into {
         Some(into) => into.clone(),
         None if stdin => {
@@ -125,12 +143,8 @@ fn destination(args: &ImportArgs) -> Result<Destination, String> {
             );
         }
         None => {
-            let stem = args
-                .source
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            PathBuf::from(butter_core::collection::file_stem(&stem))
+            let name = imported.name.clone().unwrap_or_else(file_name);
+            PathBuf::from(butter_core::collection::file_stem(&name))
         }
     };
     let absolute = std::path::absolute(&into).unwrap_or_else(|_| into.clone());
@@ -175,12 +189,20 @@ fn destination(args: &ImportArgs) -> Result<Destination, String> {
     } else if absolute.exists() {
         return Err(format!("{} is not a folder", into.display()));
     }
-    let name = args.name.clone().unwrap_or_else(|| {
-        let from = if stdin { &absolute } else { &args.source };
-        from.file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    });
+    let name = args
+        .name
+        .clone()
+        .or_else(|| imported.name.clone())
+        .unwrap_or_else(|| {
+            if stdin {
+                absolute
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                file_name()
+            }
+        });
     Ok(Destination::New {
         root: absolute,
         name,
@@ -194,26 +216,26 @@ fn extension(format: FileKind) -> &'static str {
     }
 }
 
-fn write(
-    destination: &Destination,
-    args: &ImportArgs,
-    imported: &Import,
-) -> Result<Vec<PathBuf>, String> {
-    match destination {
-        Destination::Existing { collection, dir } => collection
-            .add_items(dir, &imported.items)
-            .map_err(|e| format!("can't add the requests: {e}")),
+fn write(destination: &Destination, args: &ImportArgs, imported: &Import) -> Result<Added, String> {
+    let (collection, dir, settings) = match destination {
+        Destination::Existing { collection, dir } => (
+            (**collection).clone(),
+            dir.as_path(),
+            ImportSettings::Folder,
+        ),
         Destination::New { root, name } => {
             let format = file_kind(args.format.unwrap_or(FileFormat::Butter));
             Collection::create(root, name, format)
                 .map_err(|e| format!("can't make a collection in {}: {e}", root.display()))?;
             let collection = Collection::open(root)
                 .map_err(|e| format!("can't open the new collection in {}: {e}", root.display()))?;
-            collection
-                .add_items(Path::new(""), &imported.items)
-                .map_err(|e| format!("can't add the requests: {e}"))
+            (collection, Path::new(""), ImportSettings::Collection)
         }
-    }
+    };
+    let store = secrets::open(&collection.root);
+    collection
+        .add_import(dir, imported, settings, store.as_ref())
+        .map_err(|e| format!("can't add what was imported: {e}"))
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -247,17 +269,26 @@ fn where_to(args: &ImportArgs, destination: &Destination) -> String {
     }
 }
 
-fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import) {
+/// `12 requests in 3 folders and 2 environments`.
+fn summary(imported: &Import) -> String {
     let (requests, folders) = imported.counts();
-    let what = if folders > 0 {
-        format!(
-            "{} in {}",
-            plural(requests, "request", "requests"),
-            plural(folders, "folder", "folders")
-        )
-    } else {
-        plural(requests, "request", "requests")
-    };
+    let mut parts = Vec::new();
+    if requests > 0 {
+        let mut what = plural(requests, "request", "requests");
+        if folders > 0 {
+            what = format!("{what} in {}", plural(folders, "folder", "folders"));
+        }
+        parts.push(what);
+    }
+    let environments = imported.environments.len();
+    if environments > 0 {
+        parts.push(plural(environments, "environment", "environments"));
+    }
+    parts.join(" and ")
+}
+
+fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import, added: &Added) {
+    let what = summary(imported);
     let verb = if args.dry_run {
         "Would import"
     } else {
@@ -270,14 +301,39 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import)
     );
     if args.dry_run {
         print_tree(&imported.items, 1);
+        for environment in &imported.environments {
+            println!(
+                "  {BOLD}{}{BOLD:#} {DIM}environment{DIM:#}",
+                environment.name
+            );
+        }
+    }
+    for (environment, name) in added
+        .environments
+        .iter()
+        .zip(&imported.environments)
+        .filter(|(written, wanted)| **written != wanted.name)
+        .map(|(written, wanted)| (written, &wanted.name))
+    {
+        println!(
+            "{WARN}The environment {name} was already there; this one is {environment}.{WARN:#}"
+        );
+    }
+    for (environment, variable, err) in &added.unstored {
+        println!("{FAIL}The secret {variable} of {environment} couldn't be stored: {err}{FAIL:#}");
     }
     let notes = imported.report.notes();
     if notes.is_empty() {
         return;
     }
     println!();
+    let width = notes
+        .iter()
+        .map(|n| n.level.as_str().len())
+        .max()
+        .unwrap_or_default();
     for note in notes {
-        print_note(note);
+        print_note(note, width);
     }
 }
 
@@ -306,31 +362,28 @@ fn print_tree(items: &[Item], depth: usize) {
     }
 }
 
-fn print_note(note: &Note) {
-    let (label, color) = match note.level {
-        Level::Lost => ("not imported", FAIL),
-        Level::Changed => ("changed", WARN),
-        Level::Skipped => ("left out", DIM),
+fn print_note(note: &Note, width: usize) {
+    let color = match note.level {
+        Level::Lost => FAIL,
+        Level::Changed => WARN,
+        Level::Skipped | Level::Inactive => DIM,
     };
-    println!("{color}{label:<12}{color:#}  {}", note.message);
+    let label = note.level.as_str();
+    let indent = width + 2;
+    println!("{color}{label:<width$}{color:#}  {}", note.message);
     for place in note.places.iter().take(MAX_PLACES) {
-        println!("{:14}{DIM}{place}{DIM:#}", "");
+        println!("{:indent$}{DIM}{place}{DIM:#}", "");
     }
     if note.places.len() > MAX_PLACES {
         println!(
-            "{:14}{DIM}and {} more{DIM:#}",
+            "{:indent$}{DIM}and {} more{DIM:#}",
             "",
             note.places.len() - MAX_PLACES
         );
     }
 }
 
-fn print_json(
-    args: &ImportArgs,
-    destination: &Destination,
-    imported: &Import,
-    written: &[PathBuf],
-) {
+fn print_json(args: &ImportArgs, destination: &Destination, imported: &Import, added: &Added) {
     let (requests, folders) = imported.counts();
     let (into, collection, new) = match destination {
         Destination::Existing { collection, dir } => {
@@ -348,6 +401,7 @@ fn print_json(
                     Level::Lost => "lost",
                     Level::Changed => "changed",
                     Level::Skipped => "skipped",
+                    Level::Inactive => "inactive",
                 },
                 "message": n.message,
                 "requests": n.places,
@@ -362,7 +416,18 @@ fn print_json(
         "dry_run": args.dry_run,
         "requests": requests,
         "folders": folders,
-        "written": written.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+        "environments": imported.environments.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        "written": added.paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+        "environments_written": added.environments,
+        "secrets_not_stored": added
+            .unstored
+            .iter()
+            .map(|(environment, variable, err)| json!({
+                "environment": environment,
+                "variable": variable,
+                "error": err.to_string(),
+            }))
+            .collect::<Vec<_>>(),
         "complete": imported.report.is_complete(),
         "notes": notes,
     });
