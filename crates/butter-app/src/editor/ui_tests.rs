@@ -273,7 +273,9 @@ fn changes_on_disk_show_unless_there_are_edits(cx: &mut TestAppContext) {
             .iter()
             .map(|t| match &t.view {
                 super::TabView::Request(view) => view.read(cx),
-                super::TabView::Settings(_) | super::TabView::History(_) => unreachable!(),
+                super::TabView::Settings(_)
+                | super::TabView::History(_)
+                | super::TabView::Git(_) => unreachable!(),
             })
             .collect();
         (views[0].url().to_owned(), views[1].has_conflict())
@@ -2008,4 +2010,93 @@ fn pasting_a_curl_command_fills_the_request(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(f.url_field(cx), format!("{}/x", before.url));
     assert_eq!(f.draft(cx).method, before.method);
+}
+
+/// Runs `git` in `dir` with settings of its own, so the computer's
+/// configuration can't change the outcome.
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Ada")
+        .env("GIT_AUTHOR_EMAIL", "ada@example.test")
+        .env("GIT_COMMITTER_NAME", "Ada")
+        .env("GIT_COMMITTER_EMAIL", "ada@example.test")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[gpui::test]
+fn a_request_s_git_history_opens_next_to_it_and_restores_a_version(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    git(&f.root, &["init", "-q", "-b", "main"]);
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "Add the shop"]);
+    let first = f.read(LIST);
+    fs::write(
+        f.root.join(LIST),
+        first.replace("status=open", "status=closed"),
+    )
+    .unwrap();
+    git(&f.root, &["commit", "-q", "-am", "List closed orders"]);
+    f.reload(cx);
+    let repo = butter_core::git::Repo::discover(&f.root).unwrap();
+
+    f.show(LIST, true, cx);
+    f.show(HEALTH, true, cx);
+    f.with_editor(cx, |e, _, cx| e.previous_tab(cx));
+    f.with_editor(cx, |e, window, cx| {
+        e.open_git_history(repo.clone(), Path::new(LIST), window, cx);
+    });
+    assert_eq!(
+        f.tabs(cx),
+        [LIST, ".butter/git/orders/list-orders.butter", HEALTH]
+    );
+    let view = cx.read_entity(&f.editor, |e, _| match &e.tabs[1].view {
+        super::TabView::Git(view) => view.clone(),
+        _ => unreachable!(),
+    });
+    let subjects = cx.read_entity(&view, |v, _| {
+        v.commits()
+            .unwrap()
+            .iter()
+            .map(|c| c.subject.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(subjects, ["List closed orders", "Add the shop"]);
+    let (ix, text) = cx.read_entity(&view, |v, _| {
+        let (ix, text) = v.shown().unwrap();
+        (ix, text.to_owned())
+    });
+    assert_eq!(ix, 0);
+    assert!(text.contains("status=closed"), "{text}");
+
+    cx.update(|_, cx| view.update(cx, |v, cx| v.choose(1, cx)));
+    cx.run_until_parked();
+    let text = cx.read_entity(&view, |v, _| v.shown().unwrap().1.to_owned());
+    assert_eq!(text, first);
+
+    // Opening it again brings the same tab forward.
+    f.with_editor(cx, |e, window, cx| {
+        e.open_git_history(repo.clone(), Path::new(LIST), window, cx);
+    });
+    assert_eq!(f.tabs(cx).len(), 3);
+
+    cx.update(|_, cx| view.update(cx, crate::git_history::GitHistoryView::restore));
+    cx.run_until_parked();
+    assert_eq!(f.shown(cx).as_deref(), Some(Path::new(LIST)));
+    assert_eq!(f.draft(cx).url, "{{baseUrl}}/orders?status=open");
+    assert_eq!(f.dirty(cx), 1);
+    assert!(f.read(LIST).contains("status=closed"));
+
+    // A request that's deleted takes its history with it.
+    f.with_editor(cx, |e, _, cx| e.deleted(Path::new("orders"), cx));
+    assert_eq!(f.tabs(cx), [HEALTH]);
 }

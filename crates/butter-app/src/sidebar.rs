@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::{Collection, Kind, Node};
+use butter_core::git;
 use butter_core::model::Method;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -30,8 +31,8 @@ use gpui_component::{
 
 use crate::actions::{
     self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, ExportFolder, FolderSettings,
-    ImportFile, NewFolder, NewRequest, RenameItem, RevealItem, SelectFirst, SelectLast, SelectNext,
-    SelectPrevious, ToggleFolder,
+    GitHistory, ImportFile, NewFolder, NewRequest, RenameItem, RevealItem, SelectFirst, SelectLast,
+    SelectNext, SelectPrevious, ToggleFolder,
 };
 use crate::theme::{self, Colors};
 
@@ -56,6 +57,8 @@ pub enum SidebarEvent {
     OpenSettings(PathBuf),
     /// Export this folder to another format.
     Export(PathBuf),
+    /// Show the Git history of this request.
+    GitHistory(PathBuf),
     /// Copy this request as code.
     CopyAs {
         path: PathBuf,
@@ -132,6 +135,9 @@ pub struct Sidebar {
     events: Vec<SidebarEvent>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
+    /// What Git says about the collection's files, when it is in a
+    /// repository.
+    git: Option<Arc<git::Status>>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -158,6 +164,7 @@ impl Sidebar {
             pending: Pending::default(),
             events: Vec::new(),
             scroll: UniformListScrollHandle::new(),
+            git: None,
             focus: cx.focus_handle(),
         };
         this.rebuild_rows();
@@ -166,6 +173,22 @@ impl Sidebar {
 
     /// Takes the collection as it now is on disk, keeping what is open and
     /// selected where those still exist.
+    /// Marks the files Git sees as new, changed or conflicted; `None` when
+    /// the collection isn't in a repository.
+    pub fn set_git_status(&mut self, status: Option<Arc<git::Status>>, cx: &mut Context<Self>) {
+        if self.git != status {
+            self.git = status;
+            cx.notify();
+        }
+    }
+
+    /// What Git says about the row's file, or the files in its folder.
+    fn git_state(&self, row: &Row) -> Option<git::FileState> {
+        self.git
+            .as_ref()?
+            .state_of(&row.path, row.kind == RowKind::Folder)
+    }
+
     pub fn set_collection(
         &mut self,
         collection: Arc<Collection>,
@@ -605,6 +628,14 @@ impl Sidebar {
         }
     }
 
+    fn on_git_history(&mut self, _: &GitHistory, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected_row()
+            && self.rows[ix].kind == RowKind::Request
+        {
+            cx.emit(SidebarEvent::GitHistory(self.rows[ix].path.clone()));
+        }
+    }
+
     fn on_export_folder(&mut self, _: &ExportFolder, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected_row()
             && self.rows[ix].kind == RowKind::Folder
@@ -801,10 +832,12 @@ impl Sidebar {
         let leading = row_leading(row, theme.muted_foreground, colors);
 
         let trailing = row_trailing(ix, row, theme.muted_foreground, colors);
+        let git_state = self.git_state(row);
+        let git_mark = git_state.map(|state| git_mark(ix, row.kind, state, theme.warning, colors));
 
         let path = row.path.clone();
         let kind = row.kind;
-        let element = tree_item(div().id(("row", ix)), row, selected)
+        let element = tree_item(div().id(("row", ix)), row, selected, git_state)
             .h(px(ROW_HEIGHT))
             .px(px(6.0))
             .relative()
@@ -826,6 +859,7 @@ impl Sidebar {
                     .when(dimmed, |d| d.opacity(0.4))
                     .child(leading)
                     .child(label)
+                    .children(git_mark)
                     .children(trailing),
             )
             .when(line_before || line_after, |d| {
@@ -871,8 +905,11 @@ impl Sidebar {
 
         let focus = self.focus.clone();
         let row_kind = row.kind;
+        let in_git = self.git.is_some();
         element
-            .context_menu(move |menu, window, cx| row_menu(menu, &focus, row_kind, window, cx))
+            .context_menu(move |menu, window, cx| {
+                row_menu(menu, &focus, row_kind, in_git, window, cx)
+            })
             .into_any_element()
     }
 
@@ -1026,7 +1063,12 @@ fn keep_tree_keys_out(field: Div) -> Div {
 /// level, whether it is open and selected, and after its name a request's
 /// method or what is wrong with its file. The selected row is the one read
 /// while the tree has the focus.
-fn tree_item(element: Stateful<Div>, row: &Row, selected: bool) -> Stateful<Div> {
+fn tree_item(
+    element: Stateful<Div>,
+    row: &Row,
+    selected: bool,
+    git_state: Option<git::FileState>,
+) -> Stateful<Div> {
     let description: Option<SharedString> = match (row.kind, row.method) {
         (RowKind::Broken, _) => Some(
             row.problems
@@ -1035,6 +1077,11 @@ fn tree_item(element: Stateful<Div>, row: &Row, selected: bool) -> Stateful<Div>
         ),
         (RowKind::Request, Some(method)) => Some(method.as_str().into()),
         _ => None,
+    };
+    let description = match (description, git_state) {
+        (Some(d), Some(state)) => Some(format!("{d}, {}", state.as_str()).into()),
+        (None, Some(state)) => Some(state.as_str().into()),
+        (d, None) => d,
     };
     element
         .role(gpui::Role::TreeItem)
@@ -1120,12 +1167,43 @@ fn row_trailing(ix: usize, row: &Row, muted: Hsla, colors: &Colors) -> Option<An
     }
 }
 
+/// How a row shows what Git says about it: a letter for a file, a dot for
+/// a folder with changes inside.
+fn git_mark(
+    ix: usize,
+    kind: RowKind,
+    state: git::FileState,
+    warning: Hsla,
+    colors: &Colors,
+) -> AnyElement {
+    use git::FileState;
+    let (letter, color, word) = match state {
+        FileState::New => ("N", colors.status_success, "New"),
+        FileState::Modified => ("M", warning, "Changed"),
+        FileState::Renamed => ("R", colors.status_redirect, "Moved"),
+        FileState::Deleted => ("D", colors.status_client_error, "Deleted"),
+        FileState::Conflicted => ("C", colors.status_client_error, "Conflicted"),
+    };
+    let mark = div().id(("git", ix)).flex_none().text_color(color);
+    let mark = if kind == RowKind::Folder {
+        mark.size(px(6.0)).rounded_full().bg(color)
+    } else {
+        mark.font_family("JetBrains Mono")
+            .font_bold()
+            .text_size(px(10.5))
+            .child(letter)
+    };
+    mark.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(word).build(window, cx))
+        .into_any_element()
+}
+
 /// The right-click menu of a row. Its items are the sidebar's actions, so
 /// they show their keys and work on the row just selected.
 fn row_menu(
     menu: PopupMenu,
     focus: &FocusHandle,
     kind: RowKind,
+    in_git: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -1165,7 +1243,13 @@ fn row_menu(
                 .action(Box::new(ExportFolder)),
         )
     } else {
-        crate::copy_code::submenu(menu, window, cx)
+        crate::copy_code::submenu(menu, window, cx).when(in_git, |menu| {
+            menu.item(
+                PopupMenuItem::new("Git history")
+                    .icon(Icon::empty().path("icons/git-commit-horizontal.svg"))
+                    .action(Box::new(GitHistory)),
+            )
+        })
     };
     menu.item(
         PopupMenuItem::new("Rename")
@@ -1361,6 +1445,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::on_reveal))
             .on_action(cx.listener(Self::on_folder_settings))
             .on_action(cx.listener(Self::on_export_folder))
+            .on_action(cx.listener(Self::on_git_history))
             .on_action(cx.listener(|this, _: &crate::actions::CopyAsCurl, _, cx| {
                 this.copy_as(butter_core::snippet::Language::Curl, cx);
             }))

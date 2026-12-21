@@ -57,6 +57,9 @@ impl Harness {
                 SidebarEvent::Export(path) => {
                     this.events.push(format!("export {}", path.display()));
                 }
+                SidebarEvent::GitHistory(path) => {
+                    this.events.push(format!("git history {}", path.display()));
+                }
                 SidebarEvent::CopyAs { path, language } => {
                     this.events
                         .push(format!("copy {} {}", path.display(), language.key()));
@@ -474,4 +477,75 @@ fn folders_open_their_settings(cx: &mut TestAppContext) {
     cx.dispatch_action(crate::actions::FolderSettings);
     cx.run_until_parked();
     assert_eq!(f.events(cx), ["settings orders"]);
+}
+
+#[gpui::test]
+fn git_marks_changed_files_and_the_folders_holding_them(cx: &mut TestAppContext) {
+    use butter_core::git::{Branch, FileState, Status};
+    use std::collections::BTreeMap;
+
+    let (f, cx) = open(cx);
+    let sidebar = f.sidebar(cx);
+    let states = |cx: &mut VisualTestContext| {
+        cx.read_entity(&sidebar, |s, _| {
+            s.rows
+                .iter()
+                .filter_map(|r| Some(format!("{} {}", r.name, s.git_state(r)?.as_str())))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(states(cx), Vec::<String>::new());
+
+    let mut files = BTreeMap::new();
+    files.insert(
+        PathBuf::from("orders/list-orders.butter"),
+        FileState::Modified,
+    );
+    files.insert(
+        PathBuf::from("orders/create-order.butter"),
+        FileState::Conflicted,
+    );
+    files.insert(PathBuf::from("health.butter"), FileState::New);
+    let git = Status {
+        branch: Branch::Named("main".into()),
+        upstream: None,
+        ahead: 0,
+        behind: 0,
+        files,
+    };
+    cx.update(|_, cx| {
+        sidebar.update(cx, |s, cx| s.set_git_status(Some(Arc::new(git)), cx));
+    });
+    cx.run_until_parked();
+    let states = states(cx);
+    assert!(
+        states.contains(&"Orders conflicted".to_owned()),
+        "{states:?}"
+    );
+    assert!(
+        states.contains(&"List orders changed".to_owned()),
+        "{states:?}"
+    );
+    assert!(
+        states.contains(&"Create order conflicted".to_owned()),
+        "{states:?}"
+    );
+    assert!(
+        states.contains(&"Health check new".to_owned()),
+        "{states:?}"
+    );
+
+    // A request's Git history is a request's alone.
+    cx.simulate_keystrokes("down down down");
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("orders")));
+    cx.dispatch_action(crate::actions::GitHistory);
+    cx.simulate_keystrokes("right down");
+    cx.run_until_parked();
+    let selected = f.selected(cx).unwrap();
+    cx.dispatch_action(crate::actions::GitHistory);
+    cx.run_until_parked();
+    assert_eq!(
+        f.events(cx),
+        [format!("git history {}", selected.display())]
+    );
 }

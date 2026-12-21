@@ -11,6 +11,7 @@ pub mod capture;
 pub mod collection;
 pub mod cookies;
 pub mod export;
+pub mod git;
 pub mod history;
 pub mod http;
 pub mod import;

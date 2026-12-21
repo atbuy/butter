@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use butter_core::collection::{Collection, Kind, Node};
+use butter_core::git::{self, Repo};
 use butter_core::snippet::{self, Language};
 use gpui::AppContext as _;
 use gpui::BorrowAppContext as _;
@@ -25,9 +26,9 @@ use notify::Watcher as _;
 use crate::actions::{
     self, ChooseEnvironment, CloseTab, CollectionSettings, ConvertCollection, CopyAsCurl,
     CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance, EditEnvironments, ExportCollection,
-    FocusUrl, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest, NextTab,
-    OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest,
-    ShowHistory, ShowRequests, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory,
+    FocusUrl, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest,
+    NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest,
+    SendRequest, ShowHistory, ShowRequests, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory,
     ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
@@ -77,6 +78,22 @@ struct Open {
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
+    /// The repository the collection is in, once found; `None` without
+    /// `git` or outside a repository.
+    git: Option<GitState>,
+    /// Counts Git status reads, as `reload_generation` does reloads.
+    git_generation: u64,
+}
+
+/// What Git says about the open collection, and what keeps it current.
+struct GitState {
+    repo: Repo,
+    /// The last status read, unless reading it failed.
+    status: Option<Arc<git::Status>>,
+    /// Reports changes to the repository's own files, such as a commit or
+    /// a branch switch made in a terminal.
+    _watcher: Option<notify::RecommendedWatcher>,
+    _refreshes: Task<()>,
 }
 
 pub struct Workspace {
@@ -227,7 +244,10 @@ impl Workspace {
                     _reloads: reloads,
                     _subscriptions: subscriptions,
                     reload_generation: 0,
+                    git: None,
+                    git_generation: 0,
                 }));
+                self.refresh_git(window, cx);
             }
             Err(message) => {
                 self.screen = Screen::Start;
@@ -345,6 +365,7 @@ impl Workspace {
                         open.editor.update(cx, |editor, cx| {
                             editor.set_collection(collection, window, cx);
                         });
+                        this.refresh_git(window, cx);
                     }
                     Err(err) => {
                         this.notice =
@@ -356,6 +377,153 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// Reads what Git says about the collection again, off the UI thread:
+    /// after it was opened or read again, and when the repository changes.
+    /// Looks for the repository first while none is known, so one made
+    /// since is found.
+    fn refresh_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &mut self.screen else {
+            return;
+        };
+        open.git_generation += 1;
+        let generation = open.git_generation;
+        let root = open.collection.root.clone();
+        let known = open.git.as_ref().map(|g| g.repo.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let found = known.is_none();
+            let result = cx
+                .background_spawn(async move {
+                    let repo = known.or_else(|| Repo::discover(&root))?;
+                    let status = repo.status();
+                    Some((repo, status))
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let Screen::Collection(open) = &mut this.screen else {
+                    return;
+                };
+                if open.git_generation != generation {
+                    return;
+                }
+                let Some((repo, status)) = result else {
+                    return;
+                };
+                let status = match status {
+                    Ok(status) => Some(Arc::new(status)),
+                    Err(err) => {
+                        log::warn!("can't read the Git status: {err}");
+                        None
+                    }
+                };
+                if found {
+                    let (watcher, refreshes) = Self::watch_git(&repo, window, cx);
+                    open.git = Some(GitState {
+                        repo,
+                        status: None,
+                        _watcher: watcher,
+                        _refreshes: refreshes,
+                    });
+                }
+                let Some(git) = &mut open.git else {
+                    return;
+                };
+                if git.status != status {
+                    git.status.clone_from(&status);
+                    open.sidebar
+                        .update(cx, |sidebar, cx| sidebar.set_git_status(status, cx));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Watches the repository's own files, so a commit, a checkout or a
+    /// pull made outside the app shows at once. Git's lock files come and
+    /// go during every command and are left out.
+    fn watch_git(
+        repo: &Repo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<notify::RecommendedWatcher>, Task<()>) {
+        if cfg!(test) {
+            return (None, Task::ready(()));
+        }
+        let (tx, rx) = async_channel::unbounded::<()>();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else {
+                return;
+            };
+            if matches!(event.kind, notify::EventKind::Access(_)) {
+                return;
+            }
+            if event
+                .paths
+                .iter()
+                .any(|p| p.extension().is_none_or(|e| e != "lock"))
+            {
+                let _ = tx.try_send(());
+            }
+        })
+        .and_then(|mut watcher| {
+            watcher.watch(&repo.git_dir, notify::RecursiveMode::NonRecursive)?;
+            if repo.common_dir != repo.git_dir {
+                watcher.watch(&repo.common_dir, notify::RecursiveMode::NonRecursive)?;
+            }
+            let refs = repo.common_dir.join("refs");
+            if refs.is_dir() {
+                watcher.watch(&refs, notify::RecursiveMode::Recursive)?;
+            }
+            Ok(watcher)
+        });
+        let watcher = match watcher {
+            Ok(watcher) => Some(watcher),
+            Err(err) => {
+                log::warn!("can't watch {} for changes: {err}", repo.git_dir.display());
+                None
+            }
+        };
+        let refreshes = cx.spawn_in(window, async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                cx.background_executor().timer(RELOAD_DELAY).await;
+                while rx.try_recv().is_ok() {}
+                let updated = this.update_in(cx, |this, window, cx| {
+                    this.refresh_git(window, cx);
+                    if let Screen::Collection(open) = &this.screen {
+                        open.editor
+                            .update(cx, |editor, cx| editor.refresh_git_histories(cx));
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
+        (watcher, refreshes)
+    }
+
+    /// Shows the Git history of the request at `path`, or of the request in
+    /// the active tab.
+    fn git_history(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let Some(git) = &open.git else {
+            return;
+        };
+        let repo = git.repo.clone();
+        let path = path.or_else(|| {
+            let editor = open.editor.read(cx);
+            Some(editor.active_view()?.read(cx).path().to_owned())
+        });
+        if let Some(path) = path {
+            open.editor.update(cx, |editor, cx| {
+                editor.open_git_history(repo, &path, window, cx);
+            });
+        }
     }
 
     fn on_sidebar_event(
@@ -384,6 +552,7 @@ impl Workspace {
                 self.with_editor(cx, |editor, cx| editor.open_settings(dir, window, cx));
             }
             SidebarEvent::Export(path) => self.export(Some(path.clone()), window, cx),
+            SidebarEvent::GitHistory(path) => self.git_history(Some(path.clone()), window, cx),
             SidebarEvent::CopyAs { path, language } => {
                 self.copy_as(*language, Some(path.clone()), window, cx);
             }
@@ -1329,7 +1498,11 @@ impl Workspace {
 
     /// The collection's folder and counts, or while a Vim editor has focus,
     /// its command line and mode.
-    fn render_status_bar(collection: &Collection, cx: &Context<Self>) -> impl IntoElement {
+    fn render_status_bar(
+        collection: &Collection,
+        git: Option<&git::Status>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme::colors(cx);
         let requests = collection.requests().len();
@@ -1379,7 +1552,8 @@ impl Workspace {
                         collection.environments.len(),
                         "environment",
                         "environments",
-                    )),
+                    ))
+                    .children(git.map(|status| render_git_status(status, cx))),
             })
             .children(vim.map(|s| render_vim_status(s, cx)))
     }
@@ -1448,7 +1622,8 @@ impl Workspace {
             )
             .child(div().flex_1().min_h_0().child(open.editor.clone()));
 
-        let status = Self::render_status_bar(collection, cx);
+        let git = open.git.as_ref().and_then(|g| g.status.as_deref());
+        let status = Self::render_status_bar(collection, git, cx);
 
         v_flex()
             .size_full()
@@ -1554,6 +1729,60 @@ fn affects_collection(root: &Path, path: &Path) -> bool {
     })
 }
 
+/// The branch, how many of the collection's files changed, and how the
+/// branch stands against its upstream.
+fn render_git_status(status: &git::Status, cx: &Context<Workspace>) -> impl IntoElement {
+    use std::fmt::Write as _;
+    let branch = status.branch.to_string();
+    let changed = status.files.len();
+    let mut label = format!("Branch {branch}");
+    if changed > 0 {
+        let _ = write!(
+            label,
+            ", {}",
+            plural(changed, "changed file", "changed files")
+        );
+    }
+    if status.ahead > 0 {
+        let _ = write!(label, ", {} to push", status.ahead);
+    }
+    if status.behind > 0 {
+        let _ = write!(label, ", {} to pull", status.behind);
+    }
+    let muted = cx.theme().muted_foreground;
+    h_flex()
+        .id("git-status")
+        .role(gpui::Role::Status)
+        .aria_label(SharedString::from(label))
+        .flex_none()
+        .gap_2()
+        .child("·")
+        .child(
+            h_flex()
+                .gap_1()
+                .child(
+                    Icon::empty()
+                        .path("icons/git-branch.svg")
+                        .xsmall()
+                        .text_color(muted),
+                )
+                .child(div().max_w(px(220.0)).truncate().child(branch)),
+        )
+        .when(changed > 0, |d| {
+            d.child("·").child(plural(changed, "change", "changes"))
+        })
+        .when(status.ahead > 0 || status.behind > 0, |d| {
+            d.child(
+                h_flex()
+                    .gap_1p5()
+                    .when(status.ahead > 0, |d| d.child(format!("↑{}", status.ahead)))
+                    .when(status.behind > 0, |d| {
+                        d.child(format!("↓{}", status.behind))
+                    }),
+            )
+        })
+}
+
 /// Reads the collection holding `path`, for display: errors are sentences.
 fn read_collection(path: &Path) -> Result<Collection, String> {
     if !path.exists() {
@@ -1616,6 +1845,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_convert))
             .on_action(cx.listener(|this, _: &ExportCollection, window, cx| {
                 this.export(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GitHistory, window, cx| {
+                this.git_history(None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CopyAsCurl, window, cx| {
                 this.copy_as(Language::Curl, None, window, cx);

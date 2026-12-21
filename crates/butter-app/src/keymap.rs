@@ -28,10 +28,10 @@ use crate::actions::{
     self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CopyAsCurl,
     CopyAsFetch, CopyAsHttpie, CopyAsPython, CopySelection, DeleteItem, DuplicateItem,
     EditEnvironments, ExpandOrChild, ExportCollection, FindInText, FindNext, FindPrevious,
-    FocusUrl, FormatBody, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest,
-    NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem, ReopenClosedTab,
-    SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest,
-    ToggleFolder, ToggleHistory, ToggleSidebar,
+    FocusUrl, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder,
+    NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem,
+    ReopenClosedTab, SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext,
+    SelectPrevious, SendRequest, ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use crate::paths;
 use crate::settings::SettingsError;
@@ -248,6 +248,14 @@ pub const COMMANDS: &[Command] = &[
         Body,
         FormatBody,
         ["ctrl-shift-f"]
+    ),
+    command!(
+        "gitHistory",
+        "Show the request's Git history",
+        Requests,
+        Window,
+        GitHistory,
+        []
     ),
     command!(
         "copyAsCurl",

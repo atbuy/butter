@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::{Collection, Node};
+use butter_core::git::Repo;
 use butter_core::model::Request;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -28,6 +29,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
 };
 
+use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
 use crate::history_view::{self, HistoryView, HistoryViewEvent};
 use crate::request_view::{RequestView, RequestViewEvent};
 use crate::session::Session;
@@ -59,6 +61,7 @@ pub enum TabView {
     Request(Entity<RequestView>),
     Settings(Entity<SettingsView>),
     History(Entity<HistoryView>),
+    Git(Entity<GitHistoryView>),
 }
 
 impl TabView {
@@ -69,6 +72,7 @@ impl TabView {
             TabView::Request(view) => view.read(cx).path().to_owned(),
             TabView::Settings(view) => view.read(cx).path(),
             TabView::History(view) => history_view::tab_path(view.read(cx).id()),
+            TabView::Git(view) => git_history::tab_path(view.read(cx).request_path()),
         }
     }
 
@@ -81,6 +85,7 @@ impl TabView {
                 (!view.is_collection()).then(|| view.dir().to_owned())
             }
             TabView::History(_) => None,
+            TabView::Git(view) => Some(view.read(cx).request_path().to_owned()),
         }
     }
 
@@ -89,6 +94,7 @@ impl TabView {
             TabView::Request(view) => view.read(cx).name().to_owned(),
             TabView::Settings(view) => view.read(cx).name().to_owned(),
             TabView::History(view) => view.read(cx).name().to_owned(),
+            TabView::Git(view) => view.read(cx).name().to_owned(),
         }
     }
 
@@ -105,7 +111,7 @@ impl TabView {
                     view.read(cx).name()
                 )
             }
-            TabView::History(_) => String::new(),
+            TabView::History(_) | TabView::Git(_) => String::new(),
         }
     }
 
@@ -113,7 +119,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.read(cx).is_dirty(),
             TabView::Settings(view) => view.read(cx).is_dirty(),
-            TabView::History(_) => false,
+            TabView::History(_) | TabView::Git(_) => false,
         }
     }
 
@@ -121,7 +127,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::save),
             TabView::Settings(view) => view.update(cx, SettingsView::save),
-            TabView::History(_) => Task::ready(true),
+            TabView::History(_) | TabView::Git(_) => Task::ready(true),
         }
     }
 
@@ -129,7 +135,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.revert(window, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.revert(window, cx)),
-            TabView::History(_) => {}
+            TabView::History(_) | TabView::Git(_) => {}
         }
     }
 
@@ -137,7 +143,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.set_path(path, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.set_path(&path, cx)),
-            TabView::History(_) => {}
+            TabView::History(_) | TabView::Git(_) => {}
         }
     }
 
@@ -149,7 +155,7 @@ impl TabView {
             TabView::Settings(view) => {
                 view.update(cx, |view, cx| view.set_collection_vars(vars, cx));
             }
-            TabView::History(_) => {}
+            TabView::History(_) | TabView::Git(_) => {}
         }
     }
 
@@ -157,7 +163,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::set_missing),
             TabView::Settings(view) => view.update(cx, SettingsView::set_missing),
-            TabView::History(_) => {}
+            TabView::History(_) | TabView::Git(_) => {}
         }
     }
 
@@ -166,6 +172,7 @@ impl TabView {
             TabView::Request(view) => view.clone().into_any_element(),
             TabView::Settings(view) => view.clone().into_any_element(),
             TabView::History(view) => view.clone().into_any_element(),
+            TabView::Git(view) => view.clone().into_any_element(),
         }
     }
 }
@@ -293,7 +300,7 @@ impl Editor {
     pub fn active_view(&self) -> Option<&Entity<RequestView>> {
         match self.active_tab()? {
             TabView::Request(view) => Some(view),
-            TabView::Settings(_) | TabView::History(_) => None,
+            TabView::Settings(_) | TabView::History(_) | TabView::Git(_) => None,
         }
     }
 
@@ -301,7 +308,7 @@ impl Editor {
     pub fn active_settings(&self) -> Option<&Entity<SettingsView>> {
         match self.active_tab()? {
             TabView::Settings(view) => Some(view),
-            TabView::Request(_) | TabView::History(_) => None,
+            TabView::Request(_) | TabView::History(_) | TabView::Git(_) => None,
         }
     }
 
@@ -402,6 +409,53 @@ impl Editor {
 
     /// Shows a request sent earlier. One tab shows the history: opening
     /// another entry takes its place.
+    /// Shows the Git history of the request at `path` in a tab next to the
+    /// active one, or brings its tab forward.
+    pub fn open_git_history(
+        &mut self,
+        repo: Repo,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Node::Request(entry)) = self.collection.find(path) else {
+            return;
+        };
+        let tab = git_history::tab_path(path);
+        if let Some(ix) = self.position(&tab, cx) {
+            if let Some(TabView::Git(view)) = self.tabs.get(ix).map(|t| &t.view) {
+                view.update(cx, GitHistoryView::refresh);
+            }
+            self.activate(ix, true, cx);
+            return;
+        }
+        let name = entry.request.name.clone();
+        let view = cx.new(|cx| GitHistoryView::new(repo, path.to_owned(), name, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            let GitHistoryEvent::Restore { path, request } = event;
+            this.restore(path, request.clone(), window, cx);
+        });
+        let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
+        self.tabs.insert(
+            ix,
+            OpenTab {
+                view: TabView::Git(view),
+                preview: false,
+                _subscription: subscription,
+            },
+        );
+        self.activate(ix, true, cx);
+    }
+
+    /// Reads the open Git histories again, as after a commit or a pull.
+    pub fn refresh_git_histories(&self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let TabView::Git(view) = &tab.view {
+                view.update(cx, GitHistoryView::refresh);
+            }
+        }
+    }
+
     pub fn open_history(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let path = history_view::tab_path(id);
         if let Some(ix) = self.position(&path, cx) {
@@ -661,6 +715,10 @@ impl Editor {
                     }
                 }
                 TabView::History(_) => true,
+                TabView::Git(view) => matches!(
+                    self.collection.find(view.read(cx).request_path()),
+                    Some(Node::Request(_))
+                ),
             };
             if found {
                 continue;
@@ -681,6 +739,11 @@ impl Editor {
     pub fn moved(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
         let remap = |p: &Path| p.strip_prefix(old).ok().map(|rest| new.join(rest));
         for tab in &self.tabs {
+            if let TabView::Git(view) = &tab.view
+                && let Some(path) = remap(view.read(cx).request_path())
+            {
+                view.update(cx, |view, cx| view.set_request_path(path, cx));
+            }
             if let Some(path) = remap(&tab.view.path(cx)) {
                 tab.view.set_path(path, cx);
             }
@@ -705,7 +768,10 @@ impl Editor {
         let doomed: Vec<_> = self
             .tabs
             .iter()
-            .filter(|t| t.view.path(cx).starts_with(path))
+            .filter(|t| match &t.view {
+                TabView::Git(view) => view.read(cx).request_path().starts_with(path),
+                view => view.path(cx).starts_with(path),
+            })
             .map(|t| t.view.clone())
             .collect();
         for view in doomed {
@@ -849,6 +915,7 @@ impl Editor {
             }
             TabView::Settings(_) => tab_icon("icons/settings-2.svg", colors.text_secondary),
             TabView::History(_) => tab_icon("icons/history.svg", colors.text_secondary),
+            TabView::Git(_) => tab_icon("icons/git-commit-horizontal.svg", colors.text_secondary),
         };
         let group: gpui::SharedString = format!("tab-{ix}").into();
         let element = h_flex()

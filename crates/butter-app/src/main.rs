@@ -16,6 +16,7 @@ mod engine;
 mod env_editor;
 mod env_switcher;
 mod export_dialog;
+mod git_history;
 mod headers;
 mod history_list;
 mod history_view;

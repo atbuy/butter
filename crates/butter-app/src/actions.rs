@@ -50,6 +50,8 @@ actions!(
         ExportCollection,
         /// Export the selected folder to another format.
         ExportFolder,
+        /// Show the commits that changed the request, and each version.
+        GitHistory,
         /// Select the row above.
         SelectPrevious,
         /// Select the row below.

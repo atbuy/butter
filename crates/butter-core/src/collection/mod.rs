@@ -43,6 +43,17 @@ pub fn parse_butter_request(text: &str, fallback_name: &str) -> Result<Request, 
     let mut reader = butter_map::Reader::new(parsed.raw());
     Ok(butter_map::request(&parsed, &mut reader, fallback_name))
 }
+/// The request in `text`, read as the file at `path` would be: `.bru` for
+/// a `.bru` file, Butter's format otherwise. Scripts kept in files beside a
+/// `.butter` file aren't part of it.
+///
+/// # Errors
+///
+/// Returns why the text can't be read.
+pub fn read_request(path: &Path, text: &str) -> Result<Request, FileError> {
+    RequestFile::unsaved(path.to_path_buf(), text).map(|file| file.request())
+}
+
 pub use env_file::EnvironmentFile;
 pub use request_file::{FileError, RequestFile};
 pub use settings_file::SettingsFile;

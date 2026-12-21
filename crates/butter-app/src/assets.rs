@@ -34,6 +34,14 @@ const FONTS: &[&[u8]] = &[
 const FILES: &[(&str, &[u8])] = &[
     ("logo.svg", include_bytes!("../assets/logo.svg")),
     (
+        "icons/git-branch.svg",
+        include_bytes!("../assets/icons/git-branch.svg"),
+    ),
+    (
+        "icons/git-commit-horizontal.svg",
+        include_bytes!("../assets/icons/git-commit-horizontal.svg"),
+    ),
+    (
         "icons/sun-moon.svg",
         include_bytes!("../assets/icons/sun-moon.svg"),
     ),
