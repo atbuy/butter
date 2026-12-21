@@ -843,13 +843,74 @@ async fn exceptions_are_kept_with_the_collection() {
     );
 
     let local = LocalSettings::load(dir.path()).unwrap();
-    let (client, problems) = local.configure(&Client::without_system_roots());
+    let (client, problems) = local.configure(dir.path(), &Client::without_system_roots());
     assert!(problems.is_empty(), "{problems:?}");
     let exchange = client
         .send(&HttpRequest::new("GET", &server.url), &Options::default())
         .await
         .unwrap();
     assert_eq!(exchange.last().response.body, b"secure");
+}
+
+#[tokio::test]
+async fn ca_files_are_kept_with_the_collection() {
+    use butter_core::local::{LocalSettings, read_certificate_file};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("shop");
+    let outside = dir.path().join("elsewhere");
+    std::fs::create_dir_all(root.join("certs")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    // One authority in PEM inside the collection, one in DER outside it.
+    let (inner, inner_key) = self_signed_authority(&["localhost"], "Shop CA", (2020, 2090));
+    let (outer, outer_key) = self_signed_authority(&["localhost"], "Other CA", (2020, 2090));
+    std::fs::write(root.join("certs/ca.pem"), pem_of(&inner)).unwrap();
+    std::fs::write(outside.join("other.der"), outer.as_ref()).unwrap();
+    std::fs::write(outside.join("notes.txt"), "not a certificate").unwrap();
+    let infos = read_certificate_file(&outside.join("other.der")).unwrap();
+    assert_eq!(infos[0].common_name.as_deref(), Some("Other CA"));
+    assert_eq!(
+        read_certificate_file(&outside.join("notes.txt")).unwrap_err(),
+        "it isn't a certificate file"
+    );
+    assert_eq!(
+        read_certificate_file(&outside.join("gone.pem")).unwrap_err(),
+        "the file is gone"
+    );
+
+    let mut local = LocalSettings::default();
+    assert_eq!(
+        local.add_ca_file(&root, &root.join("certs/ca.pem")),
+        "certs/ca.pem"
+    );
+    let other = local.add_ca_file(&root, &outside.join("other.der"));
+    assert_eq!(other, outside.join("other.der").to_string_lossy());
+    local.add_ca_file(&root, &root.join("certs/ca.pem"));
+    local.add_ca_file(&root, &outside.join("gone.pem"));
+    assert_eq!(local.ca_files().len(), 3);
+    local.save(&root).unwrap();
+
+    let local = LocalSettings::load(&root).unwrap();
+    let (client, problems) = local.configure(&root, &Client::without_system_roots());
+    assert_eq!(
+        problems,
+        [format!(
+            "the CA file `{}` isn't used: the file is gone",
+            outside.join("gone.pem").display()
+        )]
+    );
+    for (cert, key) in [(inner, inner_key), (outer, outer_key)] {
+        let server = serve_tls(cert, &key, &[b"http/1.1"]).await;
+        let exchange = client
+            .send(&HttpRequest::new("GET", &server.url), &Options::default())
+            .await
+            .unwrap();
+        assert_eq!(exchange.last().response.body, b"secure");
+    }
+    let mut local = local;
+    local.remove_ca_file("certs/ca.pem");
+    local.remove_ca_file(&outside.join("gone.pem").to_string_lossy());
+    assert_eq!(local.ca_files(), [other]);
 }
 
 #[tokio::test]

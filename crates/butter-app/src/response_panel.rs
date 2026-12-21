@@ -1395,7 +1395,7 @@ fn confirm_skip(server: String, window: &mut Window, cx: &mut Context<ResponsePa
 
 /// Who a certificate is for and from, how long it is good for, and its
 /// fingerprint.
-fn certificate_details(info: &CertificateInfo, cx: &App) -> AnyElement {
+pub(crate) fn certificate_details(info: &CertificateInfo, cx: &App) -> AnyElement {
     let colors = theme::colors(cx);
     let issued_to = info
         .common_name
@@ -1458,7 +1458,7 @@ fn certificate_details(info: &CertificateInfo, cx: &App) -> AnyElement {
 }
 
 /// Such as `3 Dec 2026`, in this machine's time zone.
-fn local_date(secs: i64) -> String {
+pub(crate) fn local_date(secs: i64) -> String {
     jiff::Timestamp::from_second(secs).map_or_else(
         |_| "—".to_owned(),
         |t| {

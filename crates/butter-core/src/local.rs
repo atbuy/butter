@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use rustls::pki_types::pem::PemObject as _;
 
-use crate::http::{Client, ServerCertificate};
+use crate::http::{CertificateInfo, Client, ServerCertificate};
 use crate::secrets::{LOCAL_DIR, ensure_ignored};
 
 const FILE: &str = "local.json";
@@ -24,6 +24,10 @@ pub struct LocalSettings {
     /// Environments that ask before a request is sent with them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     confirm_before_sending: Vec<String>,
+    /// Files of certificate authorities trusted besides the system's:
+    /// relative to the collection when inside it, else absolute.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ca_certificates: Vec<String>,
     /// Servers' certificates trusted as they are on this machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     trusted_certificates: Vec<TrustedCertificate>,
@@ -42,6 +46,15 @@ pub struct TrustedCertificate {
     pub server: String,
     /// The certificate, in PEM form.
     pub certificate: String,
+}
+
+impl TrustedCertificate {
+    /// What the certificate says about itself, when it can be read.
+    pub fn info(&self) -> Option<CertificateInfo> {
+        let der =
+            rustls::pki_types::CertificateDer::from_pem_slice(self.certificate.as_bytes()).ok()?;
+        CertificateInfo::read(der.as_ref())
+    }
 }
 
 impl LocalSettings {
@@ -135,11 +148,55 @@ impl LocalSettings {
         &self.skip_certificate_checks
     }
 
-    /// `client` with the certificates trusted and the checks skipped here.
-    /// Certificates that can't be read are left out, with why.
-    pub fn configure(&self, client: &Client) -> (Client, Vec<String>) {
+    /// Trusts the certificate authorities in the file at `path`, kept
+    /// relative to the collection in `root` when it is inside it. Returns
+    /// the entry, as [`Self::ca_files`] lists it.
+    pub fn add_ca_file(&mut self, root: &Path, path: &Path) -> String {
+        let entry = match path.strip_prefix(root) {
+            Ok(inside) => inside
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+            Err(_) => path.to_string_lossy().into_owned(),
+        };
+        if !self.ca_certificates.contains(&entry) {
+            self.ca_certificates.push(entry.clone());
+        }
+        entry
+    }
+
+    pub fn remove_ca_file(&mut self, entry: &str) {
+        self.ca_certificates.retain(|e| e != entry);
+    }
+
+    /// The files of certificate authorities trusted for the collection.
+    pub fn ca_files(&self) -> &[String] {
+        &self.ca_certificates
+    }
+
+    /// Where the CA file `entry` is, for the collection in `root`.
+    pub fn ca_file_path(root: &Path, entry: &str) -> PathBuf {
+        root.join(entry)
+    }
+
+    /// `client` with the certificates trusted and the checks skipped for
+    /// the collection in `root`. Certificates that can't be read are left
+    /// out, with why.
+    pub fn configure(&self, root: &Path, client: &Client) -> (Client, Vec<String>) {
         let mut client = client.clone();
         let mut problems = Vec::new();
+        for entry in &self.ca_certificates {
+            let added = read_certificates(&Self::ca_file_path(root, entry)).and_then(|ders| {
+                let pem: String = ders.iter().map(|der| pem(der)).collect();
+                client
+                    .add_root_certificates_pem(pem.as_bytes())
+                    .map_err(|err| err.to_string())
+            });
+            if let Err(err) = added {
+                problems.push(format!("the CA file `{entry}` isn't used: {err}"));
+            }
+        }
         for trusted in &self.trusted_certificates {
             match rustls::pki_types::CertificateDer::from_pem_slice(trusted.certificate.as_bytes())
             {
@@ -163,6 +220,45 @@ impl LocalSettings {
             self.set_confirms(new, true);
         }
     }
+}
+
+/// The certificates in the file at `path`, in PEM or DER form, with what
+/// each says about itself.
+///
+/// # Errors
+///
+/// Returns why, in words, when the file can't be read or holds no
+/// certificate.
+pub fn read_certificate_file(path: &Path) -> Result<Vec<CertificateInfo>, String> {
+    read_certificates(path)?
+        .iter()
+        .map(|der| {
+            CertificateInfo::read(der).ok_or_else(|| "it holds a damaged certificate".to_owned())
+        })
+        .collect()
+}
+
+/// The certificates in the file at `path`, PEM or DER, as DER.
+fn read_certificates(path: &Path) -> Result<Vec<Vec<u8>>, String> {
+    let bytes = fs::read(path).map_err(|err| match err.kind() {
+        io::ErrorKind::NotFound => "the file is gone".to_owned(),
+        _ => format!("it can't be read: {err}"),
+    })?;
+    let pem = bytes.windows(11).any(|w| w == b"-----BEGIN ");
+    if !pem {
+        return match CertificateInfo::read(&bytes) {
+            Some(_) => Ok(vec![bytes]),
+            None => Err("it isn't a certificate file".to_owned()),
+        };
+    }
+    let ders = rustls::pki_types::CertificateDer::pem_slice_iter(&bytes)
+        .map(|der| der.map(|der| der.as_ref().to_vec()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| format!("it isn't a valid PEM file: {err}"))?;
+    if ders.is_empty() {
+        return Err("it holds no certificates".to_owned());
+    }
+    Ok(ders)
 }
 
 /// `der` as a PEM certificate.

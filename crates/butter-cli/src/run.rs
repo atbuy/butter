@@ -85,7 +85,7 @@ pub async fn run(args: RunArgs) -> Outcome {
     // on this machine.
     let client = match LocalSettings::load(&plan.collection.root) {
         Ok(local) => {
-            let (client, problems) = local.configure(&client);
+            let (client, problems) = local.configure(&plan.collection.root, &client);
             for problem in problems {
                 report::warning(&problem);
             }

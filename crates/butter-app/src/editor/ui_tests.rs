@@ -1764,3 +1764,67 @@ fn ntlm_fields_are_typed_and_saved(cx: &mut TestAppContext) {
         "{saved}"
     );
 }
+
+#[gpui::test]
+fn the_collection_lists_its_certificates_and_they_can_be_removed(cx: &mut TestAppContext) {
+    use butter_core::http::ServerCertificate;
+    use butter_core::local::LocalSettings;
+
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // Folders have no certificates of their own.
+    f.open_settings("orders", cx);
+    let folder = f.settings(cx);
+    assert!(cx.read_entity(&folder, |s, _| s.certificates().is_none()));
+
+    let server = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let authority = rcgen::generate_simple_self_signed(vec!["ca.test".to_owned()]).unwrap();
+    fs::create_dir_all(f.root.join("certs")).unwrap();
+    fs::write(f.root.join("certs/ca.pem"), authority.cert.pem()).unwrap();
+    fs::write(f.root.join("notes.txt"), "not a certificate").unwrap();
+    cx.update(|_, cx| {
+        f.session.update(cx, |session, cx| {
+            session
+                .change_local(
+                    |local| {
+                        local.trust_certificate(&ServerCertificate {
+                            authority: "localhost:8443".into(),
+                            der: server.cert.der().to_vec(),
+                        });
+                        local.set_skip_certificate_checks("staging.test:443", true);
+                    },
+                    cx,
+                )
+                .unwrap();
+        });
+    });
+    f.open_settings("", cx);
+    let settings = f.settings(cx);
+    settings.update(cx, |s, cx| {
+        s.show_section(crate::settings_view::Section::Certificates, cx);
+    });
+    cx.run_until_parked();
+    let view = cx.read_entity(&settings, |s, _| s.certificates().unwrap());
+    assert_eq!(cx.read_entity(&view, |v, _| v.count()), 2);
+    assert!(cx.debug_bounds("trusted-0").is_some());
+    assert!(cx.debug_bounds("skipped-0").is_some());
+    assert!(cx.debug_bounds("authority-0").is_none());
+
+    // A certificate file is added; a file that isn't one is refused.
+    let paths = [f.root.join("certs/ca.pem"), f.root.join("notes.txt")];
+    cx.update(|_, cx| view.update(cx, |v, cx| v.add_paths(&paths, cx)));
+    cx.run_until_parked();
+    let local = LocalSettings::load(&f.root).unwrap();
+    assert_eq!(local.ca_files(), ["certs/ca.pem"]);
+    assert!(cx.debug_bounds("authority-0").is_some());
+
+    // Removing is one click, saved at once.
+    for remove in ["trusted-0-remove", "skipped-0-remove"] {
+        let remove = cx.debug_bounds(remove).unwrap().center();
+        cx.simulate_click(remove, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+    let local = LocalSettings::load(&f.root).unwrap();
+    assert_eq!(local.trusted_certificates().len(), 0);
+    assert_eq!(local.skip_certificate_checks(), Vec::<String>::new());
+    assert_eq!(cx.read_entity(&view, |v, _| v.count()), 1);
+}

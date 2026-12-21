@@ -321,7 +321,23 @@ impl Session {
         self.change_local(|local| local.set_skip_certificate_checks(server, true), cx)
     }
 
-    fn change_local(
+    /// The collection's settings for this machine.
+    pub fn local(&self) -> &LocalSettings {
+        &self.local
+    }
+
+    /// Why the collection's settings for this machine can't be read, when
+    /// they can't; they aren't changed then.
+    pub fn local_error(&self) -> Option<&str> {
+        self.local_error.as_deref()
+    }
+
+    /// Changes the collection's settings for this machine and saves them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when they can't be read or saved.
+    pub fn change_local(
         &mut self,
         change: impl FnOnce(&mut LocalSettings),
         cx: &mut Context<Self>,

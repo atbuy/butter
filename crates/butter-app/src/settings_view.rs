@@ -24,6 +24,7 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_fle
 
 use crate::actions::{LeaveEditor, RevertEditor};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
+use crate::certificates_view::{CertificatesView, CertificatesViewEvent};
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::session::Session;
@@ -37,14 +38,17 @@ pub enum Section {
     Auth,
     Vars,
     Docs,
+    /// The collection's only.
+    Certificates,
 }
 
 impl Section {
-    const ALL: [Section; 4] = [
+    const ALL: [Section; 5] = [
         Section::Headers,
         Section::Auth,
         Section::Vars,
         Section::Docs,
+        Section::Certificates,
     ];
 
     fn label(self) -> &'static str {
@@ -53,6 +57,7 @@ impl Section {
             Section::Auth => "Auth",
             Section::Vars => "Vars",
             Section::Docs => "Docs",
+            Section::Certificates => "Certificates",
         }
     }
 }
@@ -115,6 +120,8 @@ pub struct SettingsView {
     tables: [Entity<KvTable>; 3],
     auth: Entity<AuthEditor>,
     docs: Entity<DocsEditor>,
+    /// The collection's certificates on this machine; none for a folder.
+    certificates: Option<Entity<CertificatesView>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -210,6 +217,17 @@ impl SettingsView {
                 Self::edited(cx);
             },
         ));
+        let certificates = is_collection.then(|| {
+            let view = cx.new(|cx| CertificatesView::new(session.clone(), cx));
+            subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.subscribe(
+                &view,
+                |_, _, CertificatesViewEvent::Notice(message), cx| {
+                    cx.emit(SettingsViewEvent::Notice(message.clone()));
+                },
+            ));
+            view
+        });
         Self {
             collection_vars,
             session,
@@ -225,6 +243,7 @@ impl SettingsView {
             tables,
             auth,
             docs,
+            certificates,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -305,6 +324,11 @@ impl SettingsView {
     #[cfg(test)]
     pub fn scope(&self) -> Entity<VarScope> {
         self.scope.clone()
+    }
+
+    #[cfg(test)]
+    pub fn certificates(&self) -> Option<Entity<CertificatesView>> {
+        self.certificates.clone()
     }
 
     #[cfg(test)]
@@ -573,17 +597,31 @@ impl SettingsView {
         )
     }
 
-    fn count(&self, section: Section) -> usize {
+    /// The sections shown: certificates are the collection's only.
+    fn sections(&self) -> &'static [Section] {
+        if self.certificates.is_some() {
+            &Section::ALL
+        } else {
+            &Section::ALL[..4]
+        }
+    }
+
+    fn count(&self, section: Section, cx: &App) -> usize {
         let d = &self.draft;
         match section {
             Section::Headers => d.headers.len(),
             Section::Vars => d.vars_pre_request.len() + d.vars_post_response.len(),
+            Section::Certificates => self
+                .certificates
+                .as_ref()
+                .map_or(0, |view| view.read(cx).count()),
             Section::Auth | Section::Docs => 0,
         }
     }
 
     fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = Section::ALL
+        let sections = self.sections();
+        let selected = sections
             .iter()
             .position(|s| *s == self.section)
             .unwrap_or(0);
@@ -592,8 +630,8 @@ impl SettingsView {
             .underline()
             .px_3()
             .selected_index(selected)
-            .children(Section::ALL.map(|s| {
-                let count = self.count(s);
+            .children(sections.iter().map(|&s| {
+                let count = self.count(s, cx);
                 let label: SharedString = if count > 0 {
                     format!("{} {count}", s.label()).into()
                 } else {
@@ -603,7 +641,7 @@ impl SettingsView {
             }))
             .on_click(move |ix, _, cx| {
                 this.update(cx, |this, cx| {
-                    this.section = Section::ALL[*ix];
+                    this.section = this.sections()[*ix];
                     cx.notify();
                 })
                 .ok();
@@ -624,6 +662,10 @@ impl SettingsView {
             Section::Vars => tables(&[&self.tables[1], &self.tables[2]]),
             Section::Auth => self.auth.clone().into_any_element(),
             Section::Docs => self.docs.clone().into_any_element(),
+            Section::Certificates => self
+                .certificates
+                .clone()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
         }
     }
 }

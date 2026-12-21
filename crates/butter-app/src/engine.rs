@@ -101,7 +101,7 @@ pub fn send(job: Job) -> JoinHandle<Sent> {
             .request
             .as_ref()
             .expect("a prepared send has its request");
-        let (client, problems) = job.local.configure(client());
+        let (client, problems) = job.local.configure(&job.collection.root, client());
         sent.warnings.extend(problems);
         match client.send(request, &Options::default()).await {
             Ok(exchange) => {
