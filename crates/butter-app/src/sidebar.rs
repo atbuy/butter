@@ -29,9 +29,9 @@ use gpui_component::{
 };
 
 use crate::actions::{
-    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, FolderSettings, NewFolder,
-    NewRequest, RenameItem, RevealItem, SelectFirst, SelectLast, SelectNext, SelectPrevious,
-    ToggleFolder,
+    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, FolderSettings, ImportFile,
+    NewFolder, NewRequest, RenameItem, RevealItem, SelectFirst, SelectLast, SelectNext,
+    SelectPrevious, ToggleFolder,
 };
 use crate::theme::{self, Colors};
 
@@ -429,7 +429,7 @@ impl Sidebar {
 
     /// The folder new items go in: the selected folder, or the one holding
     /// the selected request.
-    fn target_dir(&self) -> PathBuf {
+    pub(crate) fn target_dir(&self) -> PathBuf {
         match self.selected_row().map(|ix| &self.rows[ix]) {
             Some(row) if row.kind == RowKind::Folder => row.path.clone(),
             Some(row) => row.path.parent().map_or_default(Path::to_path_buf),
@@ -1111,6 +1111,11 @@ fn row_menu(menu: PopupMenu, focus: &FocusHandle, kind: RowKind) -> PopupMenu {
             PopupMenuItem::new("New folder")
                 .icon(Icon::empty().path("icons/folder-plus.svg"))
                 .action(Box::new(NewFolder)),
+        )
+        .item(
+            PopupMenuItem::new("Import…")
+                .icon(Icon::empty().path("icons/download.svg"))
+                .action(Box::new(ImportFile)),
         )
         .separator();
     let menu = if kind == RowKind::Folder {

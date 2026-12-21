@@ -428,7 +428,7 @@ impl Collection {
     }
 
     /// The requests or folders in `dir`, in display order.
-    fn siblings(&self, dir: &Path, kind: Kind) -> Result<Vec<&Node>, EditError> {
+    pub(super) fn siblings(&self, dir: &Path, kind: Kind) -> Result<Vec<&Node>, EditError> {
         let items = self
             .items_in(dir)
             .ok_or_else(|| EditError::NoSuchFolder(dir.to_path_buf()))?;
@@ -484,7 +484,7 @@ impl Collection {
         Ok(())
     }
 
-    fn new_folder_file(&self, name: &str, seq: Option<u32>) -> String {
+    pub(super) fn new_folder_file(&self, name: &str, seq: Option<u32>) -> String {
         super::settings_file::new_folder_file(self.format, name, seq)
     }
 
@@ -495,7 +495,13 @@ impl Collection {
     /// A path in `dir` for an item named `name`, made from the name and not
     /// yet taken: `Get user` gives `get-user.butter`, then `get-user-2.butter`.
     /// `current` is the item being renamed, which may keep its own path.
-    fn free_path(&self, dir: &Path, name: &str, kind: Kind, current: Option<&Path>) -> PathBuf {
+    pub(super) fn free_path(
+        &self,
+        dir: &Path,
+        name: &str,
+        kind: Kind,
+        current: Option<&Path>,
+    ) -> PathBuf {
         self.free_path_for_stem(dir, &file_stem(name), kind, current)
     }
 
@@ -610,7 +616,7 @@ impl Collection {
     }
 
     /// Writes a file that must not exist yet.
-    fn write_new(&self, path: &Path, text: &str) -> Result<(), EditError> {
+    pub(super) fn write_new(&self, path: &Path, text: &str) -> Result<(), EditError> {
         let full = self.root.join(path);
         if full.exists() {
             return Err(EditError::Io {
@@ -626,7 +632,7 @@ fn parent(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new(""))
 }
 
-fn check_name(name: &str) -> Result<&str, EditError> {
+pub(super) fn check_name(name: &str) -> Result<&str, EditError> {
     let name = name.trim();
     if name.is_empty() {
         Err(EditError::EmptyName)
@@ -641,7 +647,7 @@ fn check_name(name: &str) -> Result<&str, EditError> {
 /// When some siblings have no position, items without one are listed by
 /// name after the others, so the new item gets none either and takes its
 /// place among them by name, rather than every sibling being numbered.
-fn next_seq(siblings: &[&Node]) -> Option<u32> {
+pub(super) fn next_seq(siblings: &[&Node]) -> Option<u32> {
     let seqs: Option<Vec<u32>> = siblings
         .iter()
         .map(|n| match n {

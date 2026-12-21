@@ -8,9 +8,10 @@ use butter_core::collection::{Collection, Kind};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, img, px,
+    AnyElement, App, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    img, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{
@@ -21,9 +22,9 @@ use notify::Watcher as _;
 
 use crate::actions::{
     self, ChooseEnvironment, CloseTab, CollectionSettings, CycleAppearance, EditEnvironments,
-    FocusUrl, GoBack, GoForward, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection,
-    OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest, ShowHistory,
-    ShowRequests, ToggleHistory, ToggleSidebar,
+    FocusUrl, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest, NextTab,
+    OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest,
+    ShowHistory, ShowRequests, ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -612,6 +613,112 @@ impl Workspace {
         .detach();
     }
 
+    #[allow(
+        clippy::unused_self,
+        reason = "action handlers are methods of the view"
+    )]
+    fn on_import(&mut self, _: &ImportFile, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = picked.await
+                && let Some(path) = paths.pop()
+            {
+                this.update_in(cx, |this, window, cx| this.import(path, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// A file or folder dropped on the window: a folder opens as a
+    /// collection, a file is imported.
+    fn on_drop_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = paths.paths().first().cloned() else {
+            return;
+        };
+        if path.is_dir() {
+            self.open(path, window, cx);
+        } else {
+            self.import(path, window, cx);
+        }
+    }
+
+    /// Reads `path` and shows the Import dialog for it: into the folder
+    /// selected in the open collection, or a new collection.
+    pub fn import(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let destination = match &self.screen {
+            Screen::Collection(open) => crate::import_dialog::Destination::Into {
+                root: open.collection.root.clone(),
+                dir: open.sidebar.read(cx).target_dir(),
+                name: open.collection.name.clone(),
+                format: open.collection.format,
+            },
+            Screen::Start | Screen::Opening(_) => {
+                let recent = self.recent.collections().first().map(|c| c.path.clone());
+                crate::import_dialog::Destination::New {
+                    location: crate::new_collection::NewCollection::default_location(
+                        recent.as_deref(),
+                    ),
+                }
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move { crate::import_dialog::load(&path) })
+                .await;
+            this.update_in(cx, |this, window, cx| match loaded {
+                Err(message) => {
+                    this.notice = Some(message.into());
+                    cx.notify();
+                }
+                Ok(loaded) => {
+                    let this = cx.entity().downgrade();
+                    crate::import_dialog::open_dialog(
+                        loaded,
+                        destination,
+                        window,
+                        cx,
+                        move |done, window, cx| {
+                            this.update(cx, |this, cx| this.imported(&done, window, cx))
+                                .ok();
+                        },
+                    );
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows what an import made: a new collection opens, an open one is
+    /// read again; a single request opens in a tab.
+    fn imported(
+        &mut self,
+        done: &crate::import_dialog::Finished,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if done.new {
+            let path = done.show.clone().unwrap_or_else(|| done.root.clone());
+            self.open(path, window, cx);
+            return;
+        }
+        self.reload(window, cx);
+        if let Some(show) = &done.show {
+            self.show_file(show, window, cx);
+        }
+    }
+
     fn on_new_collection(
         &mut self,
         _: &NewCollection,
@@ -870,41 +977,7 @@ impl Workspace {
                             .child(img("logo.svg").size(px(44.0)))
                             .child(div().text_size(px(24.0)).font_semibold().child("Butter")),
                     )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(
-                                Button::new("open")
-                                    .primary()
-                                    .label("Open collection…")
-                                    .icon(IconName::FolderOpen)
-                                    .disabled(opening.is_some())
-                                    .loading(opening.is_some())
-                                    .tooltip_with_action(
-                                        "Open collection",
-                                        &OpenCollection,
-                                        Some(actions::WORKSPACE),
-                                    )
-                                    .on_click(|_: &ClickEvent, window, cx| {
-                                        window.dispatch_action(Box::new(OpenCollection), cx);
-                                    }),
-                            )
-                            .child(
-                                Button::new("new-collection")
-                                    .outline()
-                                    .label("New collection…")
-                                    .icon(IconName::Plus)
-                                    .disabled(opening.is_some())
-                                    .tooltip_with_action(
-                                        "New collection",
-                                        &NewCollection,
-                                        Some(actions::WORKSPACE),
-                                    )
-                                    .on_click(|_: &ClickEvent, window, cx| {
-                                        window.dispatch_action(Box::new(NewCollection), cx);
-                                    }),
-                            ),
-                    )
+                    .child(Self::render_start_buttons(opening.is_some()))
                     .when_some(opening, |this, path| {
                         this.child(
                             div()
@@ -933,6 +1006,51 @@ impl Workspace {
                     }),
             )
             .into_any_element()
+    }
+
+    /// Open, New collection and Import, greyed while a collection opens.
+    fn render_start_buttons(opening: bool) -> impl IntoElement {
+        h_flex()
+            .flex_wrap()
+            .gap_3()
+            .child(
+                Button::new("open")
+                    .primary()
+                    .label("Open collection…")
+                    .icon(IconName::FolderOpen)
+                    .disabled(opening)
+                    .loading(opening)
+                    .tooltip_with_action(
+                        "Open collection",
+                        &OpenCollection,
+                        Some(actions::WORKSPACE),
+                    )
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(OpenCollection), cx);
+                    }),
+            )
+            .child(
+                Button::new("new-collection")
+                    .outline()
+                    .label("New collection…")
+                    .icon(IconName::Plus)
+                    .disabled(opening)
+                    .tooltip_with_action("New collection", &NewCollection, Some(actions::WORKSPACE))
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(NewCollection), cx);
+                    }),
+            )
+            .child(
+                Button::new("import")
+                    .outline()
+                    .label("Import…")
+                    .icon(Icon::empty().path("icons/download.svg"))
+                    .disabled(opening)
+                    .tooltip_with_action("Import", &ImportFile, Some(actions::WORKSPACE))
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(ImportFile), cx);
+                    }),
+            )
     }
 
     fn render_recent(index: usize, path: &Path, name: &str, cx: &Context<Self>) -> AnyElement {
@@ -1276,6 +1394,8 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_open))
             .on_action(cx.listener(Self::on_new_collection))
+            .on_action(cx.listener(Self::on_import))
+            .on_drop(cx.listener(Self::on_drop_paths))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_show_history))
             .on_action(cx.listener(Self::on_show_requests))

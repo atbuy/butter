@@ -9,6 +9,7 @@
 //! [`Collection::problems`] instead, so one broken file never hides a whole
 //! collection.
 
+mod add;
 mod apply;
 mod bru_map;
 mod butter_map;

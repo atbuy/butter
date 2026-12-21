@@ -11,6 +11,9 @@ actions!(
         OpenCollection,
         /// Make a new collection and open it.
         NewCollection,
+        /// Import cURL commands or a HAR file, into the open collection or a
+        /// new one.
+        ImportFile,
         /// Show or hide the sidebar.
         ToggleSidebar,
         /// Show the collection's requests in the sidebar.

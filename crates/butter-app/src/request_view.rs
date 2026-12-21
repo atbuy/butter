@@ -4,10 +4,12 @@
 //! edited. Saving writes the edited copy back through
 //! [`RequestFile::set_request`], which changes only the lines that differ.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::RequestFile;
+use butter_core::import;
 use butter_core::model::{Body, KeyValue, Method, Request};
 use butter_core::url_params::{path_params_from_url, query_from_url, url_with_query};
 use gpui::AppContext as _;
@@ -18,7 +20,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Enter, InputEvent, InputState};
+use gpui_component::input::{Enter, InputEvent, InputState, Undo};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
@@ -154,6 +156,9 @@ pub struct RequestView {
     response: Entity<ResponsePanel>,
     /// The send under way, and how to cancel it.
     sending: Option<(Task<()>, tokio::task::AbortHandle)>,
+    /// The request before a cURL command was pasted, and as the paste left
+    /// it: Undo puts the first back while nothing else has changed.
+    pasted: Option<(Request, Request)>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -194,35 +199,14 @@ impl RequestView {
             }),
             cx.observe(&session, |this, _, cx| this.update_scope(cx)),
         ];
-        let url_field = cx.new(|cx| VarInput::new(url.clone(), Some(scope.clone()), window, cx));
+        let url_field = Self::make_url_field(&url, &scope, window, cx);
         let tables = List::ALL.map(|list| {
             let (table, subscription) = Self::make_table(list, &request, &scope, window, cx);
             subscriptions.push(subscription);
             table
         });
-        let body = cx.new(|cx| {
-            BodyEditor::new(
-                root.clone(),
-                request.body.clone(),
-                scope.clone(),
-                window,
-                cx,
-            )
-        });
-        subscriptions.push(cx.subscribe_in(
-            &body,
-            window,
-            |this, body, BodyEditorEvent::Changed, _, cx| {
-                this.draft.body = body.read(cx).body().clone();
-                // A GraphQL body makes a GraphQL request.
-                this.draft.kind = if matches!(this.draft.body, Body::GraphQl { .. }) {
-                    butter_core::model::RequestKind::GraphQl
-                } else {
-                    butter_core::model::RequestKind::Http
-                };
-                Self::edited(cx);
-            },
-        ));
+        let (body, subscription) = Self::make_body(&root, &request, &scope, window, cx);
+        subscriptions.push(subscription);
         let auth = cx.new(|cx| AuthEditor::new(request.auth.clone(), scope.clone(), window, cx));
         subscriptions.push(cx.subscribe_in(
             &auth,
@@ -267,9 +251,67 @@ impl RequestView {
             docs,
             response,
             sending: None,
+            pasted: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The body editor. A GraphQL body makes a GraphQL request.
+    fn make_body(
+        root: &Path,
+        request: &Request,
+        scope: &Entity<VarScope>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<BodyEditor>, Subscription) {
+        let body = cx.new(|cx| {
+            BodyEditor::new(
+                root.to_path_buf(),
+                request.body.clone(),
+                scope.clone(),
+                window,
+                cx,
+            )
+        });
+        let subscription = cx.subscribe_in(
+            &body,
+            window,
+            |this, body, BodyEditorEvent::Changed, _, cx| {
+                this.draft.body = body.read(cx).body().clone();
+                this.draft.kind = if matches!(this.draft.body, Body::GraphQl { .. }) {
+                    butter_core::model::RequestKind::GraphQl
+                } else {
+                    butter_core::model::RequestKind::Http
+                };
+                Self::edited(cx);
+            },
+        );
+        (body, subscription)
+    }
+
+    /// The URL field. A pasted cURL command fills the whole request.
+    fn make_url_field(
+        url: &Entity<InputState>,
+        scope: &Entity<VarScope>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<VarInput> {
+        let this = cx.weak_entity();
+        cx.new(|cx| {
+            VarInput::new(url.clone(), Some(scope.clone()), window, cx).on_paste(
+                move |item, window, cx| {
+                    let Some(text) = item.text() else {
+                        return false;
+                    };
+                    if !matches!(import::detect(&text), Some(import::Source::Curl(_))) {
+                        return false;
+                    }
+                    this.update(cx, |this, cx| this.paste_curl(&text, window, cx))
+                        .is_ok()
+                },
+            )
+        })
     }
 
     /// A certificate trusted, or checks skipped, from the response: kept
@@ -603,6 +645,68 @@ impl RequestView {
         cx.notify();
     }
 
+    /// Fills the request from a pasted cURL command: method, URL, headers,
+    /// body and auth. The name, its place, scripts, variables and docs stay.
+    /// With several commands, the first is used.
+    pub fn paste_curl(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let imported = match import::curl::read(text) {
+            Ok(imported) => imported,
+            Err(err) => {
+                cx.emit(RequestViewEvent::Notice(format!(
+                    "Can't use the cURL command: {err}"
+                )));
+                return;
+            }
+        };
+        let count = imported.requests().count();
+        let Some(request) = imported.requests().next().cloned() else {
+            return;
+        };
+        let before = self.draft.clone();
+        self.draft = Request {
+            kind: request.kind,
+            method: request.method,
+            path_params: path_params_from_url(&[], &request.url),
+            query: request.query,
+            url: request.url,
+            headers: request.headers,
+            body: request.body,
+            auth: request.auth,
+            ..before.clone()
+        };
+        self.pasted = Some((before, self.draft.clone()));
+        self.show_draft(window, cx);
+        let mut notice = "Filled from the cURL command.".to_owned();
+        if count > 1 {
+            let _ = write!(notice, " It has {count} requests; the first is used.");
+        }
+        if let Some(lost) = imported
+            .report
+            .notes()
+            .into_iter()
+            .find(|n| n.level == import::Level::Lost)
+        {
+            let _ = write!(notice, " Not imported: {}", lost.message);
+        }
+        cx.emit(RequestViewEvent::Notice(notice));
+        Self::edited(cx);
+    }
+
+    /// Undo right after pasting a cURL command puts the request back as it
+    /// was. Returns whether it did.
+    fn undo_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((before, after)) = self.pasted.take() else {
+            return false;
+        };
+        if self.draft != after {
+            return false;
+        }
+        self.draft = before;
+        self.show_draft(window, cx);
+        Self::edited(cx);
+        true
+    }
+
     fn replace(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         self.saved = request.clone();
         self.draft = request;
@@ -822,7 +926,17 @@ impl RequestView {
                         })
                     }),
             )
-            .child(div().flex_1().min_w_0().child(self.url_field.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .capture_action(cx.listener(|this, _: &Undo, window, cx| {
+                        if this.undo_paste(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(self.url_field.clone()),
+            )
             .child(if self.sending.is_some() {
                 Button::new("cancel")
                     .outline()

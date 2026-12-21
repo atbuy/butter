@@ -81,8 +81,12 @@ pub struct VarInput {
     /// The text the colours were last worked out for.
     decorated: Option<SharedString>,
     look: Look,
+    /// Sees a paste first, and takes it by returning true.
+    paste: Option<PasteHandler>,
     _subscriptions: Vec<Subscription>,
 }
+
+type PasteHandler = std::rc::Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>;
 
 /// How the field is drawn.
 #[derive(Default)]
@@ -135,10 +139,22 @@ impl VarInput {
             hover_task: Task::ready(()),
             decorated: None,
             look: Look::default(),
+            paste: None,
             _subscriptions: subscriptions,
         };
         this.decorate(cx);
         this
+    }
+
+    /// Lets `handler` see a paste first; when it returns true the text
+    /// isn't pasted.
+    #[must_use]
+    pub fn on_paste(
+        mut self,
+        handler: impl Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.paste = Some(std::rc::Rc::new(handler));
+        self
     }
 
     /// Drawn without a border, as in a table.
@@ -522,6 +538,9 @@ impl Render for VarInput {
             input = input.mask_toggle();
         }
         input = input.readonly(self.look.readonly);
+        if let Some(paste) = self.paste.clone() {
+            input = input.on_paste(move |item, window, cx| paste(item, window, cx));
+        }
         let menu = self.menu.as_ref().map(|menu| {
             let at = self.below(menu.anchor.as_ref(), cx);
             deferred(

@@ -1,5 +1,6 @@
 //! The `butter` command.
 
+mod import;
 mod report;
 mod run;
 mod style;
@@ -36,6 +37,10 @@ enum Command {
     /// Make a new, empty collection
     #[command(after_long_help = NEW_EXAMPLES)]
     New(NewArgs),
+
+    /// Import cURL commands or a HAR file into a collection
+    #[command(after_long_help = IMPORT_EXAMPLES)]
+    Import(ImportArgs),
 
     /// Print a shell completion script
     #[command(after_long_help = COMPLETIONS_EXAMPLES)]
@@ -74,6 +79,85 @@ struct NewArgs {
     /// How requests are stored
     #[arg(long, value_enum, value_name = "FORMAT", default_value_t = FileFormat::Butter)]
     format: FileFormat,
+}
+
+const IMPORT_EXAMPLES: &str = "\
+Examples:
+  butter import session.har --type fetch --host api.shop.test
+  butter import session.har --into shop/recorded --dry-run
+  pbpaste | butter import - --into my-api
+  butter import calls.sh --into my-api --report import-report.txt
+
+What is read:
+  cURL commands  one or more, as copied from a browser or written for bash,
+                 Windows' cmd or PowerShell; each URL becomes a request.
+                 Shell variables become {{process.env.NAME}}.
+  HAR files      one request per entry, in a folder per host when there are
+                 several. Responses and timings aren't imported, and
+                 requests repeated with the same method, URL and body are
+                 imported once.
+
+Where it goes:
+  --into names a collection, or one of its folders, to add the requests to,
+  or a new or empty folder to make a collection in. Without it a new
+  collection is made next to the file, named after it.
+
+The report:
+  not imported  something the source meant to send has no place in Butter
+  changed       carried over in another form; the same is sent
+  left out      not needed, such as options that only change what curl prints
+
+Exit codes:
+  0  everything was imported
+  1  imported, but something couldn't be carried over (see the report)
+  2  the source can't be read or imported, or the destination can't be used";
+
+#[derive(Debug, Args)]
+struct ImportArgs {
+    /// A file of cURL commands or a HAR file, or - for standard input
+    source: PathBuf,
+
+    /// A collection or one of its folders, or a new folder for a new collection
+    #[arg(long, value_name = "DIR")]
+    into: Option<PathBuf>,
+
+    /// How a new collection stores requests [default: butter]
+    #[arg(long, value_enum, value_name = "FORMAT")]
+    format: Option<FileFormat>,
+
+    /// A new collection's name [default: the source file's name]
+    #[arg(long)]
+    name: Option<String>,
+
+    /// HAR: only requests to this host, such as api.example.com or localhost:8080 (repeatable)
+    #[arg(long = "host", value_name = "HOST")]
+    hosts: Vec<String>,
+
+    /// HAR: only requests of this kind (repeatable)
+    #[arg(
+        long = "type",
+        value_name = "KIND",
+        value_parser = parse_kind,
+        help = "HAR: only requests of this kind (repeatable): fetch, document, script, \
+                stylesheet, image, font, media, websocket or other"
+    )]
+    kinds: Vec<butter_core::import::har::Kind>,
+
+    /// Show what would be imported without writing anything
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Also save the report of what was left out or changed to this file
+    #[arg(long, value_name = "FILE")]
+    report: Option<PathBuf>,
+
+    /// Output format
+    #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
+    output: Format,
+}
+
+fn parse_kind(text: &str) -> Result<butter_core::import::har::Kind, String> {
+    text.parse()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -452,6 +536,7 @@ fn main() -> ExitCode {
             Outcome::Passed
         }
         Command::New(args) => new(&args),
+        Command::Import(args) => import::import(&args),
         Command::Man { command } => man(command.as_deref()),
     };
     ExitCode::from(outcome as u8)

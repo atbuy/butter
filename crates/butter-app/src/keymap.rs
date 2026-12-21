@@ -27,10 +27,10 @@ use serde_json::{Map, Value};
 use crate::actions::{
     self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CopySelection,
     DeleteItem, DuplicateItem, EditEnvironments, ExpandOrChild, FindInText, FindNext, FindPrevious,
-    FocusUrl, FormatBody, GoBack, GoForward, NewCollection, NewFolder, NewRequest, NextTab,
-    OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem, ReopenClosedTab, SaveRequest,
-    SelectAllText, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, ToggleFolder,
-    ToggleHistory, ToggleSidebar,
+    FocusUrl, FormatBody, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest,
+    NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem, ReopenClosedTab,
+    SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest,
+    ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use crate::paths;
 use crate::settings::SettingsError;
@@ -150,6 +150,14 @@ pub const COMMANDS: &[Command] = &[
         Window,
         NewCollection,
         ["ctrl-alt-n"]
+    ),
+    command!(
+        "import",
+        "Import",
+        General,
+        Window,
+        ImportFile,
+        ["ctrl-alt-i"]
     ),
     command!(
         "toggleSidebar",

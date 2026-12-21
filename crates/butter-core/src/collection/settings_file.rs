@@ -65,6 +65,15 @@ impl SettingsFile {
         })
     }
 
+    /// The settings file of a folder that was just written with `text`, for
+    /// setting its defaults.
+    pub(super) fn written(path: PathBuf, dir: &Path, text: &str) -> Result<Self, FileError> {
+        Ok(Self {
+            file: RequestFile::unsaved(path, text)?,
+            dir: dir.to_path_buf(),
+        })
+    }
+
     /// Where the file is, or will be once saved.
     pub fn path(&self) -> &Path {
         self.file.path()

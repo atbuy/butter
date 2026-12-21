@@ -1950,3 +1950,62 @@ fn the_collection_keeps_its_proxy_on_this_computer(cx: &mut TestAppContext) {
     assert_eq!(proxy.mode, ProxyMode::System);
     assert_eq!(proxy.url, "http://proxy.test:3128");
 }
+
+#[gpui::test]
+fn pasting_a_curl_command_fills_the_request(cx: &mut TestAppContext) {
+    use butter_core::model::{Auth, Body, Method};
+
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    let before = f.draft(cx);
+    let input = cx.read_entity(&f.editor, |e, cx| {
+        e.active_view().unwrap().read(cx).url_input()
+    });
+    cx.update(|window, cx| {
+        let focus = input.focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "curl 'https://api.shop.test/orders?page=2' \\\n  -X POST \\\n  -H 'Authorization: Bearer t0k' \\\n  -H 'X-Trace: on' \\\n  --json '{\"item\":3}'"
+                .to_owned(),
+        ));
+    });
+    cx.simulate_keystrokes("ctrl-v");
+    cx.run_until_parked();
+
+    let draft = f.draft(cx);
+    assert_eq!(draft.name, before.name, "the name stays");
+    assert_eq!(draft.method, Some(Method::Post));
+    assert_eq!(draft.url, "https://api.shop.test/orders?page=2");
+    assert_eq!(f.url_field(cx), draft.url);
+    assert_eq!(draft.query, [KeyValue::new("page", "2")]);
+    assert_eq!(
+        draft.auth,
+        Auth::Bearer {
+            token: "t0k".into()
+        }
+    );
+    assert_eq!(
+        draft.headers,
+        [
+            KeyValue::new("X-Trace", "on"),
+            KeyValue::new("Accept", "application/json")
+        ]
+    );
+    assert_eq!(draft.body, Body::Json("{\"item\":3}".into()));
+
+    // Undo puts the whole request back, not just the URL.
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let undone = f.draft(cx);
+    assert_eq!(undone, before);
+    assert_eq!(f.url_field(cx), before.url);
+
+    // A plain URL is pasted as text.
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("/x".to_owned()));
+    });
+    cx.simulate_keystrokes("end ctrl-v");
+    cx.run_until_parked();
+    assert_eq!(f.url_field(cx), format!("{}/x", before.url));
+    assert_eq!(f.draft(cx).method, before.method);
+}

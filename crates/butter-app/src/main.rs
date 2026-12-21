@@ -16,6 +16,7 @@ mod env_switcher;
 mod headers;
 mod history_list;
 mod history_view;
+mod import_dialog;
 mod keymap;
 mod kv_table;
 mod new_collection;

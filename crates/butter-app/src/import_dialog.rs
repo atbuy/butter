@@ -1,0 +1,998 @@
+//! The Import dialog. First a preview: what the file holds, filters for HAR
+//! files, and where the requests go. Then, when anything was left out or
+//! changed, the report, which can be saved.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use butter_core::collection::{Collection, Format, file_stem};
+use butter_core::import::har::{self, Kind};
+use butter_core::import::{self, Import, ImportError, Level, Options, Report, Source};
+use gpui::AppContext as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::radio::{Radio, RadioGroup};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+    v_flex,
+};
+
+use crate::paths::display_path;
+use crate::sidebar::sentence;
+use crate::theme;
+
+/// The most requests listed under one note of the report.
+const MAX_PLACES: usize = 5;
+
+/// Where imported requests go.
+#[derive(Debug, Clone)]
+pub enum Destination {
+    /// A new collection, in a folder named after it inside `location`.
+    New { location: PathBuf },
+    /// A folder of an open collection: `dir` is relative to `root`, empty
+    /// for the top level.
+    Into {
+        root: PathBuf,
+        dir: PathBuf,
+        name: String,
+        format: Format,
+    },
+}
+
+/// A file read and recognised, ready for the dialog.
+pub struct Loaded {
+    file_name: String,
+    text: Arc<str>,
+    source: Source,
+    /// HAR files: the entries by host and kind.
+    overview: Option<har::Overview>,
+    /// Kinds chosen at first: those an API client usually wants.
+    kinds: Vec<Kind>,
+    preview: Result<Import, ImportError>,
+}
+
+/// Reads `path` and works out what it is. Slow for large files: run it in
+/// the background.
+///
+/// # Errors
+///
+/// Returns a sentence saying why the file can't be imported.
+pub fn load(path: &Path) -> Result<Loaded, String> {
+    let file_name = path
+        .file_name()
+        .map_or_else(|| display_path(path), |n| n.to_string_lossy().into_owned());
+    let bytes =
+        std::fs::read(path).map_err(|e| sentence(&format!("Couldn't read {file_name}: {e}")))?;
+    let text: Arc<str> = String::from_utf8(bytes)
+        .map_err(|_| format!("{file_name} isn't text, so it can't be imported."))?
+        .into();
+    let Some(source) = import::detect(&text) else {
+        return Err(format!(
+            "{file_name} isn't something Butter can import: it isn't a cURL command or a HAR file."
+        ));
+    };
+    let (overview, kinds) = if source == Source::Har {
+        let overview = har::overview(&text).map_err(|e| sentence(&e.to_string()))?;
+        let mut kinds: Vec<Kind> = overview
+            .kinds
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| k.is_api())
+            .collect();
+        if kinds.is_empty() {
+            kinds = overview.kinds.iter().map(|(k, _)| *k).collect();
+        }
+        (Some(overview), kinds)
+    } else {
+        (None, Vec::new())
+    };
+    let options = Options {
+        hosts: Vec::new(),
+        kinds: kinds.clone(),
+    };
+    let preview = import::read(&text, &options);
+    Ok(Loaded {
+        file_name,
+        text,
+        source,
+        overview,
+        kinds,
+        preview,
+    })
+}
+
+/// What the import made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    /// The collection's folder.
+    pub root: PathBuf,
+    /// Whether the collection was made for the import.
+    pub new: bool,
+    /// The request to show: the only one, when one was imported.
+    pub show: Option<PathBuf>,
+}
+
+pub enum ImportEvent {
+    Finished(Finished),
+}
+
+enum Stage {
+    Preview,
+    /// Imported, with notes to read.
+    Report {
+        summary: String,
+        finished: Finished,
+    },
+}
+
+pub struct ImportForm {
+    loaded: Loaded,
+    hosts: Vec<String>,
+    computing: Task<()>,
+    destination: Destination,
+    name: Entity<InputState>,
+    location: PathBuf,
+    format: Format,
+    error: Option<String>,
+    busy: bool,
+    stage: Stage,
+    focus: FocusHandle,
+    _subscription: Subscription,
+}
+
+impl EventEmitter<ImportEvent> for ImportForm {}
+
+impl ImportForm {
+    pub fn new(
+        loaded: Loaded,
+        destination: Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let stem = Path::new(&loaded.file_name)
+            .file_stem()
+            .map_or_default(|s| s.to_string_lossy().into_owned());
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Collection name")
+                .default_value(stem)
+        });
+        let subscription = cx.subscribe_in(&name, window, |this, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) && this.error.is_some() {
+                this.error = None;
+                cx.notify();
+            }
+        });
+        let hosts = loaded
+            .overview
+            .as_ref()
+            .map_or_default(|o| o.hosts.iter().map(|(h, _)| h.clone()).collect());
+        let location = match &destination {
+            Destination::New { location } => location.clone(),
+            Destination::Into { root, .. } => root.clone(),
+        };
+        Self {
+            loaded,
+            hosts,
+            computing: Task::ready(()),
+            destination,
+            name,
+            location,
+            format: Format::Butter,
+            error: None,
+            busy: false,
+            stage: Stage::Preview,
+            focus: cx.focus_handle(),
+            _subscription: subscription,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn preview(&self) -> Result<&Import, &ImportError> {
+        self.loaded.preview.as_ref()
+    }
+
+    pub fn is_report(&self) -> bool {
+        matches!(self.stage, Stage::Report { .. })
+    }
+
+    fn options(&self) -> Options {
+        let all_hosts = self
+            .loaded
+            .overview
+            .as_ref()
+            .is_none_or(|o| o.hosts.len() == self.hosts.len());
+        Options {
+            hosts: if all_hosts {
+                Vec::new()
+            } else {
+                self.hosts.clone()
+            },
+            kinds: self.loaded.kinds.clone(),
+        }
+    }
+
+    pub fn toggle_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if let Some(i) = self.loaded.kinds.iter().position(|k| *k == kind) {
+            self.loaded.kinds.remove(i);
+        } else {
+            self.loaded.kinds.push(kind);
+        }
+        self.refilter(cx);
+    }
+
+    pub fn toggle_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        if let Some(i) = self.hosts.iter().position(|h| h == host) {
+            self.hosts.remove(i);
+        } else {
+            self.hosts.push(host.to_owned());
+        }
+        self.refilter(cx);
+    }
+
+    /// Reads the file again with the filters as now chosen.
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        let options = self.options();
+        let text = Arc::clone(&self.loaded.text);
+        let no_kinds = options.kinds.is_empty();
+        let no_hosts = self.hosts.is_empty();
+        cx.notify();
+        if no_kinds || no_hosts {
+            self.loaded.preview = Err(ImportError::Empty(Source::Har));
+            self.computing = Task::ready(());
+            return;
+        }
+        self.computing = cx.spawn(async move |this, cx| {
+            let preview = cx
+                .background_spawn(async move { import::read(&text, &options) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.loaded.preview = preview;
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    #[cfg(test)]
+    pub fn set_format(&mut self, format: Format) {
+        self.format = format;
+    }
+
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    fn name_text(&self, cx: &App) -> String {
+        self.name.read(cx).value().trim().to_owned()
+    }
+
+    /// Writes the requests, then shows the report, or finishes when there is
+    /// nothing in it.
+    pub fn import(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.is_report() {
+            return;
+        }
+        let Ok(preview) = &self.loaded.preview else {
+            return;
+        };
+        let items = preview.items.clone();
+        let counts = preview.counts();
+        let empty_report = preview.report.is_empty();
+        let destination = match &self.destination {
+            Destination::Into { root, dir, .. } => (root.clone(), Some(dir.clone()), String::new()),
+            Destination::New { .. } => {
+                let name = self.name_text(cx);
+                if name.is_empty() {
+                    self.error = Some("Give the collection a name.".to_owned());
+                    cx.notify();
+                    return;
+                }
+                (self.location.join(file_stem(&name)), None, name)
+            }
+        };
+        let format = self.format;
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (root, dir, name) = destination;
+            let new = dir.is_none();
+            let result = cx
+                .background_spawn({
+                    let root = root.clone();
+                    async move {
+                        if new {
+                            Collection::create(&root, &name, format).map_err(|e| e.to_string())?;
+                        }
+                        let collection = Collection::open(&root).map_err(|e| e.to_string())?;
+                        collection
+                            .add_items(&dir.unwrap_or_default(), &items)
+                            .map_err(|e| e.to_string())
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(paths) => {
+                        let show = (counts == (1, 0))
+                            .then(|| paths.first().map(|p| root.join(p)))
+                            .flatten();
+                        let finished = Finished { root, new, show };
+                        if empty_report {
+                            cx.emit(ImportEvent::Finished(finished));
+                        } else {
+                            this.stage = Stage::Report {
+                                summary: this.summary(counts),
+                                finished,
+                            };
+                        }
+                    }
+                    Err(err) => this.error = Some(sentence(&err)),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn summary(&self, (requests, folders): (usize, usize)) -> String {
+        let what = counted(requests, folders);
+        match &self.destination {
+            Destination::Into { name, .. } => format!("Imported {what} into {name}."),
+            Destination::New { .. } => format!("Imported {what} into a new collection."),
+        }
+    }
+
+    /// Closes the report.
+    pub fn done(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Report { finished, .. } = &self.stage {
+            cx.emit(ImportEvent::Finished(finished.clone()));
+        }
+    }
+
+    fn report(&self) -> Option<&Report> {
+        self.loaded.preview.as_ref().ok().map(|i| &i.report)
+    }
+
+    fn save_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(report) = self.report().map(Report::to_text) else {
+            return;
+        };
+        let stem = Path::new(&self.loaded.file_name)
+            .file_stem()
+            .map_or_else(|| "import".to_owned(), |s| s.to_string_lossy().into_owned());
+        let chosen =
+            cx.prompt_for_new_path(&self.location, Some(&format!("{stem}-import-report.txt")));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let written = cx
+                .background_spawn({
+                    let path = path.clone();
+                    async move { std::fs::write(&path, report) }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.error = written
+                    .err()
+                    .map(|e| sentence(&format!("Couldn't save the report: {e}")));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn choose_location(window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = picked.await
+                && let Some(path) = paths.pop()
+            {
+                this.update(cx, |this, cx| {
+                    this.location = path;
+                    this.error = None;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn label(text: &'static str, cx: &App) -> impl IntoElement {
+        div()
+            .text_size(px(12.0))
+            .font_medium()
+            .text_color(theme::colors(cx).text_secondary)
+            .child(text)
+    }
+
+    fn render_source(&self, cx: &App) -> impl IntoElement {
+        let colors = theme::colors(cx);
+        let detail = match &self.loaded.overview {
+            Some(o) => format!(
+                "{} · {}",
+                self.loaded.source,
+                plural(o.total, "entry", "entries")
+            ),
+            None => self.loaded.source.to_string(),
+        };
+        v_flex().gap_1p5().child(Self::label("File", cx)).child(
+            h_flex()
+                .gap_2()
+                .min_w_0()
+                .child(div().truncate().child(self.loaded.file_name.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(colors.text_secondary)
+                        .child(detail),
+                ),
+        )
+    }
+
+    fn render_filters(&self, overview: &har::Overview, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme::colors(cx);
+        let count = |n: usize| {
+            div()
+                .text_color(colors.text_secondary)
+                .text_size(px(12.0))
+                .child(n.to_string())
+        };
+        let kinds = overview.kinds.iter().map(|(kind, n)| {
+            let kind = *kind;
+            h_flex()
+                .gap_1p5()
+                .child(
+                    Checkbox::new(("kind", kind as usize))
+                        .label(kind.label())
+                        .checked(self.loaded.kinds.contains(&kind))
+                        .on_click(
+                            cx.listener(move |this, _: &bool, _, cx| this.toggle_kind(kind, cx)),
+                        ),
+                )
+                .child(count(*n))
+        });
+        let hosts = overview.hosts.iter().enumerate().map(|(i, (host, n))| {
+            let toggled = host.clone();
+            h_flex()
+                .gap_1p5()
+                .min_w_0()
+                .child(
+                    Checkbox::new(("host", i))
+                        .label(host.clone())
+                        .checked(self.hosts.contains(host))
+                        .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                            this.toggle_host(&toggled, cx);
+                        })),
+                )
+                .child(count(*n))
+        });
+        v_flex()
+            .gap_4()
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(Self::label("Kinds", cx))
+                    .child(h_flex().flex_wrap().gap_x_4().gap_y_1p5().children(kinds)),
+            )
+            .child(
+                v_flex().gap_1p5().child(Self::label("Hosts", cx)).child(
+                    v_flex()
+                        .id("hosts")
+                        .max_h(px(132.0))
+                        .overflow_y_scroll()
+                        .gap_1p5()
+                        .children(hosts),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_found(&self, cx: &App) -> impl IntoElement {
+        let colors = theme::colors(cx);
+        let text = match &self.loaded.preview {
+            Ok(import) => {
+                let (requests, folders) = import.counts();
+                let lost = import
+                    .report
+                    .notes()
+                    .iter()
+                    .filter(|n| n.level == Level::Lost)
+                    .count();
+                let mut text = counted(requests, folders);
+                if lost > 0 {
+                    let _ = write!(text, " · {} not imported", plural(lost, "thing", "things"));
+                }
+                text
+            }
+            Err(ImportError::Empty(_)) => "Nothing to import with these filters".to_owned(),
+            Err(err) => sentence(&err.to_string()),
+        };
+        div()
+            .text_color(if self.loaded.preview.is_ok() {
+                cx.theme().foreground
+            } else {
+                colors.text_secondary
+            })
+            .font_medium()
+            .child(text)
+    }
+
+    fn render_destination(&self, cx: &mut Context<Self>) -> AnyElement {
+        match &self.destination {
+            Destination::Into {
+                dir, name, format, ..
+            } => {
+                let place = if dir.as_os_str().is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name} / {}", dir.display())
+                };
+                let files = match format {
+                    Format::Butter => ".butter files",
+                    Format::Bru => ".bru files",
+                };
+                v_flex()
+                    .gap_1p5()
+                    .child(Self::label("Into", cx))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .child(div().truncate().child(place))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme::colors(cx).text_secondary)
+                                    .child(files),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Destination::New { .. } => {
+                let name = self.name_text(cx);
+                let folder = if name.is_empty() {
+                    self.location.join("…")
+                } else {
+                    self.location.join(file_stem(&name))
+                };
+                let selected = match self.format {
+                    Format::Butter => 0,
+                    Format::Bru => 1,
+                };
+                v_flex()
+                    .gap_4()
+                    .child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(Self::label("New collection", cx))
+                            .child(Input::new(&self.name)),
+                    )
+                    .child(
+                        v_flex().gap_1p5().child(Self::label("Folder", cx)).child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(px(12.5))
+                                        .child(display_path(&folder)),
+                                )
+                                .child(
+                                    Button::new("choose-location")
+                                        .small()
+                                        .label("Change…")
+                                        .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                                            Self::choose_location(window, cx);
+                                        })),
+                                ),
+                        ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(Self::label("File format", cx))
+                            .child(
+                                RadioGroup::horizontal("format")
+                                    .selected_index(Some(selected))
+                                    .child(Radio::new("butter").label(".butter"))
+                                    .child(Radio::new("bru").label(".bru"))
+                                    .on_change(cx.listener(|this, ix: &usize, _, cx| {
+                                        this.format = if *ix == 1 {
+                                            Format::Bru
+                                        } else {
+                                            Format::Butter
+                                        };
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_report(&self, summary: &str, cx: &App) -> AnyElement {
+        let colors = theme::colors(cx);
+        let theme = cx.theme();
+        let notes = self.report().map_or_default(Report::notes);
+        let rows = notes.into_iter().enumerate().map(|(i, note)| {
+            let (label, color) = match note.level {
+                Level::Lost => ("Not imported", theme.danger),
+                Level::Changed => ("Changed", theme.warning),
+                Level::Skipped => ("Left out", colors.text_secondary),
+            };
+            let more = note.places.len().saturating_sub(MAX_PLACES);
+            v_flex()
+                .id(("note", i))
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(96.0))
+                                .text_size(px(12.0))
+                                .font_medium()
+                                .text_color(color)
+                                .child(label),
+                        )
+                        .child(div().flex_1().min_w_0().child(note.message.clone())),
+                )
+                .children(note.places.iter().take(MAX_PLACES).map(|place| {
+                    div()
+                        .pl(px(104.0))
+                        .truncate()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(12.0))
+                        .text_color(colors.text_secondary)
+                        .child(place.clone())
+                }))
+                .when(more > 0, |d| {
+                    d.child(
+                        div()
+                            .pl(px(104.0))
+                            .text_size(px(12.0))
+                            .text_color(colors.text_secondary)
+                            .child(format!("and {more} more")),
+                    )
+                })
+        });
+        v_flex()
+            .gap_3()
+            .child(div().font_medium().child(summary.to_owned()))
+            .child(
+                v_flex()
+                    .id("report")
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
+                    .gap_3()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// "37 requests in 3 folders", or "1 request".
+fn counted(requests: usize, folders: usize) -> String {
+    let requests = plural(requests, "request", "requests");
+    if folders == 0 {
+        requests
+    } else {
+        format!("{requests} in {}", plural(folders, "folder", "folders"))
+    }
+}
+
+impl Focusable for ImportForm {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.destination {
+            Destination::New { .. } if !self.is_report() => self.name.focus_handle(cx),
+            _ => self.focus.clone(),
+        }
+    }
+}
+
+impl Render for ImportForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = if let Stage::Report { summary, .. } = &self.stage {
+            self.render_report(summary, cx)
+        } else {
+            let filters = self
+                .loaded
+                .overview
+                .clone()
+                .map(|overview| self.render_filters(&overview, cx));
+            v_flex()
+                .gap_4()
+                .child(self.render_source(cx))
+                .children(filters)
+                .child(self.render_found(cx))
+                .child(self.render_destination(cx))
+                .into_any_element()
+        };
+        v_flex()
+            .track_focus(&self.focus)
+            .gap_4()
+            .child(content)
+            .when_some(self.error.clone(), |d, error| {
+                d.child(div().text_color(cx.theme().danger).child(error))
+            })
+    }
+}
+
+/// Opens the dialog for a file already read. `finished` runs after the
+/// dialog closes, once requests were written.
+pub fn open_dialog(
+    loaded: Loaded,
+    destination: Destination,
+    window: &mut Window,
+    cx: &mut App,
+    finished: impl Fn(Finished, &mut Window, &mut App) + 'static,
+) -> Entity<ImportForm> {
+    let form = cx.new(|cx| ImportForm::new(loaded, destination, window, cx));
+    let finished = std::rc::Rc::new(finished);
+    window
+        .subscribe(&form, cx, move |_, event: &ImportEvent, window, cx| {
+            let ImportEvent::Finished(done) = event;
+            window.close_dialog(cx);
+            finished(done.clone(), window, cx);
+        })
+        .detach();
+    let focus = form.focus_handle(cx);
+    let dialog_form = form.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let form = dialog_form.clone();
+        let (busy, report, ready) = {
+            let f = form.read(cx);
+            (f.busy, f.is_report(), f.loaded.preview.is_ok())
+        };
+        let footer = if report {
+            let save = form.clone();
+            let done = form.clone();
+            h_flex()
+                .w_full()
+                .justify_end()
+                .gap_2()
+                .child(Button::new("save-report").label("Save report…").on_click(
+                    move |_, window, cx| {
+                        save.update(cx, |f, cx| f.save_report(window, cx));
+                    },
+                ))
+                .child(
+                    Button::new("done")
+                        .primary()
+                        .label("Done")
+                        .on_click(move |_, _, cx| done.update(cx, ImportForm::done)),
+                )
+        } else {
+            let import = form.clone();
+            h_flex()
+                .w_full()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("cancel")
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("import")
+                        .primary()
+                        .label("Import")
+                        .loading(busy)
+                        .disabled(busy || !ready)
+                        .on_click(move |_, _, cx| import.update(cx, ImportForm::import)),
+                )
+        };
+        dialog
+            .title(if report { "Imported" } else { "Import" })
+            .w(px(560.0))
+            .child(form)
+            .footer(footer)
+    });
+    window.focus(&focus, cx);
+    form
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn har_fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../butter-core/tests/fixtures/import/browser.har")
+    }
+
+    struct Fixture {
+        form: Entity<ImportForm>,
+        finished: Rc<RefCell<Vec<Finished>>>,
+    }
+
+    fn form<'a>(
+        path: &Path,
+        destination: Destination,
+        cx: &'a mut TestAppContext,
+    ) -> (Fixture, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::init(cx).unwrap();
+        });
+        let loaded = load(path).unwrap();
+        let finished = Rc::new(RefCell::new(Vec::new()));
+        let mut form = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let f = cx.new(|cx| ImportForm::new(loaded, destination, window, cx));
+            let seen = finished.clone();
+            cx.subscribe(&f, move |_, _, ImportEvent::Finished(done), _| {
+                seen.borrow_mut().push(done.clone());
+            })
+            .detach();
+            form = Some(f.clone());
+            gpui_component::Root::new(f, window, cx)
+        });
+        cx.run_until_parked();
+        let fixture = Fixture {
+            form: form.unwrap(),
+            finished,
+        };
+        (fixture, cx)
+    }
+
+    fn counts(f: &Fixture, cx: &mut VisualTestContext) -> Option<(usize, usize)> {
+        cx.read_entity(&f.form, |form, _| form.preview().ok().map(Import::counts))
+    }
+
+    #[gpui::test]
+    fn a_har_file_into_a_new_collection(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = Destination::New {
+            location: dir.path().to_path_buf(),
+        };
+        let (f, cx) = form(&har_fixture(), destination, cx);
+        // Pages and what the page's code fetched, not scripts and pictures.
+        assert_eq!(counts(&f, cx), Some((5, 2)));
+        cx.update(|_, cx| {
+            f.form.update(cx, |form, cx| {
+                form.toggle_host("shop.test", cx);
+                form.toggle_host("cdn.shop.test", cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(counts(&f, cx), Some((4, 0)), "one host left: no folders");
+        cx.update(|_, cx| {
+            f.form.update(cx, |form, cx| {
+                form.set_format(Format::Bru);
+                form.import(cx);
+            });
+        });
+        cx.run_until_parked();
+        // The archive doesn't hold the uploaded file: the report shows.
+        assert!(cx.read_entity(&f.form, |form, _| form.is_report()));
+        assert!(f.finished.borrow().is_empty());
+        cx.update(|_, cx| f.form.update(cx, ImportForm::done));
+        let root = dir.path().join("browser");
+        assert_eq!(
+            *f.finished.borrow(),
+            [Finished {
+                root: root.clone(),
+                new: true,
+                show: None
+            }]
+        );
+        let collection = Collection::open(&root).unwrap();
+        assert_eq!(collection.format, Format::Bru);
+        assert_eq!(collection.requests().len(), 4);
+    }
+
+    #[gpui::test]
+    fn a_curl_file_into_a_folder(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("api");
+        Collection::create(&root, "API", Format::Butter).unwrap();
+        std::fs::create_dir(root.join("users")).unwrap();
+        let file = dir.path().join("call.sh");
+        std::fs::write(
+            &file,
+            "curl https://x.test/users/7 -H 'Accept: application/json'\n",
+        )
+        .unwrap();
+        let destination = Destination::Into {
+            root: root.clone(),
+            dir: PathBuf::from("users"),
+            name: "API".to_owned(),
+            format: Format::Butter,
+        };
+        let (f, cx) = form(&file, destination, cx);
+        assert_eq!(counts(&f, cx), Some((1, 0)));
+        cx.update(|_, cx| f.form.update(cx, ImportForm::import));
+        cx.run_until_parked();
+        // Nothing to report: it finishes straight away, showing the request.
+        assert_eq!(
+            *f.finished.borrow(),
+            [Finished {
+                root: root.clone(),
+                new: false,
+                show: Some(root.join("users/get-users-7.butter"))
+            }]
+        );
+    }
+
+    #[gpui::test]
+    fn a_new_collection_needs_a_name_and_a_free_folder(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("call.txt");
+        std::fs::write(&file, "curl https://x.test/").unwrap();
+        std::fs::create_dir(dir.path().join("call")).unwrap();
+        std::fs::write(dir.path().join("call/notes.txt"), "x").unwrap();
+        let destination = Destination::New {
+            location: dir.path().to_path_buf(),
+        };
+        let (f, cx) = form(&file, destination, cx);
+        cx.update(|_, cx| f.form.update(cx, ImportForm::import));
+        cx.run_until_parked();
+        let error = cx.read_entity(&f.form, |form, _| form.error().map(str::to_owned));
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|e| e.ends_with("already has files in it.")),
+            "{error:?}"
+        );
+        assert!(f.finished.borrow().is_empty());
+    }
+
+    #[test]
+    fn files_that_cant_be_imported_say_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, "hello").unwrap();
+        let Err(message) = load(&text) else { panic!() };
+        assert_eq!(
+            message,
+            "notes.txt isn't something Butter can import: it isn't a cURL command or a HAR file."
+        );
+        let binary = dir.path().join("logo.png");
+        std::fs::write(&binary, [0x89, 0x50, 0xff, 0xfe]).unwrap();
+        let Err(message) = load(&binary) else {
+            panic!()
+        };
+        assert_eq!(message, "logo.png isn't text, so it can't be imported.");
+        let Err(message) = load(&dir.path().join("gone.har")) else {
+            panic!()
+        };
+        assert!(message.starts_with("Couldn't read gone.har:"), "{message}");
+    }
+}
