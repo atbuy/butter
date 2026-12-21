@@ -22,6 +22,7 @@ hyper = { version = "1.13.1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
 md-5 = "0.11.0"
+md4 = "0.11.0"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8.5"
 serde = { version = "1.0.230", features = ["derive"] }

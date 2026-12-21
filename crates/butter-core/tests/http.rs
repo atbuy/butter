@@ -800,3 +800,188 @@ async fn aws_headers_and_digest_credentials_stay_behind_on_another_site() {
         "{landing}"
     );
 }
+
+/// A server that keeps each connection open and does NTLM with a fixed
+/// challenge: the last message is checked here, the way a server does, and
+/// only on the connection that got the challenge. Each request is logged
+/// with the number of its connection.
+async fn ntlm_server(close_after_challenge: bool) -> (String, Arc<Mutex<Vec<(usize, String)>>>) {
+    use base64::Engine as _;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let log: Arc<Mutex<Vec<(usize, String)>>> = Arc::default();
+    let seen = log.clone();
+    tokio::spawn(async move {
+        let mut number = 0;
+        loop {
+            number += 1;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut challenged = false;
+                loop {
+                    let request = read_request(&mut socket).await;
+                    if request.is_empty() {
+                        return;
+                    }
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    seen.lock().unwrap().push((number, text.clone()));
+                    let token = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Authorization: NTLM "))
+                        .map(|t| base64::engine::general_purpose::STANDARD.decode(t).unwrap());
+                    let (status, extra, close) = match token {
+                        None => (
+                            "401 Unauthorized",
+                            "WWW-Authenticate: Negotiate\r\nWWW-Authenticate: NTLM\r\n".to_owned(),
+                            false,
+                        ),
+                        Some(t) if t[8] == 1 => {
+                            challenged = true;
+                            let challenge =
+                                base64::engine::general_purpose::STANDARD.encode(NTLM_CHALLENGE);
+                            (
+                                "401 Unauthorized",
+                                format!("WWW-Authenticate: NTLM {challenge}\r\n"),
+                                close_after_challenge,
+                            )
+                        }
+                        Some(t) if challenged && ntlm_answer_is_right(&t) => {
+                            ("200 OK", String::new(), false)
+                        }
+                        Some(_) => ("401 Unauthorized", String::new(), true),
+                    };
+                    let connection = if close { "Connection: close\r\n" } else { "" };
+                    let body = if status == "200 OK" { "welcome" } else { "" };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\n{extra}{connection}Content-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    if close {
+                        let _ = socket.shutdown().await;
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{address}"), log)
+}
+
+/// A challenge message: Unicode, challenge 0123456789abcdef, the target
+/// information `Domain` and `Server` (as in Microsoft's MS-NLMP examples).
+const NTLM_CHALLENGE: [u8; 84] = {
+    let mut m = [0u8; 84];
+    let head: [u8; 48] = [
+        b'N', b'T', b'L', b'M', b'S', b'S', b'P', 0, 2, 0, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0, 0x35,
+        0x82, 0x8a, 0xe2, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0, 0, 0, 0, 0, 0, 0, 0,
+        36, 0, 36, 0, 48, 0, 0, 0,
+    ];
+    let info: [u8; 36] = [
+        2, 0, 12, 0, b'D', 0, b'o', 0, b'm', 0, b'a', 0, b'i', 0, b'n', 0, 1, 0, 12, 0, b'S', 0,
+        b'e', 0, b'r', 0, b'v', 0, b'e', 0, b'r', 0, 0, 0, 0, 0,
+    ];
+    let mut i = 0;
+    while i < 48 {
+        m[i] = head[i];
+        i += 1;
+    }
+    while i < 84 {
+        m[i] = info[i - 48];
+        i += 1;
+    }
+    m
+};
+
+/// Checks a version 2 NTLM answer for `CORP\ada` with the password `s3cret`.
+fn ntlm_answer_is_right(message: &[u8]) -> bool {
+    use hmac::{KeyInit as _, Mac as _};
+    use md4::Digest as _;
+    let field = |at: usize| {
+        let len = usize::from(u16::from_le_bytes([message[at], message[at + 1]]));
+        let offset = u32::from_le_bytes(message[at + 4..at + 8].try_into().unwrap()) as usize;
+        &message[offset..offset + len]
+    };
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let hmac = |key: &[u8], data: &[&[u8]]| {
+        let mut mac = hmac::Hmac::<md5::Md5>::new_from_slice(key).unwrap();
+        for d in data {
+            mac.update(d);
+        }
+        mac.finalize().into_bytes().to_vec()
+    };
+    let (nt, domain, user) = (field(20), field(28), field(36));
+    if domain != utf16("CORP") || user != utf16("ada") || nt.len() < 16 {
+        return false;
+    }
+    let hash = md4::Md4::digest(utf16("s3cret"));
+    let key = hmac(&hash, &[&utf16("ADACORP")]);
+    hmac(&key, &[&NTLM_CHALLENGE[24..32], &nt[16..]]) == nt[..16]
+}
+
+fn ntlm_request(base: &str) -> HttpRequest {
+    let mut request = HttpRequest::new("POST", &format!("{base}/report")).body("data");
+    request.challenge = Some(ChallengeAuth::Ntlm {
+        username: "CORP\\ada".into(),
+        password: "s3cret".into(),
+        domain: String::new(),
+    });
+    request
+}
+
+#[tokio::test]
+async fn ntlm_does_its_handshake_on_one_connection() {
+    let (base, log) = ntlm_server(false).await;
+    let exchange = Client::new()
+        .send(&ntlm_request(&base), &Options::default())
+        .await
+        .unwrap();
+    let statuses: Vec<u16> = exchange.hops.iter().map(|h| h.response.status).collect();
+    assert_eq!(statuses, [401, 401, 200]);
+    assert_eq!(exchange.response().body, b"welcome");
+    let log = log.lock().unwrap();
+    // The negotiate and authenticate messages share a connection, and the
+    // body goes with every request.
+    assert_eq!(log[1].0, log[2].0);
+    assert!(
+        log[1].1.contains("Authorization: NTLM TlRMTVNTUAAB"),
+        "{}",
+        log[1].1
+    );
+    assert!(log.iter().all(|(_, r)| r.ends_with("\r\n\r\ndata")));
+    // A kept connection costs no new lookup or connect.
+    assert_eq!(exchange.hops[2].timing.connect, Duration::ZERO);
+}
+
+#[tokio::test]
+async fn ntlm_stops_when_the_server_drops_the_connection() {
+    let (base, log) = ntlm_server(true).await;
+    let exchange = Client::new()
+        .send(&ntlm_request(&base), &Options::default())
+        .await
+        .unwrap();
+    // Without the challenge's connection the answer is refused; never
+    // tried again.
+    assert_eq!(exchange.response().status, 401);
+    assert_eq!(exchange.hops.len(), 3);
+    let log = log.lock().unwrap();
+    assert_ne!(log[1].0, log[2].0);
+}
+
+#[tokio::test]
+async fn ntlm_credentials_stay_behind_on_another_site() {
+    let (target, _) = ntlm_server(false).await;
+    let next = format!("{target}/report");
+    let (base, received) = serve(move |_| redirect("307 Temporary Redirect", &next)).await;
+    let mut request = ntlm_request(&base);
+    request.url = format!("{base}/start");
+    let exchange = Client::new()
+        .send(&request, &Options::default())
+        .await
+        .unwrap();
+    let statuses: Vec<u16> = exchange.hops.iter().map(|h| h.response.status).collect();
+    // A different port is another site: its challenge isn't answered.
+    assert_eq!(statuses, [307, 401]);
+    assert_eq!(received.lock().unwrap().len(), 1);
+}

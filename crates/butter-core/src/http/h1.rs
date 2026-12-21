@@ -16,13 +16,15 @@ use super::{
 const MAX_HEAD: usize = 1024 * 1024;
 const MAX_HEADERS: usize = 512;
 
+/// Sends the request and reads the response. Gives the connection back when
+/// it can carry another request.
 pub(super) async fn send(
     connected: Connected,
     url: &Url,
     request: &HttpRequest,
     options: &Options,
     start: Instant,
-) -> Result<Hop, SendError> {
+) -> Result<(Hop, Option<Stream>), SendError> {
     let Connected {
         mut stream,
         info,
@@ -76,6 +78,7 @@ pub(super) async fn send(
         first_byte: None,
         host,
         chunk: vec![0; 16 * 1024],
+        closed: false,
     };
     let is_head = request.method.eq_ignore_ascii_case("HEAD");
     let (version, status, reason, response_headers) = reader.head().await?;
@@ -84,8 +87,11 @@ pub(super) async fn send(
     let first_byte = reader.first_byte.unwrap_or(end);
     truncated |= reader.truncated;
     let raw_response = std::mem::take(&mut reader.wire);
+    let reusable = !reader.closed
+        && reader.pos == reader.buf.len()
+        && keeps_alive(&version, &response_headers);
 
-    Ok(Hop {
+    let hop = Hop {
         request: SentRequest {
             method: request.method.clone(),
             url: url.to_string(),
@@ -118,7 +124,19 @@ pub(super) async fn send(
             total: end - start,
         },
         connection: info,
-    })
+    };
+    Ok((hop, reusable.then_some(stream)))
+}
+
+/// Whether the server leaves the connection open after this response.
+fn keeps_alive(version: &str, headers: &[(String, String)]) -> bool {
+    let connection = list_values(headers, "connection");
+    let says = |word: &str| connection.iter().any(|v| v == word);
+    if version == "HTTP/1.0" {
+        says("keep-alive")
+    } else {
+        !says("close")
+    }
 }
 
 /// The path and query, as sent in the request line.
@@ -231,6 +249,8 @@ struct Reader<'a> {
     host: &'a str,
     /// Where each read lands, on the heap to keep the futures small.
     chunk: Vec<u8>,
+    /// Whether the body ran until the server closed the connection.
+    closed: bool,
 }
 
 type Head = (String, u16, String, Vec<(String, String)>);
@@ -351,6 +371,7 @@ impl Reader<'_> {
         }
         // No length given: the body ends when the server closes the connection.
         while self.fill().await? > 0 {}
+        self.closed = true;
         let body = self.buf[self.pos..].to_vec();
         self.pos = self.buf.len();
         Ok(body)

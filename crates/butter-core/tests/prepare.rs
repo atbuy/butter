@@ -289,11 +289,30 @@ fn api_keys_go_in_a_header_or_the_query() {
 #[test]
 fn unsupported_auth_is_reported() {
     let dir = collection(&[(
-        "ntlm.bru",
-        "get {\n  url: http://h/a\n  auth: ntlm\n}\n\nauth:ntlm {\n  username: a\n  password: b\n  domain: c\n}\n",
+        "oauth.bru",
+        "get {\n  url: http://h/a\n  auth: oauth2\n}\n\nauth:oauth2 {\n  grant_type: client_credentials\n}\n",
     )]);
-    let err = prepare_named(dir.path(), "ntlm", None, &MemoryStore::new()).unwrap_err();
-    assert_eq!(err.to_string(), "`ntlm` auth is not supported yet");
+    let err = prepare_named(dir.path(), "oauth", None, &MemoryStore::new()).unwrap_err();
+    assert_eq!(err.to_string(), "`oauth2` auth is not supported yet");
+}
+
+#[test]
+fn ntlm_credentials_wait_for_the_challenge() {
+    let dir = collection(&[(
+        "ntlm.bru",
+        "get {\n  url: http://h/a\n  auth: ntlm\n}\n\nauth:ntlm {\n  username: ada\n  password: hunter2\n  domain: CORP\n}\n",
+    )]);
+    let prepared = prepare_named(dir.path(), "ntlm", None, &MemoryStore::new()).unwrap();
+    assert_eq!(header(&prepared, "authorization"), None);
+    assert_eq!(
+        prepared.request.challenge,
+        Some(ChallengeAuth::Ntlm {
+            username: "ada".into(),
+            password: "hunter2".into(),
+            domain: "CORP".into()
+        })
+    );
+    assert!(!format!("{:?}", prepared.request).contains("hunter2"));
 }
 
 #[test]

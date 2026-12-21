@@ -1,7 +1,7 @@
 //! The Auth section: how the request authenticates.
 //!
-//! Inherit, none, Basic, Bearer, API key, Digest, WSSE and AWS Signature v4
-//! are edited here. Other methods read from files are shown and kept, and
+//! Inherit, none, Basic, Bearer, API key, Digest, NTLM, WSSE and AWS
+//! Signature v4 are edited here. Other methods read from files are shown and kept, and
 //! can be switched away from.
 
 use std::collections::HashMap;
@@ -31,18 +31,20 @@ pub enum Kind {
     Bearer,
     ApiKey,
     Digest,
+    Ntlm,
     Wsse,
     AwsV4,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 9] = [
         Kind::Inherit,
         Kind::None,
         Kind::Basic,
         Kind::Bearer,
         Kind::ApiKey,
         Kind::Digest,
+        Kind::Ntlm,
         Kind::Wsse,
         Kind::AwsV4,
     ];
@@ -55,6 +57,7 @@ impl Kind {
             Auth::Bearer { .. } => Kind::Bearer,
             Auth::ApiKey { .. } => Kind::ApiKey,
             Auth::Digest { .. } => Kind::Digest,
+            Auth::Ntlm { .. } => Kind::Ntlm,
             Auth::Wsse { .. } => Kind::Wsse,
             Auth::AwsV4 { .. } => Kind::AwsV4,
             _ => return None,
@@ -69,6 +72,7 @@ impl Kind {
             Kind::Bearer => "Bearer token",
             Kind::ApiKey => "API key",
             Kind::Digest => "Digest",
+            Kind::Ntlm => "NTLM",
             Kind::Wsse => "WSSE",
             Kind::AwsV4 => "AWS Signature v4",
         }
@@ -94,6 +98,11 @@ impl Kind {
                 username: String::new(),
                 password: String::new(),
             },
+            Kind::Ntlm => Auth::Ntlm {
+                username: String::new(),
+                password: String::new(),
+                domain: String::new(),
+            },
             Kind::Wsse => Auth::Wsse {
                 username: String::new(),
                 password: String::new(),
@@ -113,7 +122,6 @@ impl Kind {
 /// The name of a method that isn't edited here.
 fn other_label(auth: &Auth) -> String {
     match auth {
-        Auth::Ntlm { .. } => "NTLM".into(),
         Auth::OAuth2 { .. } => "OAuth 2.0".into(),
         Auth::Unknown { mode, .. } => format!("“{mode}”"),
         _ => "Other".into(),
@@ -218,6 +226,7 @@ impl AuthEditor {
             }
             Auth::Bearer { .. } => &[("Token", true)],
             Auth::ApiKey { .. } => &[("Key", false), ("Value", true)],
+            Auth::Ntlm { .. } => &[("Username", false), ("Password", true), ("Domain", false)],
             Auth::AwsV4 { .. } => &[
                 ("Access key ID", false),
                 ("Secret access key", true),
@@ -294,6 +303,11 @@ impl AuthEditor {
                 username: get(0),
                 password: get(1),
             },
+            Auth::Ntlm { .. } => Auth::Ntlm {
+                username: get(0),
+                password: get(1),
+                domain: get(2),
+            },
             Auth::AwsV4 { .. } => Auth::AwsV4 {
                 access_key_id: get(0),
                 secret_access_key: get(1),
@@ -348,6 +362,11 @@ fn values(auth: &Auth) -> Vec<String> {
         Auth::Digest { username, password } | Auth::Wsse { username, password } => {
             vec![username.clone(), password.clone()]
         }
+        Auth::Ntlm {
+            username,
+            password,
+            domain,
+        } => vec![username.clone(), password.clone(), domain.clone()],
         Auth::AwsV4 {
             access_key_id,
             secret_access_key,
@@ -476,17 +495,7 @@ fn other_fields(auth: &Auth) -> Vec<(String, String)> {
             "••••••".to_owned()
         }
     };
-    let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
     match auth {
-        Auth::Ntlm {
-            username,
-            password,
-            domain,
-        } => vec![
-            pair("Username", username),
-            pair("Password", &hide(password)),
-            pair("Domain", domain),
-        ],
         Auth::OAuth2 { fields } | Auth::Unknown { fields, .. } => fields
             .iter()
             .map(|f| {

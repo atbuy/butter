@@ -1,9 +1,10 @@
 //! Auth methods that do more than set a header from the request's fields:
-//! Digest answers the server's challenge, WSSE and AWS Signature Version 4
-//! compute their headers when the request is prepared.
+//! Digest and NTLM answer the server's challenge, WSSE and AWS Signature
+//! Version 4 compute their headers when the request is prepared.
 
 pub mod aws;
 pub mod digest;
+pub mod ntlm;
 pub mod wsse;
 
 use std::fmt::Write as _;
@@ -95,11 +96,16 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// `len` random bytes as lowercase hex, from the system's secure source.
 pub(crate) fn random_hex(len: usize) -> String {
     let mut bytes = vec![0; len];
+    random_bytes(&mut bytes);
+    hex(&bytes)
+}
+
+/// Fills `bytes` from the system's secure random source.
+pub(crate) fn random_bytes(bytes: &mut [u8]) {
     rustls::crypto::aws_lc_rs::default_provider()
         .secure_random
-        .fill(&mut bytes)
+        .fill(bytes)
         .expect("the system's random source works");
-    hex(&bytes)
 }
 
 #[cfg(test)]

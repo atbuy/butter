@@ -42,7 +42,17 @@ pub struct HttpRequest {
 /// Auth that answers the server's challenge, sending the request again.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ChallengeAuth {
-    Digest { username: String, password: String },
+    Digest {
+        username: String,
+        password: String,
+    },
+    /// Sent over HTTP/1.1 only: the handshake needs one connection, which
+    /// HTTP/2 doesn't give a request.
+    Ntlm {
+        username: String,
+        password: String,
+        domain: String,
+    },
 }
 
 impl fmt::Debug for ChallengeAuth {
@@ -51,6 +61,13 @@ impl fmt::Debug for ChallengeAuth {
             ChallengeAuth::Digest { username, .. } => f
                 .debug_struct("Digest")
                 .field("username", username)
+                .finish_non_exhaustive(),
+            ChallengeAuth::Ntlm {
+                username, domain, ..
+            } => f
+                .debug_struct("Ntlm")
+                .field("username", username)
+                .field("domain", domain)
                 .finish_non_exhaustive(),
         }
     }
@@ -381,12 +398,27 @@ impl Client {
         request: &HttpRequest,
         options: &Options,
     ) -> Result<Exchange, SendError> {
+        let ntlm_options;
+        let options = if matches!(request.challenge, Some(ChallengeAuth::Ntlm { .. })) {
+            ntlm_options = Options {
+                version: HttpVersion::Http1,
+                ..options.clone()
+            };
+            &ntlm_options
+        } else {
+            options
+        };
+        // An Authorization header of the user's own is never replaced.
+        let own_authorization = has_authorization(request);
         let mut hops = Vec::new();
         let mut current = request.clone();
-        let mut answered = false;
+        // Challenges answered for the current URL: Digest needs one, NTLM two.
+        let mut answers = 0;
+        let mut kept: Option<Kept> = None;
         loop {
+            let reuse = kept.take();
             let result = match options.timeout {
-                Some(limit) => tokio::time::timeout(limit, self.send_one(&current, options))
+                Some(limit) => tokio::time::timeout(limit, self.send_one(&current, options, reuse))
                     .await
                     .unwrap_or_else(|_| {
                         Err(SendError::new(
@@ -398,28 +430,44 @@ impl Client {
                             ),
                         ))
                     }),
-                None => self.send_one(&current, options).await,
+                None => self.send_one(&current, options, reuse).await,
             };
-            let hop = match result {
-                Ok(hop) => hop,
+            let (hop, stream) = match result {
+                Ok(sent) => sent,
                 Err(mut err) => {
                     err.hops = hops;
                     return Err(err);
                 }
             };
-            if !answered {
-                if let Some(next) = answer_challenge(&current, &hop) {
+            if answers < 2 && !own_authorization {
+                if let Some(answer) = answer_challenge(&current, &hop) {
                     // The `401` stays in the exchange as a hop of its own.
-                    answered = true;
+                    answers += 1;
+                    if answer.same_connection {
+                        kept = stream.map(|stream| Kept {
+                            url: hop.request.url.clone(),
+                            stream,
+                            connection: hop.connection.clone(),
+                        });
+                    }
                     hops.push(hop);
-                    current = next;
+                    current = answer.request;
                     continue;
                 }
             }
             let next = options
                 .follow_redirects
                 .then(|| redirect(&current, &hop))
-                .flatten();
+                .flatten()
+                .map(|mut next| {
+                    // An answer is for one URL; the next one is asked anew.
+                    if !own_authorization {
+                        next.headers
+                            .retain(|(n, _)| !n.eq_ignore_ascii_case("authorization"));
+                        answers = 0;
+                    }
+                    next
+                });
             hops.push(hop);
             let Some(next) = next else {
                 return Ok(Exchange { hops });
@@ -436,13 +484,35 @@ impl Client {
         }
     }
 
-    async fn send_one(&self, request: &HttpRequest, options: &Options) -> Result<Hop, SendError> {
+    /// Sends one request, on `reuse` when it's to the same place. Gives the
+    /// connection back when it can carry another request.
+    async fn send_one(
+        &self,
+        request: &HttpRequest,
+        options: &Options,
+        reuse: Option<Kept>,
+    ) -> Result<(Hop, Option<connect::Stream>), SendError> {
         let start = Instant::now();
         let url = parse_url(&request.url)?;
         validate(request)?;
-        let connected = connect::open(&url, options, &self.roots).await?;
-        let mut hop = if connected.http2 {
-            h2::send(connected, &url, request, options, start).await?
+        let reuse = reuse
+            .filter(|kept| Url::parse(&kept.url).is_ok_and(|from| from.origin() == url.origin()));
+        let connected = match reuse {
+            Some(kept) => connect::Connected {
+                stream: kept.stream,
+                info: kept.connection,
+                dns: Duration::ZERO,
+                connect: Duration::ZERO,
+                tls: Duration::ZERO,
+                http2: false,
+            },
+            None => connect::open(&url, options, &self.roots).await?,
+        };
+        let (mut hop, stream) = if connected.http2 {
+            (
+                h2::send(connected, &url, request, options, start).await?,
+                None,
+            )
         } else {
             h1::send(connected, &url, request, options, start).await?
         };
@@ -450,8 +520,23 @@ impl Client {
             decode::response(&mut hop.response);
         }
         hop.timing.total = start.elapsed();
-        Ok(hop)
+        Ok((hop, stream))
     }
+}
+
+/// An HTTP/1.1 connection left open for the next request.
+struct Kept {
+    /// Where the last request on it went.
+    url: String,
+    stream: connect::Stream,
+    connection: Connection,
+}
+
+fn has_authorization(request: &HttpRequest) -> bool {
+    request
+        .headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
 }
 
 fn parse_url(text: &str) -> Result<Url, SendError> {
@@ -531,36 +616,93 @@ fn redirect(request: &HttpRequest, hop: &Hop) -> Option<HttpRequest> {
     Some(next)
 }
 
+struct Answer {
+    request: HttpRequest,
+    /// Whether it must go on the connection the challenge came on.
+    same_connection: bool,
+}
+
 /// The request sent again with an answer to the hop's auth challenge, when
 /// it was a `401` the request has credentials for.
-fn answer_challenge(request: &HttpRequest, hop: &Hop) -> Option<HttpRequest> {
+fn answer_challenge(request: &HttpRequest, hop: &Hop) -> Option<Answer> {
     let response = &hop.response;
-    if response.status != 401
-        || request
-            .headers
-            .iter()
-            .any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
-    {
+    if response.status != 401 {
         return None;
     }
-    match request.challenge.as_ref()? {
+    let challenges = response
+        .headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case("www-authenticate"))
+        .map(|(_, v)| v.trim());
+    let sent = request
+        .headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+        .map(|(_, v)| v.as_str());
+    let (header, same_connection) = match request.challenge.as_ref()? {
         ChallengeAuth::Digest { username, password } => {
-            let challenge = crate::auth::digest::Challenge::pick(
-                response
-                    .headers
-                    .iter()
-                    .filter(|(n, _)| n.eq_ignore_ascii_case("www-authenticate"))
-                    .map(|(_, v)| v.as_str()),
-            )?;
+            if sent.is_some() {
+                return None;
+            }
+            let challenge = crate::auth::digest::Challenge::pick(challenges)?;
             let url = Url::parse(request.url.trim()).ok()?;
             let target = &url[url::Position::BeforePath..url::Position::AfterQuery];
-            let header =
+            let answer =
                 challenge.answer(username, password, &request.method, target, &request.body);
-            let mut next = request.clone();
-            next.headers.push(("Authorization".to_owned(), header));
-            Some(next)
+            (answer, false)
         }
-    }
+        ChallengeAuth::Ntlm {
+            username,
+            password,
+            domain,
+        } => {
+            use crate::auth::ntlm;
+            // `NTLM`, or `Negotiate`, which takes NTLM messages too.
+            let offers: Vec<(&str, &str)> = challenges
+                .filter_map(|v| {
+                    let (scheme, token) = v.split_once(' ').unwrap_or((v, ""));
+                    ["NTLM", "Negotiate"]
+                        .into_iter()
+                        .find(|s| s.eq_ignore_ascii_case(scheme))
+                        .map(|s| (s, token.trim()))
+                })
+                .collect();
+            match sent {
+                // First the negotiate message, kept on one connection with
+                // the rest of the handshake (the first `401`'s, when the
+                // server leaves it open).
+                None => {
+                    let scheme = offers
+                        .iter()
+                        .map(|(s, _)| *s)
+                        .min_by_key(|s| usize::from(*s != "NTLM"))?;
+                    (format!("{scheme} {}", ntlm::negotiate()), true)
+                }
+                // Then the answer to the server's challenge.
+                Some(sent) => {
+                    let (scheme, _) = sent.split_once(' ')?;
+                    if sent != format!("{scheme} {}", ntlm::negotiate()) {
+                        return None;
+                    }
+                    let token = offers
+                        .iter()
+                        .find(|(s, t)| s.eq_ignore_ascii_case(scheme) && !t.is_empty())?
+                        .1;
+                    let challenge = ntlm::Challenge::parse(token).ok()?;
+                    let answer = challenge.authenticate(username, password, domain);
+                    (format!("{scheme} {answer}"), true)
+                }
+            }
+        }
+    };
+    let mut next = request.clone();
+    next.headers
+        .retain(|(n, _)| !n.eq_ignore_ascii_case("authorization"));
+    next.headers.push(("Authorization".to_owned(), header));
+    Some(Answer {
+        request: next,
+        same_connection,
+    })
 }
 
 fn is_body_header(name: &str) -> bool {

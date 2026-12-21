@@ -1728,3 +1728,30 @@ fn digest_auth_is_answered_and_the_challenge_shown(cx: &mut TestAppContext) {
         [format!("GET {url} 401"), format!("GET {url} 200")]
     );
 }
+
+#[gpui::test]
+fn ntlm_fields_are_typed_and_saved(cx: &mut TestAppContext) {
+    use crate::auth_editor::Kind;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.section(Section::Auth, cx);
+    let (_, auth, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    auth.update_in(cx, |a, window, cx| a.set_kind(Kind::Ntlm, window, cx));
+    cx.run_until_parked();
+    for (field, text) in [(0, "ada"), (1, "{{ntlmPassword}}"), (2, "CORP")] {
+        let input = cx.read_entity(&auth, |a, _| a.field(field));
+        let handle = cx.read_entity(&input, gpui::Focusable::focus_handle);
+        Fixture::type_into(&handle, text, cx);
+    }
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    let saved = f.read(HEALTH);
+    assert!(
+        saved.ends_with(
+            "[auth]\ntype = \"ntlm\"\nusername = \"ada\"\npassword = \"{{ntlmPassword}}\"\ndomain = \"CORP\"\n"
+        ),
+        "{saved}"
+    );
+}

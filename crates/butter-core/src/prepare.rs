@@ -521,7 +521,17 @@ fn apply_auth(
                 service: out.fill(service),
             });
         }
-        Auth::Ntlm { .. } => return Err(PrepareError::UnsupportedAuth("ntlm".into())),
+        Auth::Ntlm {
+            username,
+            password,
+            domain,
+        } => {
+            return Ok(Finish::Challenge(ChallengeAuth::Ntlm {
+                username: out.fill(username),
+                password: out.fill(password),
+                domain: out.fill(domain),
+            }));
+        }
         Auth::OAuth2 { .. } => return Err(PrepareError::UnsupportedAuth("oauth2".into())),
         Auth::Unknown { mode, .. } => return Err(PrepareError::UnsupportedAuth(mode.clone())),
     }
