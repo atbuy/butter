@@ -25,19 +25,19 @@ use gpui::{
 use serde_json::{Map, Value};
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CopyAsCurl,
-    CopyAsFetch, CopyAsHttpie, CopyAsPython, CopySelection, DeleteItem, DuplicateItem,
+    self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CommitChanges,
+    CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython, CopySelection, DeleteItem, DuplicateItem,
     EditEnvironments, ExpandOrChild, ExportCollection, FindInText, FindNext, FindPrevious,
     FocusUrl, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder,
     NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem,
     ReopenClosedTab, SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext,
-    SelectPrevious, SendRequest, ToggleFolder, ToggleHistory, ToggleSidebar,
+    SelectPrevious, SendRequest, ShowGitPanel, ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use crate::paths;
 use crate::settings::SettingsError;
 
 /// Where a command's keys work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scope {
     /// Everywhere, dialogs included.
     App,
@@ -51,6 +51,8 @@ pub enum Scope {
     Body,
     /// While a response's text has focus.
     Response,
+    /// While the Git panel has focus.
+    GitPanel,
 }
 
 impl Scope {
@@ -62,6 +64,7 @@ impl Scope {
             Scope::Tree => &[Some(actions::SIDEBAR)],
             Scope::Body => &[Some(crate::body_editor::CONTEXT)],
             Scope::Response => &[Some(actions::RESPONSE_TEXT)],
+            Scope::GitPanel => &[Some(actions::GIT_PANEL)],
         }
     }
 
@@ -248,6 +251,22 @@ pub const COMMANDS: &[Command] = &[
         Body,
         FormatBody,
         ["ctrl-shift-f"]
+    ),
+    command!(
+        "showGitPanel",
+        "Open the Git panel",
+        General,
+        Window,
+        ShowGitPanel,
+        ["ctrl-shift-g"]
+    ),
+    command!(
+        "commitChanges",
+        "Commit",
+        General,
+        GitPanel,
+        CommitChanges,
+        ["ctrl-enter"]
     ),
     command!(
         "gitHistory",
@@ -651,10 +670,14 @@ mod tests {
 
     #[test]
     fn no_two_commands_share_a_default_key() {
+        // A key can mean one thing in the window and another where a
+        // narrower part has focus, as Ctrl+Enter sends a request but
+        // commits in the Git panel: the narrower part wins there. Within
+        // one scope, a key means one thing.
         let mut seen = std::collections::HashMap::new();
         for command in COMMANDS {
             for key in command.defaults {
-                if let Some(other) = seen.insert(*key, command.id) {
+                if let Some(other) = seen.insert((*key, command.scope), command.id) {
                     panic!("{key} is both {other} and {}", command.id);
                 }
             }

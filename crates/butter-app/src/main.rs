@@ -7,8 +7,10 @@ mod body_editor;
 mod certificates_view;
 mod client_certificate_form;
 mod code_editor;
+mod conflict_view;
 mod convert_dialog;
 mod copy_code;
+mod diff_view;
 mod doc_view;
 mod docs_editor;
 mod editor;
@@ -17,6 +19,7 @@ mod env_editor;
 mod env_switcher;
 mod export_dialog;
 mod git_history;
+mod git_panel;
 mod headers;
 mod history_list;
 mod history_view;
@@ -98,6 +101,11 @@ fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Comm
 }
 
 fn main() -> ExitCode {
+    // Started by Git to ask a question, such as a password: ask the Butter
+    // that started Git, and end.
+    if let Some(code) = butter_core::git::askpass::helper_main() {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     // Errors, and Butter's own warnings, go to standard error. RUST_LOG
     // picks other levels and modules.
     env_logger::Builder::from_env(

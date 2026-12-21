@@ -30,6 +30,7 @@ use gpui_component::{
 };
 
 use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
+use crate::git_panel::{self, GitPanel, GitPanelEvent};
 use crate::history_view::{self, HistoryView, HistoryViewEvent};
 use crate::request_view::{RequestView, RequestViewEvent};
 use crate::session::Session;
@@ -51,6 +52,8 @@ pub enum EditorEvent {
     /// Another request or folder is shown, or none.
     Shown(Option<PathBuf>),
     Notice(String),
+    /// The Git panel changed the repository.
+    GitChanged,
 }
 
 /// What a tab shows: a request, the settings of a folder or of the
@@ -62,6 +65,7 @@ pub enum TabView {
     Settings(Entity<SettingsView>),
     History(Entity<HistoryView>),
     Git(Entity<GitHistoryView>),
+    GitPanel(Entity<GitPanel>),
 }
 
 impl TabView {
@@ -73,6 +77,7 @@ impl TabView {
             TabView::Settings(view) => view.read(cx).path(),
             TabView::History(view) => history_view::tab_path(view.read(cx).id()),
             TabView::Git(view) => git_history::tab_path(view.read(cx).request_path()),
+            TabView::GitPanel(_) => PathBuf::from(git_panel::TAB_PATH),
         }
     }
 
@@ -84,7 +89,7 @@ impl TabView {
                 let view = view.read(cx);
                 (!view.is_collection()).then(|| view.dir().to_owned())
             }
-            TabView::History(_) => None,
+            TabView::History(_) | TabView::GitPanel(_) => None,
             TabView::Git(view) => Some(view.read(cx).request_path().to_owned()),
         }
     }
@@ -95,6 +100,7 @@ impl TabView {
             TabView::Settings(view) => view.read(cx).name().to_owned(),
             TabView::History(view) => view.read(cx).name().to_owned(),
             TabView::Git(view) => view.read(cx).name().to_owned(),
+            TabView::GitPanel(_) => "Git".to_owned(),
         }
     }
 
@@ -111,7 +117,7 @@ impl TabView {
                     view.read(cx).name()
                 )
             }
-            TabView::History(_) | TabView::Git(_) => String::new(),
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => String::new(),
         }
     }
 
@@ -119,7 +125,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.read(cx).is_dirty(),
             TabView::Settings(view) => view.read(cx).is_dirty(),
-            TabView::History(_) | TabView::Git(_) => false,
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => false,
         }
     }
 
@@ -127,7 +133,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::save),
             TabView::Settings(view) => view.update(cx, SettingsView::save),
-            TabView::History(_) | TabView::Git(_) => Task::ready(true),
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => Task::ready(true),
         }
     }
 
@@ -135,7 +141,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.revert(window, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.revert(window, cx)),
-            TabView::History(_) | TabView::Git(_) => {}
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {}
         }
     }
 
@@ -143,7 +149,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.set_path(path, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.set_path(&path, cx)),
-            TabView::History(_) | TabView::Git(_) => {}
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {}
         }
     }
 
@@ -155,7 +161,7 @@ impl TabView {
             TabView::Settings(view) => {
                 view.update(cx, |view, cx| view.set_collection_vars(vars, cx));
             }
-            TabView::History(_) | TabView::Git(_) => {}
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {}
         }
     }
 
@@ -163,7 +169,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::set_missing),
             TabView::Settings(view) => view.update(cx, SettingsView::set_missing),
-            TabView::History(_) | TabView::Git(_) => {}
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {}
         }
     }
 
@@ -173,6 +179,7 @@ impl TabView {
             TabView::Settings(view) => view.clone().into_any_element(),
             TabView::History(view) => view.clone().into_any_element(),
             TabView::Git(view) => view.clone().into_any_element(),
+            TabView::GitPanel(view) => view.clone().into_any_element(),
         }
     }
 }
@@ -300,7 +307,9 @@ impl Editor {
     pub fn active_view(&self) -> Option<&Entity<RequestView>> {
         match self.active_tab()? {
             TabView::Request(view) => Some(view),
-            TabView::Settings(_) | TabView::History(_) | TabView::Git(_) => None,
+            TabView::Settings(_) | TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {
+                None
+            }
         }
     }
 
@@ -308,7 +317,9 @@ impl Editor {
     pub fn active_settings(&self) -> Option<&Entity<SettingsView>> {
         match self.active_tab()? {
             TabView::Settings(view) => Some(view),
-            TabView::Request(_) | TabView::History(_) | TabView::Git(_) => None,
+            TabView::Request(_) | TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {
+                None
+            }
         }
     }
 
@@ -445,6 +456,61 @@ impl Editor {
             },
         );
         self.activate(ix, true, cx);
+    }
+
+    /// Shows the Git panel next to the active tab, or brings it forward.
+    pub fn open_git_panel(
+        &mut self,
+        repo: Repo,
+        status: Arc<butter_core::git::Status>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.position(Path::new(git_panel::TAB_PATH), cx) {
+            self.activate(ix, true, cx);
+            return;
+        }
+        let collection = Arc::clone(&self.collection);
+        let view = cx.new(|cx| GitPanel::new(repo, status, &collection, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                GitPanelEvent::Changed => cx.emit(EditorEvent::GitChanged),
+                GitPanelEvent::Open(path) => this.open(path, true, window, cx),
+            });
+        let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
+        self.tabs.insert(
+            ix,
+            OpenTab {
+                view: TabView::GitPanel(view),
+                preview: false,
+                _subscription: subscription,
+            },
+        );
+        self.activate(ix, true, cx);
+    }
+
+    /// Gives the Git panel, when open, the status just read.
+    pub fn set_git_status(
+        &self,
+        status: &Arc<butter_core::git::Status>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for tab in &self.tabs {
+            if let TabView::GitPanel(view) = &tab.view {
+                let status = Arc::clone(status);
+                view.update(cx, |view, cx| view.set_status(status, window, cx));
+            }
+        }
+    }
+
+    /// The Git panel, when open.
+    #[cfg(test)]
+    pub fn git_panel(&self) -> Option<&Entity<GitPanel>> {
+        self.tabs.iter().find_map(|t| match &t.view {
+            TabView::GitPanel(view) => Some(view),
+            _ => None,
+        })
     }
 
     /// Reads the open Git histories again, as after a commit or a pull.
@@ -719,6 +785,11 @@ impl Editor {
                     self.collection.find(view.read(cx).request_path()),
                     Some(Node::Request(_))
                 ),
+                TabView::GitPanel(view) => {
+                    let collection = Arc::clone(&self.collection);
+                    view.update(cx, |view, cx| view.set_collection(&collection, cx));
+                    true
+                }
             };
             if found {
                 continue;
@@ -916,6 +987,7 @@ impl Editor {
             TabView::Settings(_) => tab_icon("icons/settings-2.svg", colors.text_secondary),
             TabView::History(_) => tab_icon("icons/history.svg", colors.text_secondary),
             TabView::Git(_) => tab_icon("icons/git-commit-horizontal.svg", colors.text_secondary),
+            TabView::GitPanel(_) => tab_icon("icons/git-branch.svg", colors.text_secondary),
         };
         let group: gpui::SharedString = format!("tab-{ix}").into();
         let element = h_flex()

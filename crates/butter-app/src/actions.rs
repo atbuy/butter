@@ -52,6 +52,10 @@ actions!(
         ExportFolder,
         /// Show the commits that changed the request, and each version.
         GitHistory,
+        /// Open the Git panel: changes, commits, pull and push.
+        ShowGitPanel,
+        /// Commit what is staged, with the message typed in the Git panel.
+        CommitChanges,
         /// Select the row above.
         SelectPrevious,
         /// Select the row below.
@@ -137,6 +141,8 @@ pub const ENVIRONMENTS: &str = "Environments";
 pub const SETTINGS: &str = "Settings";
 /// The key context of a response's text.
 pub const RESPONSE_TEXT: &str = "ResponseText";
+/// The key context of the Git panel.
+pub const GIT_PANEL: &str = "GitPanel";
 
 /// Binds the shortcuts, the user's own once read (see [`crate::keymap`]),
 /// and handles the commands that work without a window.

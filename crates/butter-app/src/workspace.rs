@@ -28,8 +28,8 @@ use crate::actions::{
     CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance, EditEnvironments, ExportCollection,
     FocusUrl, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest,
     NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest,
-    SendRequest, ShowHistory, ShowRequests, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory,
-    ToggleSidebar,
+    SendRequest, ShowGitPanel, ShowHistory, ShowRequests, ToggleCopySecrets, ToggleCopyVariables,
+    ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -431,6 +431,10 @@ impl Workspace {
                 };
                 if git.status != status {
                     git.status.clone_from(&status);
+                    if let Some(status) = &status {
+                        open.editor
+                            .update(cx, |editor, cx| editor.set_git_status(status, window, cx));
+                    }
                     open.sidebar
                         .update(cx, |sidebar, cx| sidebar.set_git_status(status, cx));
                     cx.notify();
@@ -503,6 +507,24 @@ impl Workspace {
             }
         });
         (watcher, refreshes)
+    }
+
+    /// Opens the Git panel, when the collection is in a repository.
+    fn git_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let Some(git) = &open.git else {
+            self.notice = Some("This collection isn't in a Git repository.".into());
+            cx.notify();
+            return;
+        };
+        let repo = git.repo.clone();
+        let status = git.status.clone().unwrap_or_default();
+        open.editor.update(cx, |editor, cx| {
+            editor.open_git_panel(repo, status, window, cx);
+        });
+        self.refresh_git(window, cx);
     }
 
     /// Shows the Git history of the request at `path`, or of the request in
@@ -650,7 +672,7 @@ impl Workspace {
         &mut self,
         _: &Entity<Editor>,
         event: &EditorEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -664,6 +686,13 @@ impl Workspace {
             EditorEvent::Notice(message) => {
                 self.notice = Some(message.clone().into());
                 cx.notify();
+            }
+            EditorEvent::GitChanged => {
+                self.refresh_git(window, cx);
+                if let Screen::Collection(open) = &self.screen {
+                    open.editor
+                        .update(cx, |editor, cx| editor.refresh_git_histories(cx));
+                }
             }
         }
     }
@@ -1752,10 +1781,15 @@ fn render_git_status(status: &git::Status, cx: &Context<Workspace>) -> impl Into
     let muted = cx.theme().muted_foreground;
     h_flex()
         .id("git-status")
-        .role(gpui::Role::Status)
+        .role(gpui::Role::Button)
         .aria_label(SharedString::from(label))
         .flex_none()
         .gap_2()
+        .cursor_pointer()
+        .hover(|s| s.text_color(cx.theme().foreground))
+        .on_click(|_: &ClickEvent, window, cx| {
+            window.dispatch_action(Box::new(ShowGitPanel), cx);
+        })
         .child("·")
         .child(
             h_flex()
@@ -1848,6 +1882,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &GitHistory, window, cx| {
                 this.git_history(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowGitPanel, window, cx| {
+                this.git_panel(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CopyAsCurl, window, cx| {
                 this.copy_as(Language::Curl, None, window, cx);

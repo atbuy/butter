@@ -275,7 +275,8 @@ fn changes_on_disk_show_unless_there_are_edits(cx: &mut TestAppContext) {
                 super::TabView::Request(view) => view.read(cx),
                 super::TabView::Settings(_)
                 | super::TabView::History(_)
-                | super::TabView::Git(_) => unreachable!(),
+                | super::TabView::Git(_)
+                | super::TabView::GitPanel(_) => unreachable!(),
             })
             .collect();
         (views[0].url().to_owned(), views[1].has_conflict())
@@ -2099,4 +2100,235 @@ fn a_request_s_git_history_opens_next_to_it_and_restores_a_version(cx: &mut Test
     // A request that's deleted takes its history with it.
     f.with_editor(cx, |e, _, cx| e.deleted(Path::new("orders"), cx));
     assert_eq!(f.tabs(cx), [HEALTH]);
+}
+
+/// Makes the fixture a repository with everything committed, set up so the
+/// computer's own Git settings can't change the outcome.
+fn commit_all(root: &Path) {
+    git(root, &["init", "-q", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "Ada"),
+        ("user.email", "ada@example.test"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", "/dev/null"),
+    ] {
+        git(root, &["config", key, value]);
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "Add the shop"]);
+}
+
+impl Fixture {
+    fn open_git_panel(&self, cx: &mut VisualTestContext) -> Entity<crate::git_panel::GitPanel> {
+        let repo = butter_core::git::Repo::discover(&self.root).unwrap();
+        let status = Arc::new(repo.status().unwrap());
+        self.with_editor(cx, |e, window, cx| {
+            e.open_git_panel(repo, status, window, cx);
+        });
+        cx.read_entity(&self.editor, |e, _| e.git_panel().unwrap().clone())
+    }
+
+    /// Reads the status again and gives it to the panel, as the workspace
+    /// does when the panel says the repository changed.
+    fn refresh_git(&self, cx: &mut VisualTestContext) {
+        let repo = butter_core::git::Repo::discover(&self.root).unwrap();
+        let status = Arc::new(repo.status().unwrap());
+        self.with_editor(cx, |e, window, cx| e.set_git_status(&status, window, cx));
+    }
+}
+
+#[gpui::test]
+fn the_git_panel_stages_hunks_and_commits(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    commit_all(&f.root);
+    fs::write(
+        f.root.join(LIST),
+        f.read(LIST).replace("status=open", "status=all"),
+    )
+    .unwrap();
+    fs::write(f.root.join("notes.txt"), "Remember the milk.\n").unwrap();
+    let panel = f.open_git_panel(cx);
+    assert_eq!(f.tabs(cx), [".butter/git-panel"]);
+
+    // The first change is shown, with the words that changed marked.
+    let (lines, staged) = cx.read_entity(&panel, |p, _| {
+        let (diff, staged) = p.shown_diff().unwrap();
+        let changed: Vec<String> = diff.hunks[0]
+            .lines
+            .iter()
+            .flat_map(|l| l.changed.iter().map(|r| l.text[r.clone()].to_owned()))
+            .collect();
+        (changed, staged)
+    });
+    assert!(!staged);
+    assert_eq!(lines, ["open", "all"]);
+
+    // Stage its only hunk: it moves to the staged list.
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.hunk(0, false, window, cx)));
+    cx.run_until_parked();
+    f.refresh_git(cx);
+    let staged = cx.read_entity(&panel, |p, _| p.shown_diff().map(|(_, s)| s));
+    assert_eq!(staged, Some(true));
+
+    // Type a message and commit with Ctrl+Enter.
+    let message = cx.read_entity(&panel, |p, _| p.message());
+    cx.update(|window, cx| {
+        let focus = message.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_input("List all orders");
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    let notice = cx.read_entity(&panel, |p, _| p.notice().map(|(t, e)| (t.to_owned(), e)));
+    let (said, error) = notice.unwrap();
+    assert!(!error && said.contains("List all orders"), "{said}");
+    f.refresh_git(cx);
+    let repo = butter_core::git::Repo::discover(&f.root).unwrap();
+    assert_eq!(repo.last_message().unwrap(), "List all orders");
+    let status = repo.status().unwrap();
+    let left: Vec<_> = status.changes.iter().map(|c| c.path.clone()).collect();
+    assert_eq!(left, [PathBuf::from("notes.txt")]);
+    assert_eq!(cx.read_entity(&message, |m, _| m.value().to_string()), "");
+
+    // Amending starts from the last message, and unticking puts back what
+    // was typed.
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.set_amend(true, window, cx)));
+    assert_eq!(
+        cx.read_entity(&message, |m, _| m.value().to_string()),
+        "List all orders"
+    );
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.set_amend(false, window, cx)));
+    assert_eq!(cx.read_entity(&message, |m, _| m.value().to_string()), "");
+
+    // A file never committed is deleted after asking.
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.discard(Path::new("notes.txt"), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(f.root.join("notes.txt").exists(), "asks first");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!f.root.join("notes.txt").exists());
+
+    // Every command the panel ran is in its log.
+    let logged = cx.read_entity(&panel, |p, _| p.logged());
+    for command in [
+        "git apply --whitespace=nowarn --cached -",
+        "git commit --cleanup=strip -F -",
+        "git clean -f -q -- notes.txt",
+    ] {
+        assert!(
+            logged.iter().any(|c| c == command),
+            "{command} not in {logged:#?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_git_panel_resolves_a_conflicted_request_field_by_field(cx: &mut TestAppContext) {
+    use butter_core::git::Side;
+    use butter_core::git::merge::Field;
+
+    let (f, cx) = open(TabMode::Tabs, cx);
+    commit_all(&f.root);
+    let first = f.read(LIST);
+    git(&f.root, &["checkout", "-q", "-b", "other"]);
+    fs::write(
+        f.root.join(LIST),
+        first.replace("status=open", "status=closed"),
+    )
+    .unwrap();
+    git(&f.root, &["commit", "-q", "-am", "Closed"]);
+    git(&f.root, &["checkout", "-q", "main"]);
+    fs::write(
+        f.root.join(LIST),
+        first.replace("method = \"GET\"", "method = \"POST\""),
+    )
+    .unwrap();
+    git(&f.root, &["commit", "-q", "-am", "Post"]);
+    let merge = std::process::Command::new("git")
+        .args(["merge", "-q", "other"])
+        .current_dir(&f.root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "the lines are next to each other");
+
+    let panel = f.open_git_panel(cx);
+    let view = cx
+        .read_entity(&panel, |p, _| p.conflict())
+        .expect("the conflict is shown");
+    let choices = cx.read_entity(&view, |v, _| v.choices());
+    assert_eq!(
+        choices,
+        Some(vec![
+            (Field::Method, Side::Ours),
+            (Field::Url, Side::Theirs)
+        ])
+    );
+    cx.update(|_, cx| view.update(cx, crate::conflict_view::ConflictView::save_fields));
+    cx.run_until_parked();
+    f.refresh_git(cx);
+    let text = f.read(LIST);
+    assert!(
+        text.contains("POST") && text.contains("status=closed"),
+        "{text}"
+    );
+    assert!(
+        text.starts_with("# Open orders"),
+        "our layout stays: {text}"
+    );
+
+    // The merge's own message is ready; committing finishes it.
+    let message = cx.read_entity(&panel, |p, _| p.message());
+    let typed = cx.read_entity(&message, |m, _| m.value().to_string());
+    assert!(typed.starts_with("Merge branch 'other'"), "{typed}");
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.commit(window, cx)));
+    cx.run_until_parked();
+    let repo = butter_core::git::Repo::discover(&f.root).unwrap();
+    assert_eq!(repo.status().unwrap().operation, None);
+}
+
+#[gpui::test]
+fn git_s_questions_are_asked_in_a_dialog_and_never_kept(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    commit_all(&f.root);
+    let panel = f.open_git_panel(cx);
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    cx.update(|window, cx| {
+        panel.update(cx, |_, cx| {
+            crate::git_panel::GitPanel::ask(
+                "Password for 'https://ada@example.test': ",
+                tx,
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_input("hunter2");
+    let ok = cx.debug_bounds("askpass-ok").map(|b| b.center());
+    cx.simulate_click(ok.expect("no OK button"), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv(), Ok(Some("hunter2".to_owned())));
+
+    // Closing the dialog any way declines, so Git doesn't wait.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    cx.update(|window, cx| {
+        panel.update(cx, |_, cx| {
+            crate::git_panel::GitPanel::ask(
+                "Username for 'https://example.test': ",
+                tx,
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update(gpui_component::WindowExt::close_dialog);
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv(), Ok(None));
 }

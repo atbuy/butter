@@ -508,10 +508,8 @@ fn git_marks_changed_files_and_the_folders_holding_them(cx: &mut TestAppContext)
     files.insert(PathBuf::from("health.butter"), FileState::New);
     let git = Status {
         branch: Branch::Named("main".into()),
-        upstream: None,
-        ahead: 0,
-        behind: 0,
         files,
+        ..Status::default()
     };
     cx.update(|_, cx| {
         sidebar.update(cx, |s, cx| s.set_git_status(Some(Arc::new(git)), cx));

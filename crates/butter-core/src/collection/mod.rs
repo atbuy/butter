@@ -54,6 +54,19 @@ pub fn read_request(path: &Path, text: &str) -> Result<Request, FileError> {
     RequestFile::unsaved(path.to_path_buf(), text).map(|file| file.request())
 }
 
+/// The text of the file at `path` once it holds `request`, starting from
+/// `text`: only the parts that differ are rewritten, as saving does.
+/// Scripts kept in files beside a `.butter` file aren't written.
+///
+/// # Errors
+///
+/// Returns why `text` can't be read.
+pub fn write_request(path: &Path, text: &str, request: &Request) -> Result<String, FileError> {
+    let mut file = RequestFile::unsaved(path.to_path_buf(), text)?;
+    file.set_request(request);
+    Ok(file.text())
+}
+
 pub use env_file::EnvironmentFile;
 pub use request_file::{FileError, RequestFile};
 pub use settings_file::SettingsFile;

@@ -135,6 +135,11 @@ impl RequestFile {
         &self.path
     }
 
+    /// The file's text as it stands, unsaved edits included.
+    pub(super) fn text(&self) -> String {
+        self.doc.to_string()
+    }
+
     /// The request as it currently stands, including unsaved edits.
     ///
     /// Scripts of a `.butter` request live in their own files and are not
