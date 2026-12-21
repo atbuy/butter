@@ -1,0 +1,338 @@
+//! Importing a newer version of an API description into the collection
+//! made from it.
+//!
+//! Requests are matched to operations by method and path shape
+//! ([`operation_key`]). Operations with no request yet are added, in the
+//! folder of their tag when it is there. Requests are never rewritten: the
+//! user's edits stay. Those whose operation gained parameters, body fields
+//! or another body type are listed for review, as are requests whose
+//! operation is gone.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::add::{Added, Synced};
+use super::{Collection, EditError, Node};
+use crate::import::{Import, Item, Level, Report, operation_key};
+use crate::model::{Body, Request};
+use crate::secrets::SecretStore;
+
+/// A request already in the collection.
+struct Existing<'a> {
+    request: &'a Request,
+    path: &'a Path,
+    /// The name of the folder it is in, if any.
+    folder: Option<&'a str>,
+    /// Where the report says it is: `folder / name`, from where the update
+    /// starts.
+    place: String,
+}
+
+impl Collection {
+    /// Imports `import` into `dir` as an update of what an earlier import
+    /// of the same description made there. `None` when nothing in `dir`
+    /// matches its operations: it is a first import.
+    pub(super) fn sync_import(
+        &self,
+        dir: &Path,
+        import: &Import,
+        store: &dyn SecretStore,
+    ) -> Result<Option<Added>, EditError> {
+        let incoming = incoming(&import.items);
+        let Some(root) = self.sync_root(dir, &incoming) else {
+            return Ok(None);
+        };
+        let dir = root.as_path();
+        let existing = self.existing(dir);
+        let mut report = Report::default();
+        let mut unchanged = 0;
+        let mut review = 0;
+        for (_, request) in &incoming {
+            if let Some(current) = existing.get(&key(request)) {
+                let changes = changes(current.request, request);
+                if changes.is_empty() {
+                    unchanged += 1;
+                } else {
+                    review += 1;
+                    report.add(
+                        Level::Changed,
+                        format!(
+                            "The description now has {}: the request is kept as it is, for you to review.",
+                            changes.join(", ")
+                        ),
+                        &current.place,
+                    );
+                }
+            }
+        }
+        let wanted: HashSet<String> = incoming.iter().map(|(_, r)| key(r)).collect();
+        let mut gone: Vec<&Existing<'_>> = existing
+            .iter()
+            .filter(|(k, e)| !wanted.contains(*k) && e.request.url.starts_with("{{baseUrl}}"))
+            .map(|(_, e)| e)
+            .collect();
+        gone.sort_by(|a, b| a.place.cmp(&b.place));
+        for request in gone {
+            report.add(
+                Level::Changed,
+                "The description no longer has this operation: the request is kept as it is.",
+                &request.place,
+            );
+        }
+
+        let (plan, added_places) = self.plan(dir, &import.items, &existing);
+        // The import's notes about what is added.
+        for note in import.report.notes() {
+            for place in note.places.iter().filter(|p| added_places.contains(*p)) {
+                report.add(note.level, note.message.clone(), place);
+            }
+        }
+        let mut added = Added::default();
+        for (target, items) in plan {
+            match self.add_items(&target, &items) {
+                Ok(paths) => added.paths.extend(paths),
+                Err(err) => {
+                    for path in &added.paths {
+                        let full = self.root.join(path);
+                        let _ = fs::remove_dir_all(&full).or_else(|_| fs::remove_file(&full));
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        for environment in &import.environments {
+            let taken = self
+                .environments
+                .iter()
+                .any(|e| e.name.eq_ignore_ascii_case(&environment.name));
+            if taken {
+                report.add(
+                    Level::Skipped,
+                    format!(
+                        "The environment {} is already there and is kept as it is.",
+                        environment.name
+                    ),
+                    "",
+                );
+                continue;
+            }
+            let (name, unstored) = self.add_environment(environment, store)?;
+            added.environments.push(name);
+            added.unstored.extend(unstored);
+        }
+        added.sync = Some(Synced {
+            added: added_places.len(),
+            unchanged,
+            review,
+            report,
+        });
+        Ok(Some(added))
+    }
+
+    /// Where an earlier import of these operations put them, inside `dir`:
+    /// the folder that holds their tag folders (or them). `None` when no
+    /// request there matches.
+    fn sync_root(&self, dir: &Path, incoming: &[(Option<&str>, &Request)]) -> Option<PathBuf> {
+        let existing = self.existing(dir);
+        let mut counts: HashMap<PathBuf, usize> = HashMap::new();
+        for (folder, request) in incoming {
+            let Some(found) = existing.get(&key(request)) else {
+                continue;
+            };
+            let parent = found.path.parent().unwrap_or(Path::new(""));
+            let root = if folder.is_some() && found.folder == *folder {
+                parent.parent().unwrap_or(Path::new(""))
+            } else {
+                parent
+            };
+            *counts.entry(root.to_path_buf()).or_default() += 1;
+        }
+        counts
+            .into_iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+            .map(|(root, _)| root)
+    }
+
+    /// The requests under `dir`, by operation key, with their places.
+    fn existing(&self, dir: &Path) -> HashMap<String, Existing<'_>> {
+        let mut out = HashMap::new();
+        for (parents, entry) in self.requests() {
+            if !entry.path.starts_with(dir) {
+                continue;
+            }
+            let mut names: Vec<&str> = parents
+                .iter()
+                .filter(|f| f.path.starts_with(dir) && f.path != dir)
+                .map(|f| f.name.as_str())
+                .collect();
+            names.push(&entry.request.name);
+            out.entry(key(&entry.request)).or_insert(Existing {
+                request: &entry.request,
+                path: &entry.path,
+                folder: parents.last().map(|f| f.name.as_str()),
+                place: names.join(" / "),
+            });
+        }
+        out
+    }
+
+    /// What to write where: new requests into the folder of their tag when
+    /// `dir` has it, otherwise a new folder holding them. Also the places
+    /// (as the import's notes name them) of what is added.
+    fn plan(
+        &self,
+        dir: &Path,
+        items: &[Item],
+        existing: &HashMap<String, Existing<'_>>,
+    ) -> (Vec<(PathBuf, Vec<Item>)>, HashSet<String>) {
+        let is_new = |item: &Item| match item {
+            Item::Request(r) => !existing.contains_key(&key(r)),
+            Item::Folder { .. } => true,
+        };
+        let mut plan: Vec<(PathBuf, Vec<Item>)> = Vec::new();
+        let mut places = HashSet::new();
+        let mut top = Vec::new();
+        for item in items {
+            match item {
+                Item::Request(r) if is_new(item) => {
+                    places.insert(r.name.clone());
+                    top.push(item.clone());
+                }
+                Item::Request(_) => {}
+                Item::Folder {
+                    name,
+                    defaults,
+                    items,
+                } => {
+                    let new: Vec<Item> = items.iter().filter(|i| is_new(i)).cloned().collect();
+                    if new.is_empty() {
+                        continue;
+                    }
+                    places.extend(new.iter().map(|i| format!("{name} / {}", i.name())));
+                    let folder =
+                        self.items_in(dir)
+                            .unwrap_or_default()
+                            .iter()
+                            .find_map(|n| match n {
+                                Node::Folder(f) if f.name == *name => Some(f.path.clone()),
+                                _ => None,
+                            });
+                    match folder {
+                        Some(path) => plan.push((path, new)),
+                        None => top.push(Item::Folder {
+                            name: name.clone(),
+                            defaults: defaults.clone(),
+                            items: new,
+                        }),
+                    }
+                }
+            }
+        }
+        if !top.is_empty() {
+            plan.push((dir.to_path_buf(), top));
+        }
+        (plan, places)
+    }
+}
+
+fn key(request: &Request) -> String {
+    let method = request.method.map_or("GET", |m| m.as_str());
+    operation_key(method, &request.url)
+}
+
+/// Every request of the import, with the folder it is in.
+fn incoming(items: &[Item]) -> Vec<(Option<&str>, &Request)> {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Item::Request(r) => out.push((None, &**r)),
+            Item::Folder { name, items, .. } => {
+                out.extend(
+                    incoming(items)
+                        .into_iter()
+                        .map(|(_, r)| (Some(name.as_str()), r)),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// What the operation now has that the request doesn't, in words.
+fn changes(current: &Request, incoming: &Request) -> Vec<String> {
+    let mut out = Vec::new();
+    let names = |list: &[crate::model::KeyValue]| -> Vec<String> {
+        list.iter().map(|p| p.name.to_ascii_lowercase()).collect()
+    };
+    let has = names(&current.path_params);
+    let wanted = names(&incoming.path_params);
+    if has != wanted {
+        out.push(format!(
+            "the path parameters {}",
+            incoming
+                .path_params
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let has = names(&current.query);
+    for p in &incoming.query {
+        if !has.contains(&p.name.to_ascii_lowercase()) {
+            out.push(format!("the query parameter {}", p.name));
+        }
+    }
+    let has = names(&current.headers);
+    for h in &incoming.headers {
+        if !has.contains(&h.name.to_ascii_lowercase()) {
+            out.push(format!("the header {}", h.name));
+        }
+    }
+    match (&current.body, &incoming.body) {
+        (_, Body::None) => {}
+        (Body::Json(a), Body::Json(b)) => {
+            let fields = |text: &str| -> Option<Vec<String>> {
+                match serde_json::from_str::<serde_json::Value>(text).ok()? {
+                    serde_json::Value::Object(map) => Some(map.keys().cloned().collect()),
+                    _ => None,
+                }
+            };
+            if let (Some(has), Some(wanted)) = (fields(a), fields(b)) {
+                for field in wanted.iter().filter(|f| !has.contains(f)) {
+                    out.push(format!("the body field {field}"));
+                }
+            }
+        }
+        (a, b) if std::mem::discriminant(a) != std::mem::discriminant(b) => {
+            out.push(format!("a {} body", body_kind(b)));
+        }
+        (Body::Form(a), Body::Form(b)) => {
+            let has = names(a);
+            for p in b
+                .iter()
+                .filter(|p| !has.contains(&p.name.to_ascii_lowercase()))
+            {
+                out.push(format!("the form field {}", p.name));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn body_kind(body: &Body) -> &'static str {
+    match body {
+        Body::None => "empty",
+        Body::Json(_) => "JSON",
+        Body::Text(_) => "text",
+        Body::Xml(_) => "XML",
+        Body::Sparql(_) => "SPARQL",
+        Body::Form(_) => "form",
+        Body::Multipart(_) => "multipart form",
+        Body::GraphQl { .. } => "GraphQL",
+        Body::File(_) => "file",
+        Body::Unknown(_) => "other",
+    }
+}

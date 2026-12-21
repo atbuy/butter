@@ -9,7 +9,7 @@ use super::request_file::RequestFile;
 use super::{Collection, EditError, EnvironmentFile, Format, SettingsFile};
 use crate::bru::{Block, Document};
 use crate::butter;
-use crate::import::{Import, Item};
+use crate::import::{Import, Item, Report, Source};
 use crate::model::{Auth, Defaults, Environment, Request};
 use crate::secrets::{self, SecretError, SecretStore};
 
@@ -27,6 +27,24 @@ pub struct Added {
     /// Secret values that couldn't be stored: (environment, variable, why).
     /// Their names are in the environment's file all the same.
     pub unstored: Unstored,
+    /// Set when the import updated what an earlier import of the same API
+    /// description made: only new operations were added.
+    pub sync: Option<Synced>,
+}
+
+/// How an update from a newer API description went.
+#[derive(Debug, Default)]
+pub struct Synced {
+    /// Requests added for new operations.
+    pub added: usize,
+    /// Requests already there that match their operation.
+    pub unchanged: usize,
+    /// Requests already there whose operation changed: listed in the
+    /// report to review.
+    pub review: usize,
+    /// Requests to review, operations no longer described, and the
+    /// import's own notes about what was added.
+    pub report: Report,
 }
 
 /// Where an import's own settings go.
@@ -45,6 +63,9 @@ impl Collection {
     /// `settings` says, and its environments. Secret values go to `store`,
     /// never into files.
     ///
+    /// An API description imported where an earlier import of it put its
+    /// requests updates them instead: see [`Synced`].
+    ///
     /// If a file can't be written, what was already made is removed again.
     ///
     /// # Errors
@@ -58,6 +79,11 @@ impl Collection {
         settings: ImportSettings,
         store: &dyn SecretStore,
     ) -> Result<Added, EditError> {
+        if settings == ImportSettings::Folder && matches!(import.source, Source::OpenApi { .. }) {
+            if let Some(added) = self.sync_import(dir, import, store)? {
+                return Ok(added);
+            }
+        }
         let defaults = import.defaults.clone().unwrap_or_default();
         let wrap = settings == ImportSettings::Folder
             && !import.items.is_empty()
@@ -119,7 +145,7 @@ impl Collection {
 
     /// Writes an environment under a free name, its secret values in
     /// `store`.
-    fn add_environment(
+    pub(super) fn add_environment(
         &self,
         environment: &Environment,
         store: &dyn SecretStore,

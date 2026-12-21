@@ -1,12 +1,13 @@
 //! `butter import`: cURL commands, HAR files, and other clients' collection,
 //! environment and workspace exports into a collection.
 
+use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use anstream::println;
 use butter_core::collection::{Added, Collection, Format as FileKind, ImportSettings};
-use butter_core::import::{self, Import, Item, Level, Note, Options};
+use butter_core::import::{self, Import, Item, Level, Note, Options, Report};
 use butter_core::secrets;
 use serde_json::{Value, json};
 
@@ -57,8 +58,9 @@ pub fn import(args: &ImportArgs) -> Outcome {
         }
     };
 
+    let report = report_of(&imported, &written);
     if let Some(path) = &args.report {
-        if let Err(err) = std::fs::write(path, imported.report.to_text()) {
+        if let Err(err) = std::fs::write(path, report.to_text()) {
             usage_error(&format!(
                 "can't write the report to {}: {err}",
                 path.display()
@@ -71,7 +73,7 @@ pub fn import(args: &ImportArgs) -> Outcome {
         Format::Pretty => print_pretty(args, &destination, &imported, &written),
         Format::Json => print_json(args, &destination, &imported, &written),
     }
-    if imported.report.is_complete() {
+    if report.is_complete() {
         Outcome::Passed
     } else {
         Outcome::Failed
@@ -287,7 +289,35 @@ fn summary(imported: &Import) -> String {
     parts.join(" and ")
 }
 
+/// The notes that matter for what was done: an update's own, or the
+/// import's.
+fn report_of<'a>(imported: &'a Import, added: &'a Added) -> &'a Report {
+    added.sync.as_ref().map_or(&imported.report, |s| &s.report)
+}
+
 fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import, added: &Added) {
+    if let Some(synced) = &added.sync {
+        let new = if synced.added == 0 {
+            "nothing new".to_owned()
+        } else {
+            format!("{} added", plural(synced.added, "request", "requests"))
+        };
+        let mut there = format!(
+            "{} already there",
+            plural(synced.unchanged + synced.review, "request", "requests")
+        );
+        if synced.review > 0 {
+            let _ = write!(there, ", {} to review", synced.review);
+        }
+        println!(
+            "Updated {TITLE}{}{TITLE:#} from {} {}: {BOLD}{new}{BOLD:#}; {there}",
+            where_to(args, destination),
+            imported.source.article(),
+            imported.source,
+        );
+        print_notes(report_of(imported, added));
+        return;
+    }
     let what = summary(imported);
     let verb = if args.dry_run {
         "Would import"
@@ -295,7 +325,8 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import,
         "Imported"
     };
     println!(
-        "{verb} {BOLD}{what}{BOLD:#} from a {} into {TITLE}{}{TITLE:#}",
+        "{verb} {BOLD}{what}{BOLD:#} from {} {} into {TITLE}{}{TITLE:#}",
+        imported.source.article(),
         imported.source,
         where_to(args, destination)
     );
@@ -322,7 +353,11 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import,
     for (environment, variable, err) in &added.unstored {
         println!("{FAIL}The secret {variable} of {environment} couldn't be stored: {err}{FAIL:#}");
     }
-    let notes = imported.report.notes();
+    print_notes(&imported.report);
+}
+
+fn print_notes(report: &Report) {
+    let notes = report.notes();
     if notes.is_empty() {
         return;
     }
@@ -391,8 +426,8 @@ fn print_json(args: &ImportArgs, destination: &Destination, imported: &Import, a
         }
         Destination::New { root, name } => (root.clone(), name.trim().to_owned(), true),
     };
-    let notes: Vec<Value> = imported
-        .report
+    let report = report_of(imported, added);
+    let notes: Vec<Value> = report
         .notes()
         .into_iter()
         .map(|n| {
@@ -428,7 +463,12 @@ fn print_json(args: &ImportArgs, destination: &Destination, imported: &Import, a
                 "error": err.to_string(),
             }))
             .collect::<Vec<_>>(),
-        "complete": imported.report.is_complete(),
+        "update": added.sync.as_ref().map(|s| json!({
+            "added": s.added,
+            "unchanged": s.unchanged,
+            "review": s.review,
+        })),
+        "complete": report.is_complete(),
         "notes": notes,
     });
     println!("{value:#}");

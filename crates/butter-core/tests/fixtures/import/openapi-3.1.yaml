@@ -1,0 +1,179 @@
+openapi: 3.1.0
+info:
+  title: Shop API
+  version: 2.3.0
+  description: Orders and users of the shop.
+servers:
+  - url: https://api.shop.example.test/v2
+    description: Production
+  - url: https://{region}.staging.shop.example.test/v2
+    description: Staging
+    variables:
+      region:
+        default: eu
+        enum: [eu, us]
+security:
+  - bearerAuth: []
+tags:
+  - name: users
+    description: People with an account.
+  - name: orders
+paths:
+  /orders:
+    post:
+      tags: [orders]
+      summary: Create an order
+      operationId: createOrder
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewOrder'
+          application/xml:
+            schema:
+              $ref: '#/components/schemas/NewOrder'
+    get:
+      tags: [orders]
+      operationId: listOrders
+      description: Newest first.
+      parameters:
+        - name: status
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [open, shipped]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+        - name: tags
+          in: query
+          example: [a, b]
+          schema:
+            type: array
+            items: { type: string }
+        - name: Accept
+          in: header
+          schema: { type: string }
+  /users/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema: { type: integer, example: 42 }
+    get:
+      tags: [users]
+      summary: Get a user.
+      security: []
+      parameters:
+        - name: session
+          in: cookie
+          schema: { type: string, example: abc }
+    patch:
+      tags: [users]
+      summary: Update a user
+      deprecated: true
+      security:
+        - apiKey: []
+      requestBody:
+        content:
+          application/merge-patch+json:
+            examples:
+              rename:
+                value: { name: Ada }
+  /users/{userId}/avatar:
+    put:
+      tags: [users]
+      summary: Upload an avatar
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                caption: { type: string, example: Me }
+                image: { type: string, format: binary }
+  /files/{name}.json:
+    get:
+      summary: Download a file
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+  /login:
+    post:
+      summary: Log in
+      security:
+        - oauth: [read, write]
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                user: { type: string, example: ada }
+                remember: { type: boolean }
+  /reports:
+    post:
+      tags: [orders]
+      summary: Import a report
+      requestBody:
+        content:
+          text/csv:
+            schema: { type: string }
+            example: "id,total\n1,10\n"
+components:
+  parameters:
+    Trace:
+      name: X-Trace
+      in: header
+      required: true
+      schema: { type: string, example: on }
+  schemas:
+    NewOrder:
+      type: object
+      required: [items]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Item'
+        note:
+          type: [string, 'null']
+        placed:
+          type: string
+          format: date-time
+    Item:
+      allOf:
+        - type: object
+          properties:
+            sku: { type: string, example: SKU-1 }
+        - type: object
+          properties:
+            quantity: { type: integer, minimum: 1 }
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+    oauth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.shop.example.test/token
+          scopes:
+            read: Read
+            write: Write

@@ -1,0 +1,62 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Legacy Store", "version": "1.0.0" },
+  "host": "store.example.test",
+  "basePath": "/v1",
+  "schemes": ["https", "http"],
+  "consumes": ["application/json"],
+  "securityDefinitions": {
+    "basicAuth": { "type": "basic" },
+    "key": { "type": "apiKey", "in": "query", "name": "api_key" }
+  },
+  "security": [{ "key": [] }],
+  "paths": {
+    "/items/{id}": {
+      "get": {
+        "summary": "Get an item",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "type": "integer", "x-example": 7 },
+          { "name": "expand", "in": "query", "type": "boolean", "default": false }
+        ]
+      },
+      "put": {
+        "summary": "Replace an item",
+        "security": [{ "basicAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "type": "integer" },
+          { "name": "body", "in": "body", "schema": { "$ref": "#/definitions/Item" } }
+        ]
+      }
+    },
+    "/items/{id}/photo": {
+      "post": {
+        "summary": "Add a photo",
+        "consumes": ["multipart/form-data"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "type": "integer" },
+          { "name": "title", "in": "formData", "type": "string", "default": "Front" },
+          { "name": "file", "in": "formData", "type": "file", "required": true }
+        ]
+      }
+    },
+    "/search": {
+      "post": {
+        "summary": "Search",
+        "consumes": ["application/x-www-form-urlencoded"],
+        "parameters": [
+          { "name": "q", "in": "formData", "type": "string", "required": true, "x-example": "lamp" },
+          { "name": "page", "in": "formData", "type": "integer" }
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "Item": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "example": "Lamp" },
+        "price": { "type": "number" }
+      }
+    }
+  }
+}

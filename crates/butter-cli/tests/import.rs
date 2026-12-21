@@ -399,3 +399,62 @@ fn an_imported_workspace_runs_with_its_secret() {
         "{echo}"
     );
 }
+
+#[test]
+fn an_api_description_and_then_a_newer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = fixture("openapi-3.1.yaml");
+    let out = butter(dir.path(), &["import", &spec, "--color", "never"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.starts_with("Imported 8 requests in 4 folders and 2 environments from an OpenAPI 3.1 description into the new collection shop-api/ (.butter files)\n"),
+        "{stdout}"
+    );
+    let env =
+        fs::read_to_string(dir.path().join("shop-api/environments/Production.butter")).unwrap();
+    assert!(env.contains("https://api.shop.example.test/v2"), "{env}");
+
+    let newer = fs::read_to_string(&spec).unwrap().replace(
+        "  /login:\n",
+        "  /ping:\n    get:\n      summary: Ping\n  /login:\n",
+    );
+    fs::write(dir.path().join("newer.yaml"), newer).unwrap();
+    let out = butter(
+        dir.path(),
+        &[
+            "import",
+            "newer.yaml",
+            "--into",
+            "shop-api",
+            "--output",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        json["update"],
+        serde_json::json!({ "added": 1, "unchanged": 8, "review": 0 })
+    );
+    assert_eq!(json["written"], serde_json::json!(["ping"]));
+    assert!(dir.path().join("shop-api/ping/ping.butter").is_file());
+}
+
+#[test]
+fn a_description_that_cant_be_read_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("api.yaml"),
+        "openapi: 3.0.1\npaths:\n  a: [\n",
+    )
+    .unwrap();
+    let out = butter(dir.path(), &["import", "api.yaml"], None);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("api.yaml: can't read the OpenAPI 3.0 description:"),
+        "{stderr}"
+    );
+}

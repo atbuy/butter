@@ -85,6 +85,7 @@ const IMPORT_EXAMPLES: &str = "\
 Examples:
   butter import shop.json dev.json prod.json
   butter import workspace.yaml --into apis/shop --format bru
+  butter import openapi.yaml --into apis/shop
   butter import session.har --type fetch --host api.shop.test
   butter import session.har --into shop/recorded --dry-run
   pbpaste | butter import - --into my-api
@@ -104,6 +105,12 @@ What is read (each file is recognised by what it holds):
   Workspace exports version 4 (JSON or YAML) and 5 (YAML): folders,
                     requests, the base environment as the collection's
                     variables, and the other environments.
+  API descriptions  OpenAPI 3.0 and 3.1, Swagger 2.0: a request per
+                    operation, in a folder per tag, with examples or bodies
+                    made from the schemas. Each server becomes an
+                    environment with its baseUrl, and the security schemes
+                    the collection's auth, with credentials as secrets to
+                    fill in. Only references inside the file are followed.
 
 Where it goes:
   --into names a collection, or one of its folders, to add the requests to,
@@ -112,6 +119,13 @@ Where it goes:
   or the file. Added to an existing collection, an imported collection gets
   a folder of its own, holding its settings. Values marked secret go to the
   collection's secret store, never into its files.
+
+Updating from an API description:
+  Import a newer version where the first one went (--into the collection, or
+  the folder it made) and only operations with no request yet are added. The
+  requests already there are kept as they are, edits included; those whose
+  operation gained parameters or body fields, and those whose operation is
+  gone, are listed to review.
 
 The report:
   not imported        something the source meant to send has no place in Butter
@@ -128,7 +142,7 @@ Exit codes:
 #[derive(Debug, Args)]
 struct ImportArgs {
     /// The files to import, or - for standard input: cURL commands, a HAR file, a
-    /// collection file with its environment files, or a workspace export
+    /// collection file with its environment files, a workspace export, or an OpenAPI or Swagger description
     #[arg(required = true, value_name = "FILE")]
     sources: Vec<PathBuf>,
 

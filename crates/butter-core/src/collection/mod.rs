@@ -18,6 +18,7 @@ mod env_file;
 mod environments;
 pub(crate) mod request_file;
 mod settings_file;
+mod sync;
 
 use std::fmt;
 use std::fs;
@@ -26,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-pub use add::{Added, ImportSettings};
+pub use add::{Added, ImportSettings, Synced};
 pub use edit::{EditError, Kind, file_stem};
 
 /// Reads a request from `.butter` text, as [`crate::butter::write::request`]

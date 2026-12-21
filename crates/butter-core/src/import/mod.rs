@@ -23,6 +23,7 @@ mod collection_v2;
 mod convert;
 pub mod curl;
 pub mod har;
+mod openapi;
 mod shell;
 mod structured;
 mod workspace;
@@ -30,6 +31,7 @@ mod workspace;
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub use openapi::operation_key;
 pub use shell::Dialect;
 
 use crate::model::{Defaults, Environment, Request};
@@ -48,8 +50,20 @@ pub enum Source {
     Environment,
     /// A workspace export, version 4 (JSON or YAML) or 5 (YAML).
     Workspace { version: u8 },
+    /// An API description: OpenAPI 3.x, or Swagger 2.0 (`major` 2).
+    OpenApi { major: u8, minor: u8 },
     /// Several files read together.
     Several,
+}
+
+impl Source {
+    /// "a" or "an", as said before the source's name.
+    pub fn article(self) -> &'static str {
+        match self {
+            Source::OpenApi { major, .. } if major != 2 => "an",
+            _ => "a",
+        }
+    }
 }
 
 impl fmt::Display for Source {
@@ -60,6 +74,8 @@ impl fmt::Display for Source {
             Source::Collection { minor } => write!(f, "collection file (format 2.{minor})"),
             Source::Environment => f.write_str("environment file"),
             Source::Workspace { version } => write!(f, "workspace export (version {version})"),
+            Source::OpenApi { major: 2, minor } => write!(f, "Swagger 2.{minor} description"),
+            Source::OpenApi { major, minor } => write!(f, "OpenAPI {major}.{minor} description"),
             Source::Several => f.write_str("set of files"),
         }
     }
@@ -203,7 +219,7 @@ impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ImportError::NotRecognized => f.write_str(
-                "this isn't something Butter can import: expected a cURL command, a HAR file, or a collection, environment or workspace export",
+                "this isn't something Butter can import: expected a cURL command, a HAR file, an OpenAPI or Swagger description, or a collection, environment or workspace export",
             ),
             ImportError::Invalid { source, message } => {
                 write!(f, "can't read the {source}: {message}")
@@ -229,9 +245,11 @@ pub fn detect(text: &str) -> Option<Source> {
             return Some(Source::Har);
         }
     }
-    structured::parse(trimmed)
-        .ok()
-        .and_then(|value| structured::classify(&value))
+    match structured::parse(trimmed) {
+        Ok(value) => structured::classify(&value),
+        // Told by its first lines, so the reading error can be shown.
+        Err(_) => openapi::sniff(trimmed),
+    }
 }
 
 /// Reads `text`, whatever it is.
@@ -253,6 +271,11 @@ pub fn read(text: &str, options: &Options) -> Result<Import, ImportError> {
             let value = structured::parse(text.trim_start_matches('\u{feff}'))
                 .map_err(|message| ImportError::Invalid { source, message })?;
             workspace::read(&value, source)
+        }
+        Some(source @ Source::OpenApi { .. }) => {
+            let value = structured::parse(text.trim_start_matches('\u{feff}'))
+                .map_err(|message| ImportError::Invalid { source, message })?;
+            openapi::read(&value, source)
         }
         Some(Source::Several) | None => Err(ImportError::NotRecognized),
     }

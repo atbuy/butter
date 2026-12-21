@@ -23,7 +23,7 @@ Butter is a desktop app and command-line tool for building, sending and testing 
 - **Scripts and tests.** JavaScript, or Python using whichever interpreter you choose.
 - **Keyboard first.** Shortcuts you can change by pressing the new keys, a command palette, Vim keys in the editors, and a choice of tabs, a preview tab, or no tabs at all.
 - **Themes.** Butter, Slate, Sage and Plum, each in light and dark. Add your own as a JSON file in `~/.config/butter/themes`, giving only the colours you want to change.
-- **Command line.** `butter run` runs a collection and its tests, for use in CI. `butter import` brings in cURL commands, HAR files, and collections, environments and workspaces exported from other API clients, and exits with an error when something couldn't be carried over.
+- **Command line.** `butter run` runs a collection and its tests, for use in CI. `butter import` brings in cURL commands, HAR files, OpenAPI and Swagger descriptions, and collections, environments and workspaces exported from other API clients, and exits with an error when something couldn't be carried over. Importing a newer version of an API description adds its new operations and keeps your edits.
 
 ## Install
 

@@ -271,6 +271,9 @@ fn from_yaml(yaml: Yaml) -> Value {
 
 /// Which export `value` is, by its shape alone.
 pub(super) fn classify(value: &Value) -> Option<Source> {
+    if let Some(source) = super::openapi::classify(value) {
+        return Some(source);
+    }
     // A workspace export, version 4: `_type: export` and a format number.
     if value.str("_type") == Some("export") {
         let version = value.text("__export_format").parse().unwrap_or(0);

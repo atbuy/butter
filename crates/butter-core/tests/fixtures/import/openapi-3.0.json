@@ -1,0 +1,40 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Pets", "version": "1" },
+  "servers": [{ "url": "/api/v3" }],
+  "paths": {
+    "/pets": {
+      "get": {
+        "operationId": "listPets",
+        "responses": { "200": { "description": "ok" } }
+      },
+      "post": {
+        "operationId": "addPet",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/Pet" } }
+          }
+        }
+      }
+    },
+    "/pets/{petId}/owner": {
+      "get": {
+        "parameters": [
+          { "name": "petId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "$ref": "common.yaml#/components/parameters/Locale" }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Pet": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "example": "Rex" },
+          "parent": { "$ref": "#/components/schemas/Pet" }
+        }
+      }
+    }
+  }
+}

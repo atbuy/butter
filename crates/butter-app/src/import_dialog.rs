@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use butter_core::collection::{Collection, Format, ImportSettings, file_stem};
+use butter_core::collection::{Collection, Format, ImportSettings, Synced, file_stem};
 use butter_core::import::har::{self, Kind};
 use butter_core::import::{self, Import, ImportError, Level, Options, Report, Source};
 use butter_core::secrets::{self, SecretStore};
@@ -171,6 +171,8 @@ enum Stage {
         /// What went wrong after the files were written: secrets that
         /// couldn't be stored, environments that got another name.
         warnings: Vec<String>,
+        /// The import's notes, or an update's.
+        report: Report,
         finished: Finished,
     },
 }
@@ -390,7 +392,7 @@ impl ImportForm {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(added) => {
+                    Ok(mut added) => {
                         let show = added
                             .paths
                             .first()
@@ -398,12 +400,21 @@ impl ImportForm {
                             .filter(|p| counts == (1, 0) && p.is_file());
                         let finished = Finished { root, new, show };
                         let warnings = warnings(&imported, &added);
-                        if empty_report && warnings.is_empty() {
+                        if let Some(synced) = added.sync.take() {
+                            // An update always says what it did.
+                            this.stage = Stage::Report {
+                                summary: this.update_summary(&imported, &synced),
+                                warnings,
+                                report: synced.report,
+                                finished,
+                            };
+                        } else if empty_report && warnings.is_empty() {
                             cx.emit(ImportEvent::Finished(finished));
                         } else {
                             this.stage = Stage::Report {
                                 summary: this.summary(&imported),
                                 warnings,
+                                report: imported.report.clone(),
                                 finished,
                             };
                         }
@@ -425,6 +436,30 @@ impl ImportForm {
         }
     }
 
+    fn update_summary(&self, imported: &Import, synced: &Synced) -> String {
+        let name = match &self.destination {
+            Destination::Into { name, .. } => name.as_str(),
+            Destination::New { .. } => "the collection",
+        };
+        let new = if synced.added == 0 {
+            "nothing new".to_owned()
+        } else {
+            format!("{} added", plural(synced.added, "request", "requests"))
+        };
+        let mut there = format!(
+            "{} already there",
+            plural(synced.unchanged + synced.review, "request", "requests")
+        );
+        if synced.review > 0 {
+            let _ = write!(there, ", {} to review", synced.review);
+        }
+        format!(
+            "Updated {name} from {} {}: {new}; {there}.",
+            imported.source.article(),
+            imported.source
+        )
+    }
+
     /// Closes the report.
     pub fn done(&mut self, cx: &mut Context<Self>) {
         if let Stage::Report { finished, .. } = &self.stage {
@@ -433,7 +468,10 @@ impl ImportForm {
     }
 
     fn report(&self) -> Option<&Report> {
-        self.loaded.preview.as_ref().ok().map(|i| &i.report)
+        match &self.stage {
+            Stage::Report { report, .. } => Some(report),
+            Stage::Preview => self.loaded.preview.as_ref().ok().map(|i| &i.report),
+        }
     }
 
     fn save_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -800,8 +838,13 @@ fn found(import: &Import) -> String {
 
 /// Sentences about what went wrong once the files were written.
 fn warnings(imported: &Import, added: &butter_core::collection::Added) -> Vec<String> {
-    let mut out: Vec<String> = imported
-        .environments
+    // An update adds only the environments that aren't there yet.
+    let renamed = if added.sync.is_some() {
+        &[][..]
+    } else {
+        &imported.environments[..]
+    };
+    let mut out: Vec<String> = renamed
         .iter()
         .zip(&added.environments)
         .filter(|(wanted, written)| wanted.name != **written)
@@ -1207,5 +1250,54 @@ mod tests {
             panic!()
         };
         assert_eq!(message, "browser.har is a HAR file: import it on its own.");
+    }
+
+    #[gpui::test]
+    fn a_newer_api_description_updates_the_collection(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shop");
+        Collection::create(&root, "Shop", Format::Butter).unwrap();
+        let spec = std::fs::read_to_string(fixture("openapi-3.1.yaml")).unwrap();
+        let first = import::read(&spec, &Options::default()).unwrap();
+        Collection::open(&root)
+            .unwrap()
+            .add_import(
+                Path::new(""),
+                &first,
+                ImportSettings::Collection,
+                &MemoryStore::new(),
+            )
+            .unwrap();
+        let newer = dir.path().join("newer.yaml");
+        std::fs::write(
+            &newer,
+            spec.replace(
+                "  /login:\n",
+                "  /ping:\n    get:\n      summary: Ping\n  /login:\n",
+            ),
+        )
+        .unwrap();
+        let destination = Destination::Into {
+            root: root.clone(),
+            dir: PathBuf::new(),
+            name: "Shop".to_owned(),
+            format: Format::Butter,
+        };
+        let (f, cx) = form(&newer, destination, cx);
+        cx.update(|_, cx| f.form.update(cx, ImportForm::import));
+        cx.run_until_parked();
+        let (summary, notes) = cx.read_entity(&f.form, |form, _| match &form.stage {
+            Stage::Report {
+                summary, report, ..
+            } => (summary.clone(), report.notes().len()),
+            Stage::Preview => panic!("no report"),
+        });
+        assert_eq!(
+            summary,
+            "Updated Shop from an OpenAPI 3.1 description: 1 request added; 8 requests already there."
+        );
+        // The two environments, already there.
+        assert_eq!(notes, 2);
+        assert!(root.join("ping/ping.butter").is_file());
     }
 }
