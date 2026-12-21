@@ -54,6 +54,9 @@ impl Harness {
                 SidebarEvent::OpenSettings(path) => {
                     this.events.push(format!("settings {}", path.display()));
                 }
+                SidebarEvent::Export(path) => {
+                    this.events.push(format!("export {}", path.display()));
+                }
                 SidebarEvent::CopyAs { path, language } => {
                     this.events
                         .push(format!("copy {} {}", path.display(), language.key()));

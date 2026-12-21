@@ -13,7 +13,7 @@ use super::Source;
 
 /// A JSON or YAML value. Numbers keep their text.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(super) enum Value {
+pub(crate) enum Value {
     #[default]
     Null,
     Bool(bool),
@@ -28,7 +28,7 @@ static NULL: Value = Value::Null;
 impl Value {
     /// The value of `key`, or null when this isn't an object or has no such
     /// key, so lookups can be chained.
-    pub(super) fn get(&self, key: &str) -> &Value {
+    pub(crate) fn get(&self, key: &str) -> &Value {
         match self {
             Value::Object(entries) => entries
                 .iter()
@@ -38,11 +38,11 @@ impl Value {
         }
     }
 
-    pub(super) fn is_null(&self) -> bool {
+    pub(crate) fn is_null(&self) -> bool {
         matches!(self, Value::Null)
     }
 
-    pub(super) fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Value::String(s) => Some(s),
             _ => None,
@@ -50,13 +50,13 @@ impl Value {
     }
 
     /// The string at `key`, if it is one.
-    pub(super) fn str(&self, key: &str) -> Option<&str> {
+    pub(crate) fn str(&self, key: &str) -> Option<&str> {
         self.get(key).as_str()
     }
 
     /// A scalar as text: strings as they are, numbers as written, booleans
     /// as `true` or `false`; null as empty; arrays and objects as JSON.
-    pub(super) fn as_text(&self) -> String {
+    pub(crate) fn as_text(&self) -> String {
         match self {
             Value::Null => String::new(),
             Value::Bool(b) => b.to_string(),
@@ -67,11 +67,11 @@ impl Value {
     }
 
     /// The value at `key` as text.
-    pub(super) fn text(&self, key: &str) -> String {
+    pub(crate) fn text(&self, key: &str) -> String {
         self.get(key).as_text()
     }
 
-    pub(super) fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             Value::Bool(b) => Some(*b),
             Value::String(s) if s == "true" => Some(true),
@@ -81,11 +81,11 @@ impl Value {
     }
 
     /// Whether `key` holds `true`.
-    pub(super) fn is_true(&self, key: &str) -> bool {
+    pub(crate) fn is_true(&self, key: &str) -> bool {
         self.get(key).as_bool() == Some(true)
     }
 
-    pub(super) fn as_array(&self) -> Option<&[Value]> {
+    pub(crate) fn as_array(&self) -> Option<&[Value]> {
         match self {
             Value::Array(items) => Some(items),
             _ => None,
@@ -93,33 +93,51 @@ impl Value {
     }
 
     /// The array at `key`; empty when there is none.
-    pub(super) fn array(&self, key: &str) -> &[Value] {
+    pub(crate) fn array(&self, key: &str) -> &[Value] {
         self.get(key).as_array().unwrap_or_default()
     }
 
     /// An object's entries, in order; empty for anything else.
-    pub(super) fn entries(&self) -> &[(String, Value)] {
+    pub(crate) fn entries(&self) -> &[(String, Value)] {
         match self {
             Value::Object(entries) => entries,
             _ => &[],
         }
     }
 
-    pub(super) fn is_object(&self) -> bool {
+    pub(crate) fn is_object(&self) -> bool {
         matches!(self, Value::Object(_))
     }
 
     /// Compact JSON, keys in order.
-    pub(super) fn to_json(&self) -> String {
+    pub(crate) fn to_json(&self) -> String {
         let mut out = String::new();
         self.write_json(&mut out, None, 0);
         out
     }
 
     /// JSON indented by two spaces, as a body is written.
-    pub(super) fn to_pretty_json(&self) -> String {
+    pub(crate) fn to_pretty_json(&self) -> String {
         let mut out = String::new();
         self.write_json(&mut out, Some(2), 0);
+        out
+    }
+
+    /// YAML, keys in order, indented by two spaces, with text of several
+    /// lines as literal blocks where that reads back the same. Reads back
+    /// as the same value.
+    pub(crate) fn to_yaml(&self) -> String {
+        let mut out = String::new();
+        match self {
+            Value::Object(entries) if !entries.is_empty() => {
+                write_yaml_entries(entries, &mut out, 0);
+            }
+            Value::Array(items) if !items.is_empty() => write_yaml_items(items, &mut out, 0),
+            scalar => {
+                write_yaml_inline(scalar, &mut out, 0);
+                out.push('\n');
+            }
+        }
         out
     }
 
@@ -167,6 +185,117 @@ impl Value {
                 out.push('}');
             }
         }
+    }
+}
+
+fn write_yaml_entries(entries: &[(String, Value)], out: &mut String, depth: usize) {
+    for (i, (key, value)) in entries.iter().enumerate() {
+        // The first entry of a list item follows its dash.
+        if i > 0 || !out.ends_with("- ") {
+            out.push_str(&"  ".repeat(depth));
+        }
+        out.push_str(&yaml_scalar(key));
+        out.push(':');
+        write_yaml_child(value, out, depth);
+    }
+}
+
+fn write_yaml_items(items: &[Value], out: &mut String, depth: usize) {
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 || !out.ends_with("- ") {
+            out.push_str(&"  ".repeat(depth));
+        }
+        out.push_str("- ");
+        match item {
+            Value::Object(entries) if !entries.is_empty() => {
+                write_yaml_entries(entries, out, depth + 1);
+            }
+            Value::Array(items) if !items.is_empty() => write_yaml_items(items, out, depth + 1),
+            scalar => {
+                write_yaml_inline(scalar, out, depth + 1);
+                out.push('\n');
+            }
+        }
+    }
+}
+
+/// A value after `key:`.
+fn write_yaml_child(value: &Value, out: &mut String, depth: usize) {
+    match value {
+        Value::Object(entries) if !entries.is_empty() => {
+            out.push('\n');
+            write_yaml_entries(entries, out, depth + 1);
+        }
+        Value::Array(items) if !items.is_empty() => {
+            out.push('\n');
+            write_yaml_items(items, out, depth + 1);
+        }
+        scalar => {
+            out.push(' ');
+            write_yaml_inline(scalar, out, depth + 1);
+            out.push('\n');
+        }
+    }
+}
+
+/// A scalar or empty collection, on the current line. Text of several
+/// lines becomes a literal block indented to `depth`.
+fn write_yaml_inline(value: &Value, out: &mut String, depth: usize) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(n),
+        Value::Array(_) => out.push_str("[]"),
+        Value::Object(_) => out.push_str("{}"),
+        Value::String(s) if is_block_text(s) => {
+            let body = s.strip_suffix('\n').unwrap_or(s);
+            out.push_str(if s.ends_with('\n') { "|" } else { "|-" });
+            for line in body.split('\n') {
+                out.push('\n');
+                if !line.is_empty() {
+                    out.push_str(&"  ".repeat(depth));
+                    out.push_str(line);
+                }
+            }
+        }
+        Value::String(s) => out.push_str(&yaml_scalar(s)),
+    }
+}
+
+/// Whether text reads back the same from a literal block: several lines,
+/// none starting the block with a space or ending in spaces, no tabs or
+/// carriage returns, and at most one newline at the end.
+fn is_block_text(text: &str) -> bool {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    body.contains('\n')
+        && !body.starts_with([' ', '\n'])
+        && !body.ends_with('\n')
+        && !text.contains(['\r', '\t'])
+        && body.split('\n').all(|line| !line.ends_with(' '))
+}
+
+/// Text written plain when YAML reads it back as the same text, quoted as
+/// in JSON otherwise.
+fn yaml_scalar(text: &str) -> String {
+    const RESERVED: [&str; 12] = [
+        "true", "false", "yes", "no", "on", "off", "null", "y", "n", "~", ".inf", ".nan",
+    ];
+    let first = text.chars().next();
+    let plain = first.is_some_and(|c| c.is_alphanumeric() || matches!(c, '/' | '_' | '.'))
+        && !text.ends_with([' ', ':'])
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || " _-./():+=?&@,;".contains(c))
+        && !text.contains(": ")
+        && !RESERVED.iter().any(|r| r.eq_ignore_ascii_case(text))
+        && text.parse::<f64>().is_err()
+        && !text.starts_with("0x")
+        && !text.starts_with("0o")
+        && !text.contains(['\n']);
+    if plain {
+        text.to_owned()
+    } else {
+        serde_json::Value::from(text).to_string()
     }
 }
 
@@ -241,7 +370,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
 }
 
 /// Reads JSON, or YAML when the text doesn't start like JSON.
-pub(super) fn parse(text: &str) -> Result<Value, String> {
+pub(crate) fn parse(text: &str) -> Result<Value, String> {
     let trimmed = text.trim_start();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         return serde_json::from_str(trimmed).map_err(|e| e.to_string());
@@ -321,6 +450,57 @@ mod tests {
             r#"{"b":1,"a":[true,null,"x"],"c":{"z":1.5,"y":-2}}"#
         );
         assert!(value.get("missing").get("deeper").is_null());
+    }
+
+    #[test]
+    fn yaml_written_reads_back_the_same() {
+        let value = Value::Object(vec![
+            ("name".into(), Value::String("Shop: the API".into())),
+            ("yes".into(), Value::String("yes".into())),
+            ("number".into(), Value::String("42".into())),
+            ("count".into(), Value::Number("3".into())),
+            ("ratio".into(), Value::Number("1.5".into())),
+            ("empty".into(), Value::String(String::new())),
+            ("hash".into(), Value::String("a #b".into())),
+            ("lines".into(), Value::String("{\n  \"a\": 1\n}".into())),
+            ("ending".into(), Value::String("one\ntwo\n".into())),
+            ("indented".into(), Value::String("  lead\nx".into())),
+            ("blank".into(), Value::String("a\n\nb\n".into())),
+            ("many".into(), Value::String("a\n\n".into())),
+            ("url".into(), Value::String("{{ _.baseUrl }}/orders".into())),
+            ("plain".into(), Value::String("List orders".into())),
+            ("version".into(), Value::String("1.0".into())),
+            (
+                "items".into(),
+                Value::Array(vec![
+                    Value::Object(vec![
+                        ("a".into(), Value::String("x".into())),
+                        ("b".into(), Value::Array(vec![Value::String("z".into())])),
+                    ]),
+                    Value::Array(vec![Value::Number("1".into())]),
+                ]),
+            ),
+            (
+                "list".into(),
+                Value::Array(vec![Value::Bool(true), Value::Null, Value::Object(vec![])]),
+            ),
+            (
+                "nested".into(),
+                Value::Object(vec![("b".into(), Value::Array(vec![]))]),
+            ),
+        ]);
+        let yaml = value.to_yaml();
+        assert!(yaml.starts_with("name: "), "{yaml}");
+        assert!(
+            yaml.contains("\nlines: |-\n  {\n    \"a\": 1\n  }\n"),
+            "{yaml}"
+        );
+        assert!(yaml.contains("\nplain: List orders\n"), "{yaml}");
+        assert!(
+            yaml.contains("\nitems:\n  - a: x\n    b:\n      - z\n  - - 1\n"),
+            "{yaml}"
+        );
+        assert_eq!(parse(&yaml).unwrap(), value, "{yaml}");
     }
 
     #[test]

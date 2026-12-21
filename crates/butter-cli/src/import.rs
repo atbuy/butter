@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use anstream::println;
+use anstream::{print, println};
 use butter_core::collection::{Added, Collection, Format as FileKind, ImportSettings};
 use butter_core::import::{self, Import, Item, Level, Note, Options, Report};
 use butter_core::secrets;
@@ -362,19 +362,27 @@ fn print_notes(report: &Report) {
 
 /// The report's notes, each under its level's label.
 pub(crate) fn print_notes_labelled(report: &Report, label: fn(Level) -> &'static str) {
+    print!("{}", notes_text(report, label));
+}
+
+/// The notes as printed, with a blank line before them; empty when there
+/// are none.
+pub(crate) fn notes_text(report: &Report, label: fn(Level) -> &'static str) -> String {
     let notes = report.notes();
+    let mut out = String::new();
     if notes.is_empty() {
-        return;
+        return out;
     }
-    println!();
+    out.push('\n');
     let width = notes
         .iter()
         .map(|n| label(n.level).len())
         .max()
         .unwrap_or_default();
     for note in notes {
-        print_note(note, label(note.level), width);
+        write_note(&mut out, note, label(note.level), width);
     }
+    out
 }
 
 fn print_tree(items: &[Item], depth: usize) {
@@ -402,19 +410,20 @@ fn print_tree(items: &[Item], depth: usize) {
     }
 }
 
-fn print_note(note: &Note, label: &str, width: usize) {
+fn write_note(out: &mut String, note: &Note, label: &str, width: usize) {
     let color = match note.level {
         Level::Lost => FAIL,
         Level::Changed => WARN,
         Level::Skipped | Level::Inactive => DIM,
     };
     let indent = width + 2;
-    println!("{color}{label:<width$}{color:#}  {}", note.message);
+    let _ = writeln!(out, "{color}{label:<width$}{color:#}  {}", note.message);
     for place in note.places.iter().take(MAX_PLACES) {
-        println!("{:indent$}{DIM}{place}{DIM:#}", "");
+        let _ = writeln!(out, "{:indent$}{DIM}{place}{DIM:#}", "");
     }
     if note.places.len() > MAX_PLACES {
-        println!(
+        let _ = writeln!(
+            out,
             "{:indent$}{DIM}and {} more{DIM:#}",
             "",
             note.places.len() - MAX_PLACES

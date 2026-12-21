@@ -1,6 +1,7 @@
 //! The `butter` command.
 
 mod convert;
+mod export;
 mod import;
 mod report;
 mod run;
@@ -46,6 +47,10 @@ enum Command {
     /// Convert a collection between Butter's format and .bru files
     #[command(after_long_help = CONVERT_EXAMPLES)]
     Convert(ConvertArgs),
+
+    /// Export a collection, or a folder of it, to another format
+    #[command(after_long_help = EXPORT_EXAMPLES)]
+    Export(ExportArgs),
 
     /// Print a shell completion script
     #[command(after_long_help = COMPLETIONS_EXAMPLES)]
@@ -251,6 +256,83 @@ struct ConvertArgs {
     /// Output format
     #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
     output: Format,
+}
+
+const EXPORT_EXAMPLES: &str = "\
+Examples:
+  butter export apis/shop --to openapi --out shop.yaml
+  butter export apis/shop/orders --to collection --out orders.json
+  butter export apis/shop --to workspace --out - > shop.yaml
+  butter export apis/shop --to bru --out ../shop-bru --include-secrets
+
+Formats:
+  bru         .bru files, in a new or empty folder
+  workspace   a workspace export, version 5 (YAML)
+  collection  a collection file, format 2.1 (JSON), with a file for each
+              environment beside it, named like shop.local.environment.json
+  openapi     an OpenAPI 3.1 description: YAML, or JSON when the file
+              name ends in .json
+
+A folder:
+  Give a folder inside the collection to export only what it holds. It goes
+  out as a collection of its own, with the headers, auth, variables and
+  scripts it inherits made its own, and the collection's environments.
+
+Secrets:
+  Secret values are left out: their variables are written empty, to fill
+  in. With --include-secrets they are written into the file as plain text,
+  or, for .bru files, copied to the new collection's secret store.
+
+The report:
+  not exported    something the format can't hold, such as scripts in an
+                  OpenAPI description
+  changed         exported in another form, such as headers of folders
+                  written into each request
+  left out        not part of the format, such as credentials in an
+                  OpenAPI description
+
+Exit codes:
+  0  exported, with everything in it
+  1  exported, but something couldn't go into the format (listed)
+  2  the collection can't be read, or the export can't be written";
+
+#[derive(Debug, Args)]
+struct ExportArgs {
+    /// The collection's folder, or a folder inside it
+    #[arg(value_name = "DIR")]
+    dir: PathBuf,
+
+    /// The format to export to
+    #[arg(long, value_enum, value_name = "FORMAT")]
+    to: ExportFormat,
+
+    /// The file to write, `-` for standard output, or for .bru a new or empty folder
+    #[arg(long, value_name = "PATH")]
+    out: PathBuf,
+
+    /// Write secret values too, as plain text
+    #[arg(long)]
+    include_secrets: bool,
+
+    /// Replace files that are there already
+    #[arg(long)]
+    force: bool,
+
+    /// Output format of the summary
+    #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
+    output: Format,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ExportFormat {
+    /// .bru files, in a folder
+    Bru,
+    /// A workspace export, version 5 (YAML)
+    Workspace,
+    /// A collection file, format 2.1 (JSON)
+    Collection,
+    /// An OpenAPI 3.1 description
+    Openapi,
 }
 
 fn parse_kind(text: &str) -> Result<butter_core::import::har::Kind, String> {
@@ -665,6 +747,7 @@ fn main() -> ExitCode {
         Command::New(args) => new(&args),
         Command::Import(args) => import::import(&args),
         Command::Convert(args) => convert::convert(&args),
+        Command::Export(args) => export::export(&args),
         Command::Man { command } => man(command.as_deref()),
     };
     ExitCode::from(outcome as u8)

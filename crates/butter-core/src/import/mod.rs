@@ -25,7 +25,7 @@ pub mod curl;
 pub mod har;
 mod openapi;
 mod shell;
-mod structured;
+pub(crate) mod structured;
 mod workspace;
 
 use std::collections::BTreeMap;

@@ -25,8 +25,9 @@ use gpui::{
 use serde_json::{Map, Value};
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CopySelection,
-    DeleteItem, DuplicateItem, EditEnvironments, ExpandOrChild, FindInText, FindNext, FindPrevious,
+    self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CopyAsCurl,
+    CopyAsFetch, CopyAsHttpie, CopyAsPython, CopySelection, DeleteItem, DuplicateItem,
+    EditEnvironments, ExpandOrChild, ExportCollection, FindInText, FindNext, FindPrevious,
     FocusUrl, FormatBody, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest,
     NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem, ReopenClosedTab,
     SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest,
@@ -191,6 +192,14 @@ pub const COMMANDS: &[Command] = &[
         EditEnvironments,
         ["ctrl-shift-e"]
     ),
+    command!(
+        "exportCollection",
+        "Export the collection",
+        General,
+        Window,
+        ExportCollection,
+        []
+    ),
     command!("quit", "Quit", General, App, Quit, ["ctrl-q"]),
     command!(
         "sendRequest",
@@ -239,6 +248,38 @@ pub const COMMANDS: &[Command] = &[
         Body,
         FormatBody,
         ["ctrl-shift-f"]
+    ),
+    command!(
+        "copyAsCurl",
+        "Copy as cURL",
+        Requests,
+        Window,
+        CopyAsCurl,
+        []
+    ),
+    command!(
+        "copyAsHttpie",
+        "Copy as HTTPie",
+        Requests,
+        Window,
+        CopyAsHttpie,
+        []
+    ),
+    command!(
+        "copyAsFetch",
+        "Copy as fetch (JavaScript)",
+        Requests,
+        Window,
+        CopyAsFetch,
+        []
+    ),
+    command!(
+        "copyAsPython",
+        "Copy as Python requests",
+        Requests,
+        Window,
+        CopyAsPython,
+        []
     ),
     command!("closeTab", "Close tab", Tabs, Window, CloseTab, ["ctrl-w"]),
     command!(

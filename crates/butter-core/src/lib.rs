@@ -10,6 +10,7 @@ pub mod butter;
 pub mod capture;
 pub mod collection;
 pub mod cookies;
+pub mod export;
 pub mod history;
 pub mod http;
 pub mod import;

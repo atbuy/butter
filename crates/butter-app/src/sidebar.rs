@@ -29,8 +29,8 @@ use gpui_component::{
 };
 
 use crate::actions::{
-    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, FolderSettings, ImportFile,
-    NewFolder, NewRequest, RenameItem, RevealItem, SelectFirst, SelectLast, SelectNext,
+    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, ExportFolder, FolderSettings,
+    ImportFile, NewFolder, NewRequest, RenameItem, RevealItem, SelectFirst, SelectLast, SelectNext,
     SelectPrevious, ToggleFolder,
 };
 use crate::theme::{self, Colors};
@@ -54,6 +54,8 @@ pub enum SidebarEvent {
     Deleted(PathBuf),
     /// Show the settings of this folder.
     OpenSettings(PathBuf),
+    /// Export this folder to another format.
+    Export(PathBuf),
     /// Copy this request as code.
     CopyAs {
         path: PathBuf,
@@ -603,6 +605,14 @@ impl Sidebar {
         }
     }
 
+    fn on_export_folder(&mut self, _: &ExportFolder, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected_row()
+            && self.rows[ix].kind == RowKind::Folder
+        {
+            cx.emit(SidebarEvent::Export(self.rows[ix].path.clone()));
+        }
+    }
+
     /// Copies the selected request as code, if a request is selected.
     fn copy_as(&mut self, language: butter_core::snippet::Language, cx: &mut Context<Self>) {
         let Some(ix) = self.selected_row() else {
@@ -1149,6 +1159,11 @@ fn row_menu(
                 .icon(Icon::empty().path("icons/settings-2.svg"))
                 .action(Box::new(FolderSettings)),
         )
+        .item(
+            PopupMenuItem::new("Export…")
+                .icon(Icon::empty().path("icons/upload.svg"))
+                .action(Box::new(ExportFolder)),
+        )
     } else {
         crate::copy_code::submenu(menu, window, cx)
     };
@@ -1345,6 +1360,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_reveal))
             .on_action(cx.listener(Self::on_folder_settings))
+            .on_action(cx.listener(Self::on_export_folder))
             .on_action(cx.listener(|this, _: &crate::actions::CopyAsCurl, _, cx| {
                 this.copy_as(butter_core::snippet::Language::Curl, cx);
             }))

@@ -24,10 +24,11 @@ use notify::Watcher as _;
 
 use crate::actions::{
     self, ChooseEnvironment, CloseTab, CollectionSettings, ConvertCollection, CopyAsCurl,
-    CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance, EditEnvironments, FocusUrl, GoBack,
-    GoForward, ImportFile, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection,
-    OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest, ShowHistory,
-    ShowRequests, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
+    CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance, EditEnvironments, ExportCollection,
+    FocusUrl, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest, NextTab,
+    OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest,
+    ShowHistory, ShowRequests, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory,
+    ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -382,6 +383,7 @@ impl Workspace {
             SidebarEvent::OpenSettings(dir) => {
                 self.with_editor(cx, |editor, cx| editor.open_settings(dir, window, cx));
             }
+            SidebarEvent::Export(path) => self.export(Some(path.clone()), window, cx),
             SidebarEvent::CopyAs { path, language } => {
                 self.copy_as(*language, Some(path.clone()), window, cx);
             }
@@ -901,6 +903,57 @@ impl Workspace {
             later(window, cx);
         }) {
             show(window, cx);
+        }
+    }
+
+    /// Shows the Export dialog for the collection, or the folder at `folder`
+    /// (relative to the collection), once unsaved edits are saved or let
+    /// go: the export is made from the files.
+    fn export(&mut self, folder: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let root = open.collection.root.clone();
+        let this = cx.entity().downgrade();
+        let show = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+            let this = this.clone();
+            crate::export_dialog::open_dialog(
+                root.clone(),
+                folder.clone(),
+                window,
+                cx,
+                move |done, window, cx| {
+                    this.update(cx, |this, cx| this.exported(&done, window, cx))
+                        .ok();
+                },
+            );
+        });
+        let later = std::rc::Rc::clone(&show);
+        if may_close(self.unsaved(cx), window, cx, move |window, cx| {
+            later(window, cx);
+        }) {
+            show(window, cx);
+        }
+    }
+
+    fn exported(
+        &mut self,
+        done: &crate::export_dialog::Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if done.warnings.is_empty() {
+            let name = done
+                .path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            window.push_notification(
+                gpui_component::notification::Notification::success(format!("Exported to {name}")),
+                cx,
+            );
+        } else {
+            self.notice = Some(done.warnings.join(" ").into());
+            cx.notify();
         }
     }
 
@@ -1561,6 +1614,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_edit_environments))
             .on_action(cx.listener(Self::on_collection_settings))
             .on_action(cx.listener(Self::on_convert))
+            .on_action(cx.listener(|this, _: &ExportCollection, window, cx| {
+                this.export(None, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CopyAsCurl, window, cx| {
                 this.copy_as(Language::Curl, None, window, cx);
             }))

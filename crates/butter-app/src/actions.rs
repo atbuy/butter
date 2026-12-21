@@ -45,6 +45,11 @@ actions!(
         /// Convert the collection to the other file format, after showing
         /// what changes.
         ConvertCollection,
+        /// Export the collection to another format, after showing what the
+        /// format can't hold.
+        ExportCollection,
+        /// Export the selected folder to another format.
+        ExportFolder,
         /// Select the row above.
         SelectPrevious,
         /// Select the row below.
