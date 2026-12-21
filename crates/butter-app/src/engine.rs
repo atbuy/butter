@@ -33,6 +33,8 @@ pub struct Job {
     /// The collection's settings for this machine: certificates trusted and
     /// checks skipped.
     pub local: LocalSettings,
+    /// The secret store, when not the collection's (in tests).
+    pub secrets: Option<std::sync::Arc<dyn SecretStore>>,
 }
 
 /// How a send ended.
@@ -101,7 +103,12 @@ pub fn send(job: Job) -> JoinHandle<Sent> {
             .request
             .as_ref()
             .expect("a prepared send has its request");
-        let (client, problems) = job.local.configure(&job.collection.root, client());
+        let (client, problems) = job
+            .local
+            .configure(&job.collection.root, client(), || match &job.secrets {
+                Some(store) => Box::new(std::sync::Arc::clone(store)),
+                None => secrets::open(&job.collection.root),
+            });
         sent.warnings.extend(problems);
         match client.send(request, &Options::default()).await {
             Ok(exchange) => {
@@ -130,6 +137,9 @@ fn prepare_job(job: Job) -> Result<(Job, Sent), Box<Sent>> {
         .as_deref()
         .and_then(|name| collection.environment(name));
     let store: Box<dyn SecretStore> = match environment {
+        Some(_) if job.secrets.is_some() => Box::new(std::sync::Arc::clone(
+            job.secrets.as_ref().expect("checked"),
+        )),
         Some(env) if env.variables.iter().any(|v| v.secret) => secrets::open(&collection.root),
         _ => Box::new(MemoryStore::new()),
     };

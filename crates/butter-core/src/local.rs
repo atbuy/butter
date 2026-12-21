@@ -12,8 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use rustls::pki_types::pem::PemObject as _;
 
-use crate::http::{CertificateInfo, Client, ServerCertificate};
-use crate::secrets::{LOCAL_DIR, ensure_ignored};
+use crate::http::{CertificateInfo, Client, ClientIdentity, IdentityError, ServerCertificate};
+use crate::secrets::{LOCAL_DIR, SecretStore, ensure_ignored};
+
+/// Where the passwords of client certificates are kept in the collection's
+/// secret store, in place of an environment: by the hosts they are for.
+pub const CLIENT_CERTIFICATE_SECRETS: &str = ".client-certificates";
 
 const FILE: &str = "local.json";
 
@@ -24,6 +28,9 @@ pub struct LocalSettings {
     /// Environments that ask before a request is sent with them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     confirm_before_sending: Vec<String>,
+    /// Client certificates, for the servers that ask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    client_certificates: Vec<ClientCertificate>,
     /// Files of certificate authorities trusted besides the system's:
     /// relative to the collection when inside it, else absolute.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -46,6 +53,37 @@ pub struct TrustedCertificate {
     pub server: String,
     /// The certificate, in PEM form.
     pub certificate: String,
+}
+
+/// A client certificate and the servers it is shown to. Its password, if
+/// it has one, is kept in the secret store (see
+/// [`CLIENT_CERTIFICATE_SECRETS`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientCertificate {
+    /// The servers: `host:port`, `host`, `*.domain` or `*`.
+    pub host: String,
+    /// The certificate's file, PEM or PKCS#12: relative to the collection
+    /// when inside it.
+    pub certificate: String,
+    /// The key's file, when it isn't in the certificate's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+impl ClientCertificate {
+    /// Reads the certificate and its key, for the collection in `root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it can't be used, such as a missing password.
+    pub fn load(
+        &self,
+        root: &Path,
+        password: Option<&str>,
+    ) -> Result<ClientIdentity, IdentityError> {
+        let key = self.key.as_deref().map(|key| root.join(key));
+        ClientIdentity::read(&root.join(&self.certificate), key.as_deref(), password)
+    }
 }
 
 impl TrustedCertificate {
@@ -148,18 +186,39 @@ impl LocalSettings {
         &self.skip_certificate_checks
     }
 
+    /// Shows the certificate at `certificate` (with its key at `key`, when
+    /// apart) to the servers `host` stands for, in place of one set for the
+    /// same `host` before. Files are kept relative to the collection in
+    /// `root` when inside it.
+    pub fn set_client_certificate(
+        &mut self,
+        root: &Path,
+        host: &str,
+        certificate: &Path,
+        key: Option<&Path>,
+    ) {
+        self.remove_client_certificate(host);
+        self.client_certificates.push(ClientCertificate {
+            host: host.to_ascii_lowercase(),
+            certificate: entry(root, certificate),
+            key: key.map(|key| entry(root, key)),
+        });
+    }
+
+    pub fn remove_client_certificate(&mut self, host: &str) {
+        self.client_certificates
+            .retain(|c| !c.host.eq_ignore_ascii_case(host));
+    }
+
+    pub fn client_certificates(&self) -> &[ClientCertificate] {
+        &self.client_certificates
+    }
+
     /// Trusts the certificate authorities in the file at `path`, kept
     /// relative to the collection in `root` when it is inside it. Returns
     /// the entry, as [`Self::ca_files`] lists it.
     pub fn add_ca_file(&mut self, root: &Path, path: &Path) -> String {
-        let entry = match path.strip_prefix(root) {
-            Ok(inside) => inside
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/"),
-            Err(_) => path.to_string_lossy().into_owned(),
-        };
+        let entry = entry(root, path);
         if !self.ca_certificates.contains(&entry) {
             self.ca_certificates.push(entry.clone());
         }
@@ -180,12 +239,46 @@ impl LocalSettings {
         root.join(entry)
     }
 
-    /// `client` with the certificates trusted and the checks skipped for
-    /// the collection in `root`. Certificates that can't be read are left
-    /// out, with why.
-    pub fn configure(&self, root: &Path, client: &Client) -> (Client, Vec<String>) {
+    /// `client` with the certificates trusted, the client certificates and
+    /// the checks skipped for the collection in `root`. Certificates that
+    /// can't be used are left out, with why. `secrets` opens the store the
+    /// passwords are kept in, only when one is needed.
+    pub fn configure(
+        &self,
+        root: &Path,
+        client: &Client,
+        secrets: impl FnOnce() -> Box<dyn SecretStore>,
+    ) -> (Client, Vec<String>) {
         let mut client = client.clone();
         let mut problems = Vec::new();
+        let mut secrets = Some(secrets);
+        let mut store: Option<Box<dyn SecretStore>> = None;
+        for certificate in &self.client_certificates {
+            let host = &certificate.host;
+            let loaded = match certificate.load(root, None) {
+                Err(IdentityError::NeedsPassword) => {
+                    if store.is_none() {
+                        store = secrets.take().map(|open| open());
+                    }
+                    let password = store
+                        .as_ref()
+                        .and_then(|s| s.get(CLIENT_CERTIFICATE_SECRETS, host).ok().flatten());
+                    match password {
+                        Some(password) => certificate.load(root, Some(&password)),
+                        None => Err(IdentityError::Invalid(
+                            "it needs its password, and none is kept on this machine".to_owned(),
+                        )),
+                    }
+                }
+                other => other,
+            };
+            match loaded {
+                Ok(identity) => client.use_client_certificate(host, identity),
+                Err(err) => problems.push(format!(
+                    "the client certificate for `{host}` isn't used: {err}"
+                )),
+            }
+        }
         for entry in &self.ca_certificates {
             let added = read_certificates(&Self::ca_file_path(root, entry)).and_then(|ders| {
                 let pem: String = ders.iter().map(|der| pem(der)).collect();
@@ -219,6 +312,19 @@ impl LocalSettings {
             self.set_confirms(old, false);
             self.set_confirms(new, true);
         }
+    }
+}
+
+/// `path` as kept in the settings: relative to the collection in `root`,
+/// with `/`, when inside it.
+fn entry(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(inside) => inside
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => path.to_string_lossy().into_owned(),
     }
 }
 

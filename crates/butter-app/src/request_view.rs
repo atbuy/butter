@@ -279,11 +279,27 @@ impl RequestView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let ResponsePanelEvent::AddClientCertificate(server) = event {
+            // Sent again once the certificate is set.
+            let this = cx.entity().downgrade();
+            crate::client_certificate_form::open_dialog(
+                self.session.clone(),
+                Some(server),
+                window,
+                cx,
+                move |_, window, cx| {
+                    this.update(cx, |this, cx| this.request_send(window, cx))
+                        .ok();
+                },
+            );
+            return;
+        }
         let kept = self.session.update(cx, |session, cx| match event {
             ResponsePanelEvent::TrustCertificate(certificate) => {
                 session.trust_certificate(certificate, cx)
             }
             ResponsePanelEvent::SkipChecks(server) => session.skip_certificate_checks(server, cx),
+            ResponsePanelEvent::AddClientCertificate(_) => Ok(()),
         });
         match kept {
             Ok(()) => self.request_send(window, cx),

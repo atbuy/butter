@@ -6,7 +6,7 @@ use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
-use super::connect::{Connected, Stream};
+use super::connect::{self, Connected, Stream};
 use super::{
     ErrorKind, Hop, HttpRequest, Options, Raw, Response, SendError, SentRequest, Timing,
     USER_AGENT, capped,
@@ -47,10 +47,12 @@ pub(super) async fn send(
 
     let write_start = Instant::now();
     let io_err = |doing: &str, e: io::Error| {
-        SendError::new(
-            ErrorKind::Io,
-            format!("the connection to `{host}` failed while {doing}: {e}"),
-        )
+        connect::client_auth_error(&e, host).unwrap_or_else(|| {
+            SendError::new(
+                ErrorKind::Io,
+                format!("the connection to `{host}` failed while {doing}: {e}"),
+            )
+        })
     };
     let mut message = Vec::with_capacity(head.len() + request.body.len());
     message.extend_from_slice(head.as_bytes());
@@ -267,13 +269,17 @@ impl Reader<'_> {
             // Servers often close TLS without saying goodbye; treat it as the end.
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => 0,
             Err(e) => {
-                return Err(SendError::new(
-                    ErrorKind::Io,
-                    format!(
-                        "the connection to `{}` failed while reading the response: {e}",
-                        self.host
-                    ),
-                ));
+                return Err(
+                    connect::client_auth_error(&e, self.host).unwrap_or_else(|| {
+                        SendError::new(
+                            ErrorKind::Io,
+                            format!(
+                                "the connection to `{}` failed while reading the response: {e}",
+                                self.host
+                            ),
+                        )
+                    }),
+                );
             }
         };
         if n > 0 {

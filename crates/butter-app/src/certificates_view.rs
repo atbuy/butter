@@ -1,14 +1,16 @@
-//! The certificates a collection trusts on this machine, on the Certificates
-//! tab of its settings: certificate authorities from files, servers'
-//! certificates trusted as they are, and servers whose checks are skipped.
+//! The certificates a collection uses on this machine, on the Certificates
+//! tab of its settings: client certificates, certificate authorities from
+//! files, servers' certificates trusted as they are, and servers whose
+//! checks are skipped.
 //!
 //! They live in the collection's `.butter/local.json`, never in its files,
 //! and every change is saved at once.
 
 use std::path::{Path, PathBuf};
 
-use butter_core::http::CertificateInfo;
-use butter_core::local::{LocalSettings, read_certificate_file};
+use butter_core::http::{CertificateInfo, IdentityError};
+use butter_core::local::{CLIENT_CERTIFICATE_SECRETS, LocalSettings, read_certificate_file};
+use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
@@ -32,6 +34,16 @@ pub enum CertificatesViewEvent {
     Notice(String),
 }
 
+/// A client certificate and the servers it is for.
+struct ClientRow {
+    host: String,
+    /// The certificate's file, as kept in the settings.
+    entry: String,
+    /// What it says about itself, or why it can't be used; `None` while
+    /// being read.
+    read: Option<Result<CertificateInfo, String>>,
+}
+
 /// A file of certificate authorities, as read.
 struct Authority {
     /// As kept in the settings.
@@ -49,6 +61,7 @@ pub struct CertificatesView {
     session: Entity<Session>,
     /// The settings last shown, to read the files again only on a change.
     shown: Option<LocalSettings>,
+    clients: Vec<ClientRow>,
     authorities: Vec<Authority>,
     trusted: Vec<Trusted>,
     skipped: Vec<String>,
@@ -63,6 +76,7 @@ impl CertificatesView {
         let mut this = Self {
             session,
             shown: None,
+            clients: Vec::new(),
             authorities: Vec::new(),
             trusted: Vec::new(),
             skipped: Vec::new(),
@@ -72,9 +86,18 @@ impl CertificatesView {
         this
     }
 
+    /// The name of the client certificate in row `ix`, once read.
+    #[cfg(test)]
+    pub fn client_name(&self, ix: usize) -> Option<String> {
+        match self.clients.get(ix)?.read.as_ref()? {
+            Ok(info) => info.common_name.clone(),
+            Err(_) => None,
+        }
+    }
+
     /// How many things are trusted or skipped, for the tab's label.
     pub fn count(&self) -> usize {
-        self.authorities.len() + self.trusted.len() + self.skipped.len()
+        self.clients.len() + self.authorities.len() + self.trusted.len() + self.skipped.len()
     }
 
     fn root(&self, cx: &App) -> PathBuf {
@@ -83,11 +106,22 @@ impl CertificatesView {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let session = self.session.read(cx);
-        let local = session.local();
-        if self.shown.as_ref() == Some(local) {
+        if self.shown.as_ref() == Some(session.local()) {
             return;
         }
+        let local = session.local().clone();
         let root = session.collection().root.clone();
+        let open_secrets = session.open_secrets();
+        self.clients = local
+            .client_certificates()
+            .iter()
+            .map(|c| ClientRow {
+                host: c.host.clone(),
+                entry: c.certificate.clone(),
+                read: None,
+            })
+            .collect();
+        Self::read_clients(local.clone(), root.clone(), open_secrets, cx);
         self.authorities = local
             .ca_files()
             .iter()
@@ -105,8 +139,82 @@ impl CertificatesView {
             })
             .collect();
         self.skipped = local.skip_certificate_checks().to_vec();
-        self.shown = Some(local.clone());
+        self.shown = Some(local);
         cx.notify();
+    }
+
+    /// Reads the client certificates off the UI thread, with their
+    /// passwords from the secret store when they need them.
+    fn read_clients(
+        local: LocalSettings,
+        root: PathBuf,
+        open_secrets: crate::session::OpenSecrets,
+        cx: &mut Context<Self>,
+    ) {
+        if local.client_certificates().is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    let mut open_secrets = Some(open_secrets);
+                    let mut store = None;
+                    local
+                        .client_certificates()
+                        .iter()
+                        .map(|c| {
+                            let loaded = match c.load(&root, None) {
+                                Err(IdentityError::NeedsPassword) => {
+                                    if store.is_none() {
+                                        store = open_secrets.take().map(|open| open());
+                                    }
+                                    let password = store.as_ref().and_then(|s| {
+                                        s.get(CLIENT_CERTIFICATE_SECRETS, &c.host).ok().flatten()
+                                    });
+                                    match password {
+                                        Some(password) => c.load(&root, Some(&password)),
+                                        None => Err(IdentityError::Invalid(
+                                            "Its password isn't kept on this computer".to_owned(),
+                                        )),
+                                    }
+                                }
+                                other => other,
+                            };
+                            loaded
+                                .map_err(|err| capitalized(&err.to_string()))
+                                .and_then(|identity| {
+                                    identity
+                                        .certificate()
+                                        .ok_or_else(|| "The certificate can't be read".to_owned())
+                                })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                // Only if the list is still the one read.
+                if this.clients.len() == read.len() {
+                    for (row, read) in this.clients.iter_mut().zip(read) {
+                        row.read = Some(read);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remove_client(&mut self, host: &str, cx: &mut Context<Self>) {
+        self.change(|local| local.remove_client_certificate(host), cx);
+        let open_secrets = self.session.read(cx).open_secrets();
+        let host = host.to_owned();
+        cx.background_spawn(async move {
+            if let Err(err) = open_secrets().delete(CLIENT_CERTIFICATE_SECRETS, &host) {
+                log::warn!("can't remove the password of the client certificate for {host}: {err}");
+            }
+        })
+        .detach();
     }
 
     fn change(&mut self, change: impl FnOnce(&mut LocalSettings), cx: &mut Context<Self>) {
@@ -264,6 +372,81 @@ impl CertificatesView {
                     })),
             )
             .into_any_element()
+    }
+
+    fn render_clients(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let secondary = theme::colors(cx).text_secondary;
+        let danger = cx.theme().danger;
+        let broken = self.session.read(cx).local_error().is_some();
+        let rows = self
+            .clients
+            .iter()
+            .enumerate()
+            .map(|(ix, client)| {
+                let host = client.host.clone();
+                let file = file_name(Path::new(&client.entry));
+                let (line, note, details) = match &client.read {
+                    Some(Ok(info)) => {
+                        let name = info
+                            .common_name
+                            .clone()
+                            .unwrap_or_else(|| info.subject.clone());
+                        let details: Details = {
+                            let info = info.clone();
+                            let title = format!("Client certificate for {host}");
+                            Box::new(move |window, cx| {
+                                show_details(&title, std::slice::from_ref(&info), window, cx);
+                            })
+                        };
+                        (
+                            div()
+                                .text_color(secondary)
+                                .child(format!("{name} · {file}")),
+                            Some(validity(info.not_after, cx)),
+                            Some(details),
+                        )
+                    }
+                    Some(Err(problem)) => (
+                        div().text_color(secondary).child(file),
+                        Some(
+                            div()
+                                .text_color(danger)
+                                .child(problem.clone())
+                                .into_any_element(),
+                        ),
+                        None,
+                    ),
+                    None => (div().text_color(secondary).child(file), None, None),
+                };
+                Self::render_row(
+                    &format!("client-{ix}"),
+                    mono(host.clone()),
+                    line.text_size(px(12.0)).into_any_element(),
+                    note,
+                    format!("Remove the client certificate for {host}"),
+                    details,
+                    move |this, cx| this.remove_client(&host, cx),
+                    cx,
+                )
+            })
+            .collect();
+        let session = self.session.clone();
+        let add = Button::new("add-client-certificate")
+            .small()
+            .icon(IconName::Plus)
+            .label("Add client certificate…")
+            .disabled(broken)
+            .on_click(move |_, window, cx| {
+                crate::client_certificate_form::open_dialog(
+                    session.clone(),
+                    None,
+                    window,
+                    cx,
+                    |_, _, _| {},
+                );
+            })
+            .into_any_element();
+        Self::render_group("Client certificates", rows, Some(add), cx)
     }
 
     fn render_authorities(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -454,6 +637,7 @@ impl Render for CertificatesView {
                     .bg(theme.danger.opacity(0.12))
                     .child(error)
             }))
+            .child(self.render_clients(cx))
             .child(self.render_authorities(cx))
             .child(self.render_trusted(cx))
             .child(self.render_skipped(cx))

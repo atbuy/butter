@@ -13,8 +13,11 @@ mod connect;
 mod decode;
 mod h1;
 mod h2;
+mod identity;
+mod pkcs12;
 mod trust;
 
+pub use identity::{ClientIdentity, IdentityError, host_pattern};
 pub use trust::CertificateInfo;
 
 use std::fmt;
@@ -279,6 +282,13 @@ pub struct TlsInfo {
     pub certificates: Vec<Vec<u8>>,
     /// Whether certificate checks were skipped.
     pub insecure: bool,
+    /// Whether the server asked for a client certificate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_certificate_requested: bool,
+    /// The client certificate shown, by its name, when the server asked
+    /// and one was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_certificate: Option<String>,
 }
 
 /// What kind of failure stopped a request.
@@ -307,7 +317,11 @@ pub struct SendError {
     pub hops: Vec<Hop>,
     /// The server's certificate, when it was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub certificate: Option<ServerCertificate>,
+    pub certificate: Option<Box<ServerCertificate>>,
+    /// The server (`host:port`) that wants a client certificate, when none
+    /// was set for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_certificate_wanted: Option<String>,
 }
 
 /// A certificate a server presented.
@@ -334,6 +348,7 @@ impl SendError {
             message: message.into(),
             hops: Vec::new(),
             certificate: None,
+            client_certificate_wanted: None,
         }
     }
 
@@ -420,6 +435,13 @@ impl Client {
     /// user knows. It replaces an earlier exception for the same server.
     pub fn trust_certificate_for(&mut self, authority: &str, der: Vec<u8>) {
         Arc::make_mut(&mut self.trust).except(authority, der);
+    }
+
+    /// Shows `identity` to the servers that ask for a client certificate:
+    /// those `hosts` stands for (`host:port`, `host`, `*.domain` or `*`;
+    /// see [`host_pattern`]). The closest match is used.
+    pub fn use_client_certificate(&mut self, hosts: &str, identity: ClientIdentity) {
+        Arc::make_mut(&mut self.trust).identify(hosts, identity);
     }
 
     /// Stops checking certificates for `authority` (`host:port`).

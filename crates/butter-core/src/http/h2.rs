@@ -8,7 +8,7 @@ use hyper::header::{HeaderName, HeaderValue};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use url::Url;
 
-use super::connect::{Connected, Stream};
+use super::connect::{self, Connected, Stream};
 use super::h1::{authority, headers_to_send};
 use super::{
     ErrorKind, Hop, HttpRequest, Options, Raw, Response, SendError, SentRequest, Timing, capped,
@@ -113,6 +113,9 @@ async fn exchange(
     host: &str,
 ) -> Result<(http::response::Parts, Vec<u8>, Instant), SendError> {
     let failed = |e: hyper::Error| {
+        if let Some(error) = connect::client_auth_error(&e, host) {
+            return error;
+        }
         SendError::new(
             if e.is_timeout() {
                 ErrorKind::Timeout

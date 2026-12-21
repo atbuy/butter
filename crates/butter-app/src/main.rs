@@ -5,6 +5,7 @@ mod assets;
 mod auth_editor;
 mod body_editor;
 mod certificates_view;
+mod client_certificate_form;
 mod code_editor;
 mod doc_view;
 mod docs_editor;

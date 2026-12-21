@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
@@ -390,6 +391,177 @@ fn a_refused_certificate_can_be_trusted_and_the_request_sent_again(cx: &mut Test
     assert!(
         local.contains(&format!("\"server\": \"localhost:{port}\"")),
         "{local}"
+    );
+}
+
+/// Runs the app until `done`, for at most two seconds; work off the UI
+/// thread, such as reading files, takes real time.
+fn wait_until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A TLS server for `localhost` that wants a client certificate issued by
+/// the core's test authority, and answers "ok".
+fn serve_mtls() -> u16 {
+    use rustls::pki_types::pem::PemObject as _;
+    use std::io::{Read as _, Write as _};
+    use std::sync::Arc;
+
+    let certificates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../butter-core/tests/fixtures/client-certificates");
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let cert = params.self_signed(&key).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from_pem_file(certificates.join("ca.pem")).unwrap())
+        .unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()
+    .unwrap();
+    let config = Arc::new(
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .unwrap(),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+            let mut tls = rustls::StreamOwned::new(connection, stream.unwrap());
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") {
+                match tls.read(&mut byte) {
+                    Ok(1) => head.push(byte[0]),
+                    _ => break,
+                }
+            }
+            if head.ends_with(b"\r\n\r\n") {
+                let _ = tls.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        }
+    });
+    port
+}
+
+#[gpui::test]
+fn a_client_certificate_can_be_added_from_the_failure(cx: &mut TestAppContext) {
+    use butter_core::local::CLIENT_CERTIFICATE_SECRETS;
+    use butter_core::secrets::{MemoryStore, SecretStore};
+
+    let port = serve_mtls();
+    let f = fixture(cx);
+    // The server's own certificate isn't the point here.
+    fs::create_dir_all(f.root.join(".butter")).unwrap();
+    fs::write(
+        f.root.join(".butter/local.json"),
+        format!("{{ \"skipCertificateChecks\": [\"localhost:{port}\"] }}"),
+    )
+    .unwrap();
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    cx.executor().allow_parking();
+    let secrets = Arc::new(MemoryStore::new());
+    let session = cx.read_entity(&w, |w, _| match &w.screen {
+        Screen::Collection(open) => open.session.clone(),
+        _ => panic!("no collection open"),
+    });
+    let store: Arc<dyn SecretStore> = secrets.clone();
+    session.update(cx, |s, _| s.use_secret_store(store));
+
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter");
+    let view = shown(&w, cx).expect("no request shown");
+    cx.simulate_keystrokes("ctrl-l ctrl-a");
+    cx.simulate_input(&format!("https://localhost:{port}/health"));
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_for_response(&view, cx);
+    let buttons = labels(&a11y_tree(cx), "Button");
+    assert!(
+        buttons.iter().any(|b| b == "Add client certificate…"),
+        "{buttons:?}"
+    );
+
+    let response = cx.read_entity(&view, |v, _| v.response());
+    response.update(cx, |_, cx| {
+        cx.emit(
+            crate::response_panel::ResponsePanelEvent::AddClientCertificate(format!(
+                "localhost:{port}"
+            )),
+        );
+    });
+    cx.run_until_parked();
+    let form = crate::client_certificate_form::last_opened().expect("the form opened");
+    let p12 = f.root.join("certs/me.p12");
+    fs::create_dir_all(p12.parent().unwrap()).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../butter-core/tests/fixtures/client-certificates/client.p12"),
+        &p12,
+    )
+    .unwrap();
+    form.update(cx, |form, cx| form.set_certificate(p12.clone(), cx));
+    wait_until(cx, |cx| {
+        cx.read_entity(&form, |form, _| form.needs()) == (false, true)
+    });
+    assert_eq!(cx.read_entity(&form, |form, _| form.needs()), (false, true));
+    // A wrong password is said so, and nothing is kept.
+    form.update_in(cx, |form, window, cx| {
+        form.type_password("nope", window, cx);
+        form.add(cx);
+    });
+    wait_until(cx, |cx| {
+        cx.read_entity(&form, |form, _| form.error().is_some())
+    });
+    assert_eq!(
+        cx.read_entity(&form, |form, _| form.error().map(str::to_owned)),
+        Some("The password is wrong.".to_owned())
+    );
+    form.update_in(cx, |form, window, cx| {
+        form.type_password("butter", window, cx);
+        form.add(cx);
+    });
+    // Kept, and the request sent again.
+    wait_until(cx, |cx| cx.read_entity(&view, |v, _| v.is_sending()));
+    wait_for_response(&view, cx);
+    assert_eq!(
+        cx.read_entity(&response, |r, _| r.summary()),
+        "200 OK · 2 B"
+    );
+    let local = fs::read_to_string(f.root.join(".butter/local.json")).unwrap();
+    assert!(
+        local.contains(&format!(
+            "\"host\": \"localhost:{port}\",\n      \"certificate\": \"certs/me.p12\""
+        )),
+        "{local}"
+    );
+    assert_eq!(
+        secrets
+            .get(CLIENT_CERTIFICATE_SECRETS, &format!("localhost:{port}"))
+            .unwrap()
+            .as_deref(),
+        Some("butter")
     );
 }
 

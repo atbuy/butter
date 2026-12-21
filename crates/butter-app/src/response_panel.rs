@@ -77,6 +77,9 @@ pub enum ResponsePanelEvent {
     TrustCertificate(ServerCertificate),
     /// Stop checking certificates for this server (`host:port`).
     SkipChecks(String),
+    /// Set a client certificate for this server (`host:port`), which asked
+    /// for one.
+    AddClientCertificate(String),
 }
 
 pub struct ResponsePanel {
@@ -421,7 +424,7 @@ impl ResponsePanel {
     pub fn refused_certificate(&self) -> Option<ServerCertificate> {
         match &self.state {
             State::Sent(shown) => match &shown.sent.outcome {
-                Outcome::NotSent(err) => err.certificate.clone(),
+                Outcome::NotSent(err) => err.certificate.as_deref().cloned(),
                 _ => None,
             },
             _ => None,
@@ -649,9 +652,12 @@ impl ResponsePanel {
 
     fn render_failure(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme::colors(cx);
-        let refused = match &shown.sent.outcome {
-            Outcome::NotSent(err) if self.certificate_actions => err.certificate.clone(),
-            _ => None,
+        let (refused, wanted) = match &shown.sent.outcome {
+            Outcome::NotSent(err) if self.certificate_actions => (
+                err.certificate.as_deref().cloned(),
+                err.client_certificate_wanted.clone(),
+            ),
+            _ => (None, None),
         };
         let (title, message, earlier) = match &shown.sent.outcome {
             Outcome::NotPrepared(message) => ("Not sent", message.clone(), None),
@@ -688,6 +694,19 @@ impl ResponsePanel {
             })
             .when_some(refused, |d, refused| {
                 d.child(Self::render_certificate_actions(refused, cx))
+            })
+            .when_some(wanted, |d, server| {
+                d.child(
+                    h_flex().pt_2().child(
+                        Button::new("add-client-certificate")
+                            .outline()
+                            .small()
+                            .label("Add client certificate…")
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(ResponsePanelEvent::AddClientCertificate(server.clone()));
+                            })),
+                    ),
+                )
             })
             .into_any_element()
     }
@@ -1089,6 +1108,13 @@ fn timeline_connection(hop: &Hop, cx: &App) -> Vec<AnyElement> {
                 crate::workspace::plural(tls.certificates.len(), "certificate", "certificates")
             },
         ));
+        match &tls.client_certificate {
+            Some(name) => facts.push(("Client certificate", name.clone())),
+            None if tls.client_certificate_requested => {
+                facts.push(("Client certificate", "Asked for, none set".to_owned()));
+            }
+            None => {}
+        }
     }
     facts
         .into_iter()

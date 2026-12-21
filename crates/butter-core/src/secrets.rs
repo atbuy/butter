@@ -131,6 +131,25 @@ pub trait SecretStore: Send + Sync {
     fn describe(&self) -> String;
 }
 
+/// A shared store is a store.
+impl<T: SecretStore + ?Sized> SecretStore for std::sync::Arc<T> {
+    fn get(&self, environment: &str, name: &str) -> Result<Option<String>, SecretError> {
+        (**self).get(environment, name)
+    }
+
+    fn set(&self, environment: &str, name: &str, value: &str) -> Result<(), SecretError> {
+        (**self).set(environment, name, value)
+    }
+
+    fn delete(&self, environment: &str, name: &str) -> Result<(), SecretError> {
+        (**self).delete(environment, name)
+    }
+
+    fn describe(&self) -> String {
+        (**self).describe()
+    }
+}
+
 /// Opens the store for a collection: the OS keyring if one is running,
 /// otherwise the collection's `.butter/secrets.json`.
 pub fn open(collection_root: &Path) -> Box<dyn SecretStore> {

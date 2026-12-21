@@ -1781,11 +1781,27 @@ fn the_collection_lists_its_certificates_and_they_can_be_removed(cx: &mut TestAp
     fs::create_dir_all(f.root.join("certs")).unwrap();
     fs::write(f.root.join("certs/ca.pem"), authority.cert.pem()).unwrap();
     fs::write(f.root.join("notes.txt"), "not a certificate").unwrap();
+    let client = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../butter-core/tests/fixtures/client-certificates/client.p12");
+    let secrets = std::sync::Arc::new(butter_core::secrets::MemoryStore::new());
+    {
+        use butter_core::secrets::SecretStore as _;
+        secrets
+            .set(
+                butter_core::local::CLIENT_CERTIFICATE_SECRETS,
+                "*.shop.test",
+                "butter",
+            )
+            .unwrap();
+    }
+    let root = f.root.clone();
     cx.update(|_, cx| {
         f.session.update(cx, |session, cx| {
+            session.use_secret_store(secrets.clone());
             session
                 .change_local(
                     |local| {
+                        local.set_client_certificate(&root, "*.shop.test", &client, None);
                         local.trust_certificate(&ServerCertificate {
                             authority: "localhost:8443".into(),
                             der: server.cert.der().to_vec(),
@@ -1804,7 +1820,19 @@ fn the_collection_lists_its_certificates_and_they_can_be_removed(cx: &mut TestAp
     });
     cx.run_until_parked();
     let view = cx.read_entity(&settings, |s, _| s.certificates().unwrap());
-    assert_eq!(cx.read_entity(&view, |v, _| v.count()), 2);
+    assert_eq!(cx.read_entity(&view, |v, _| v.count()), 3);
+    // The client certificate is read with its password from the store.
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if cx.read_entity(&view, |v, _| v.client_name(0)).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.client_name(0)),
+        Some("Test Client".to_owned())
+    );
     assert!(cx.debug_bounds("trusted-0").is_some());
     assert!(cx.debug_bounds("skipped-0").is_some());
     assert!(cx.debug_bounds("authority-0").is_none());
@@ -1818,7 +1846,7 @@ fn the_collection_lists_its_certificates_and_they_can_be_removed(cx: &mut TestAp
     assert!(cx.debug_bounds("authority-0").is_some());
 
     // Removing is one click, saved at once.
-    for remove in ["trusted-0-remove", "skipped-0-remove"] {
+    for remove in ["client-0-remove", "trusted-0-remove", "skipped-0-remove"] {
         let remove = cx.debug_bounds(remove).unwrap().center();
         cx.simulate_click(remove, gpui::Modifiers::none());
         cx.run_until_parked();
@@ -1826,5 +1854,24 @@ fn the_collection_lists_its_certificates_and_they_can_be_removed(cx: &mut TestAp
     let local = LocalSettings::load(&f.root).unwrap();
     assert_eq!(local.trusted_certificates().len(), 0);
     assert_eq!(local.skip_certificate_checks(), Vec::<String>::new());
+    assert_eq!(local.client_certificates().len(), 0);
     assert_eq!(cx.read_entity(&view, |v, _| v.count()), 1);
+    // Its password goes with it.
+    for _ in 0..100 {
+        cx.run_until_parked();
+        let left = {
+            use butter_core::secrets::SecretStore as _;
+            secrets
+                .get(
+                    butter_core::local::CLIENT_CERTIFICATE_SECRETS,
+                    "*.shop.test",
+                )
+                .unwrap()
+        };
+        if left.is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the password was kept");
 }

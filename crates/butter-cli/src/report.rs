@@ -212,9 +212,13 @@ impl Reporter {
                 let message = mask_secrets(&err.message, &ran.secrets, MASK);
                 println!("{line}  {FAIL}{message}{FAIL:#}");
                 println!("{pad}    {DIM}{}{DIM:#}", ran.file.display());
-                if err.kind == ErrorKind::Tls && err.message.contains("the certificate") {
+                if err.certificate.is_some() {
                     println!(
                         "{pad}    {DIM}--cacert FILE trusts the certificate, -k skips the checks{DIM:#}"
+                    );
+                } else if err.client_certificate_wanted.is_some() {
+                    println!(
+                        "{pad}    {DIM}--cert FILE shows a client certificate (PEM or PKCS#12){DIM:#}"
                     );
                 }
             }
@@ -379,6 +383,8 @@ impl Reporter {
                 "cipher": tls.cipher,
                 "alpn": tls.alpn,
                 "insecure": tls.insecure,
+                "client_certificate_requested": tls.client_certificate_requested,
+                "client_certificate": tls.client_certificate,
             })),
             "request_headers": pairs(&hop.request.headers, mask),
         });
@@ -433,6 +439,13 @@ fn print_hop(number: usize, hop: &Hop, pad: &str, mask: &dyn Fn(&str) -> String)
         connection.push(tls.cipher.clone());
         if tls.insecure {
             connection.push("certificate not checked".to_owned());
+        }
+        match &tls.client_certificate {
+            Some(name) => connection.push(format!("client certificate {}", mask(name))),
+            None if tls.client_certificate_requested => {
+                connection.push("client certificate asked for, none set".to_owned());
+            }
+            None => {}
         }
     }
     println!("{pad}  {DIM}{}{DIM:#}", connection.join(" · "));

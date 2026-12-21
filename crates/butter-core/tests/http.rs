@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use butter_core::http::{
-    ChallengeAuth, Client, ErrorKind, HttpRequest, HttpVersion, Options, USER_AGENT,
+    ChallengeAuth, Client, ClientIdentity, ErrorKind, HttpRequest, HttpVersion, IdentityError,
+    Options, USER_AGENT,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -529,6 +530,11 @@ async fn serve_tls(
         .with_single_cert(vec![cert], key)
         .unwrap();
     config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    serve_config(config, ca_pem).await
+}
+
+/// A TLS server with `config`, answering "secure".
+async fn serve_config(config: rustls::ServerConfig, ca_pem: String) -> TlsServer {
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -555,6 +561,10 @@ async fn serve_tls(
         url: format!("https://localhost:{}/path?q=1", address.port()),
         ca_pem,
     }
+}
+
+fn no_secrets() -> Box<dyn butter_core::secrets::SecretStore> {
+    Box::new(butter_core::secrets::MemoryStore::new())
 }
 
 fn pem_of(cert: &[u8]) -> String {
@@ -843,7 +853,8 @@ async fn exceptions_are_kept_with_the_collection() {
     );
 
     let local = LocalSettings::load(dir.path()).unwrap();
-    let (client, problems) = local.configure(dir.path(), &Client::without_system_roots());
+    let (client, problems) =
+        local.configure(dir.path(), &Client::without_system_roots(), no_secrets);
     assert!(problems.is_empty(), "{problems:?}");
     let exchange = client
         .send(&HttpRequest::new("GET", &server.url), &Options::default())
@@ -891,7 +902,7 @@ async fn ca_files_are_kept_with_the_collection() {
     local.save(&root).unwrap();
 
     let local = LocalSettings::load(&root).unwrap();
-    let (client, problems) = local.configure(&root, &Client::without_system_roots());
+    let (client, problems) = local.configure(&root, &Client::without_system_roots(), no_secrets);
     assert_eq!(
         problems,
         [format!(
@@ -1407,4 +1418,275 @@ async fn ntlm_credentials_stay_behind_on_another_site() {
     // A different port is another site: its challenge isn't answered.
     assert_eq!(statuses, [307, 401]);
     assert_eq!(received.lock().unwrap().len(), 1);
+}
+
+// --- Client certificates --------------------------------------------------
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/client-certificates")
+        .join(name)
+}
+
+/// How a test server treats client certificates.
+#[derive(Clone, Copy)]
+enum ClientAuthMode {
+    /// Required, issued by the fixtures' authority.
+    Required,
+    /// Asked for, not required.
+    Optional,
+    /// Required, issued by an authority the fixtures' certificates aren't
+    /// from.
+    OtherIssuer,
+}
+
+/// A TLS server for `localhost` that asks for client certificates, over
+/// TLS 1.3 or, with `tls12`, TLS 1.2 only.
+async fn serve_mtls(mode: ClientAuthMode, tls12: bool) -> TlsServer {
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let ca_pem = pem_of(generated.cert.der());
+    let issuer = match mode {
+        ClientAuthMode::OtherIssuer => {
+            let other = rcgen::generate_simple_self_signed(vec!["Other CA".to_owned()]).unwrap();
+            other.cert.der().clone()
+        }
+        _ => CertificateDer::from_pem_file(fixture("ca.pem")).unwrap(),
+    };
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(issuer).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    );
+    let verifier = match mode {
+        ClientAuthMode::Optional => verifier.allow_unauthenticated(),
+        _ => verifier,
+    }
+    .build()
+    .unwrap();
+    let versions: &[&rustls::SupportedProtocolVersion] = if tls12 {
+        &[&rustls::version::TLS12]
+    } else {
+        &[&rustls::version::TLS13]
+    };
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+        generated.signing_key.serialize_der(),
+    ));
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)
+        .unwrap()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(vec![generated.cert.der().clone()], key)
+        .unwrap();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    serve_config(config, ca_pem).await
+}
+
+/// A client trusting `server`, showing `identity` to `hosts`.
+fn mtls_client(server: &TlsServer, identity: Option<(&str, ClientIdentity)>) -> Client {
+    let mut client = Client::without_system_roots();
+    client
+        .add_root_certificates_pem(server.ca_pem.as_bytes())
+        .unwrap();
+    if let Some((hosts, identity)) = identity {
+        client.use_client_certificate(hosts, identity);
+    }
+    client
+}
+
+fn test_client() -> ClientIdentity {
+    ClientIdentity::read(&fixture("client.pem"), Some(&fixture("client.key")), None).unwrap()
+}
+
+#[test]
+fn client_certificates_are_read_in_every_usual_form() {
+    let read = |cert: &str, key: Option<&str>, password: Option<&str>| {
+        let key = key.map(fixture);
+        ClientIdentity::read(&fixture(cert), key.as_deref(), password).map(|i| i.name())
+    };
+    let ok = Ok("Test Client".to_owned());
+    assert_eq!(read("client.pem", Some("client.key"), None), ok);
+    assert_eq!(read("client-combined.pem", None, None), ok);
+    assert_eq!(
+        read("rsa.pem", Some("rsa-pkcs1.key"), None),
+        Ok("Test RSA Client".to_owned())
+    );
+    // An encrypted key, and PKCS#12 files old and new.
+    for (cert, key) in [
+        ("client.pem", Some("client-encrypted.key")),
+        ("client.p12", None),
+        ("client-legacy.p12", None),
+        ("client-rc2.p12", None),
+    ] {
+        assert_eq!(
+            read(cert, key, None),
+            Err(IdentityError::NeedsPassword),
+            "{cert}"
+        );
+        assert_eq!(
+            read(cert, key, Some("nope")),
+            Err(IdentityError::WrongPassword),
+            "{cert}"
+        );
+        assert_eq!(read(cert, key, Some("butter")), ok, "{cert}");
+    }
+    assert_eq!(read("client-no-password.p12", None, None), ok);
+    let problem = |cert: &str, key: Option<&str>| read(cert, key, None).unwrap_err().to_string();
+    assert_eq!(
+        problem("client.pem", Some("other.key")),
+        "the key doesn't belong to the certificate"
+    );
+    assert_eq!(
+        problem("client.pem", None),
+        "the file holds no private key; choose the key's file too"
+    );
+    assert_eq!(problem("gone.pem", None), "`gone.pem` is gone");
+    assert_eq!(
+        problem("README.md", None),
+        "it isn't a certificate, a key or a PKCS#12 file"
+    );
+}
+
+#[tokio::test]
+async fn a_client_certificate_is_shown_to_the_servers_it_is_for() {
+    for tls12 in [false, true] {
+        let server = serve_mtls(ClientAuthMode::Required, tls12).await;
+        let authority = format!("localhost:{}", port_of(&server.url));
+
+        // None set: the server's refusal is explained, naming the server.
+        let err = mtls_client(&server, None)
+            .send(&HttpRequest::new("GET", &server.url), &Options::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Tls, "{err}");
+        assert!(
+            err.message.ends_with(&format!(
+                "the server wants a client certificate, and none is set for `{authority}`"
+            )),
+            "TLS 1.2: {tls12}: {err}"
+        );
+        assert_eq!(
+            err.client_certificate_wanted.as_deref(),
+            Some(authority.as_str())
+        );
+
+        // One for another host isn't shown.
+        let other = mtls_client(&server, Some(("api.example.com", test_client())))
+            .send(&HttpRequest::new("GET", &server.url), &Options::default())
+            .await
+            .unwrap_err();
+        assert!(other.client_certificate_wanted.is_some(), "{other}");
+
+        for hosts in ["localhost", authority.as_str(), "*"] {
+            let exchange = mtls_client(&server, Some((hosts, test_client())))
+                .send(&HttpRequest::new("GET", &server.url), &Options::default())
+                .await
+                .unwrap();
+            let hop = exchange.last();
+            assert_eq!(hop.response.body, b"secure");
+            let tls = hop.connection.tls.as_ref().unwrap();
+            assert!(tls.client_certificate_requested);
+            assert_eq!(tls.client_certificate.as_deref(), Some("Test Client"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_client_certificate_is_explained() {
+    let server = serve_mtls(ClientAuthMode::OtherIssuer, false).await;
+    let err = mtls_client(&server, Some(("localhost", test_client())))
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap_err();
+    assert!(
+        err.message.ends_with(
+            "the server doesn't trust the issuer of the client certificate `Test Client`"
+        ),
+        "{err}"
+    );
+    assert_eq!(err.client_certificate_wanted, None);
+}
+
+#[tokio::test]
+async fn a_server_that_only_asks_gets_an_answer_without_one() {
+    let server = serve_mtls(ClientAuthMode::Optional, false).await;
+    let exchange = mtls_client(&server, None)
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap();
+    let tls = exchange.last().connection.tls.clone().unwrap();
+    assert!(tls.client_certificate_requested);
+    assert_eq!(tls.client_certificate, None);
+    // A server that doesn't ask is shown nothing.
+    let plain = tls_server(&[b"http/1.1"]).await;
+    let exchange = mtls_client(&plain, Some(("*", test_client())))
+        .send(&HttpRequest::new("GET", &plain.url), &Options::default())
+        .await
+        .unwrap();
+    let tls = exchange.last().connection.tls.clone().unwrap();
+    assert!(!tls.client_certificate_requested);
+    assert_eq!(tls.client_certificate, None);
+}
+
+#[tokio::test]
+async fn client_certificates_are_kept_with_the_collection() {
+    use butter_core::local::{CLIENT_CERTIFICATE_SECRETS, LocalSettings};
+    use butter_core::secrets::{MemoryStore, SecretStore};
+
+    let server = serve_mtls(ClientAuthMode::Required, false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("shop");
+    std::fs::create_dir_all(root.join("certs")).unwrap();
+    std::fs::copy(fixture("client.p12"), root.join("certs/me.p12")).unwrap();
+    let mut local = LocalSettings::default();
+    local.set_client_certificate(&root, "LOCALHOST", &root.join("certs/me.p12"), None);
+    local.set_client_certificate(
+        &root,
+        "*.example.com",
+        &fixture("client.pem"),
+        Some(&fixture("client.key")),
+    );
+    local.save(&root).unwrap();
+    let text = std::fs::read_to_string(LocalSettings::path(&root)).unwrap();
+    assert!(
+        text.contains("\"host\": \"localhost\",\n      \"certificate\": \"certs/me.p12\""),
+        "{text}"
+    );
+    assert!(
+        !text.contains("password"),
+        "no password in the file: {text}"
+    );
+
+    let local = LocalSettings::load(&root).unwrap();
+    let mut client = Client::without_system_roots();
+    client
+        .add_root_certificates_pem(server.ca_pem.as_bytes())
+        .unwrap();
+    // Without its password kept, it is left out, with why.
+    let (_, problems) = local.configure(&root, &client, no_secrets);
+    assert_eq!(
+        problems,
+        [
+            "the client certificate for `localhost` isn't used: it needs its password, and none is kept on this machine"
+        ]
+    );
+    let secrets = MemoryStore::new();
+    secrets
+        .set(CLIENT_CERTIFICATE_SECRETS, "localhost", "butter")
+        .unwrap();
+    let (client, problems) = local.configure(&root, &client, move || Box::new(secrets));
+    assert!(problems.is_empty(), "{problems:?}");
+    let exchange = client
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap();
+    assert_eq!(exchange.last().response.body, b"secure");
+
+    let mut local = local;
+    local.remove_client_certificate("localhost");
+    assert_eq!(local.client_certificates().len(), 1);
 }

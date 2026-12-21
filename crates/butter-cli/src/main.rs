@@ -153,6 +153,12 @@ Certificates:
   Butter's app for a collection apply here too; they are kept on this
   machine in the collection's .butter/local.json. -k skips every check.
 
+Client certificates:
+  Servers that ask for a client certificate are shown the one set for
+  them in Butter's app, its password taken from the collection's secret
+  store. --cert shows another to every server instead; the password of an
+  encrypted key or a PKCS#12 file is read from BUTTER_CERT_PASSWORD.
+
 Exit codes:
   0  every request got a 1xx, 2xx or 3xx response
   1  a request got a 4xx or 5xx response, or could not be prepared
@@ -223,6 +229,19 @@ struct RunArgs {
     /// Also trust the certificate authorities in this PEM file
     #[arg(long, value_name = "FILE")]
     cacert: Option<PathBuf>,
+
+    /// Show this client certificate to servers that ask
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Show this client certificate to servers that ask: PEM (with its key, or see \
+                --key) or PKCS#12. A password is read from BUTTER_CERT_PASSWORD"
+    )]
+    cert: Option<PathBuf>,
+
+    /// The private key of --cert, when it is in a file of its own
+    #[arg(long, value_name = "FILE", requires = "cert")]
+    key: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

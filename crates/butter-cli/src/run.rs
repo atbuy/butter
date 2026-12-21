@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use butter_core::capture;
 use butter_core::collection::{Collection, Folder, RequestEntry};
-use butter_core::http::{Client, Exchange, HttpRequest, HttpVersion, Options, SendError};
+use butter_core::http::{
+    Client, ClientIdentity, Exchange, HttpRequest, HttpVersion, IdentityError, Options, SendError,
+};
 use butter_core::local::LocalSettings;
 use butter_core::model::Environment;
 use butter_core::prepare::{Context, prepare};
@@ -81,23 +83,14 @@ pub async fn run(args: RunArgs) -> Outcome {
             return Outcome::Usage;
         }
     };
-    // The certificates trusted and the checks skipped for this collection
-    // on this machine.
-    let client = match LocalSettings::load(&plan.collection.root) {
-        Ok(local) => {
-            let (client, problems) = local.configure(&plan.collection.root, &client);
-            for problem in problems {
-                report::warning(&problem);
-            }
-            client
-        }
+    let identity = match client_identity(&args) {
+        Ok(identity) => identity,
         Err(message) => {
-            report::warning(&format!(
-                "the collection's settings for this machine are left out: {message}"
-            ));
-            client
+            report::usage_error(&message);
+            return Outcome::Usage;
         }
     };
+    let client = with_local_settings(&plan.collection.root, client, identity);
     let options = Options {
         follow_redirects: !args.no_follow,
         max_redirects: args.max_redirects,
@@ -239,6 +232,63 @@ fn client(args: &RunArgs) -> Result<Client, String> {
             .map_err(|e| format!("can't use the certificate file {}: {e}", path.display()))?;
     }
     Ok(client)
+}
+
+/// `client` with the collection's settings for this machine: the
+/// certificates trusted, the client certificates and the checks skipped.
+/// `identity`, from `--cert`, is shown to every server in place of the
+/// collection's client certificates.
+fn with_local_settings(root: &Path, client: Client, identity: Option<ClientIdentity>) -> Client {
+    let mut client = match LocalSettings::load(root) {
+        Ok(mut local) => {
+            if identity.is_some() {
+                let hosts: Vec<String> = local
+                    .client_certificates()
+                    .iter()
+                    .map(|c| c.host.clone())
+                    .collect();
+                for host in hosts {
+                    local.remove_client_certificate(&host);
+                }
+            }
+            let (client, problems) = local.configure(root, &client, || secrets::open(root));
+            for problem in problems {
+                report::warning(&problem);
+            }
+            client
+        }
+        Err(message) => {
+            report::warning(&format!(
+                "the collection's settings for this machine are left out: {message}"
+            ));
+            client
+        }
+    };
+    if let Some(identity) = identity {
+        client.use_client_certificate("*", identity);
+    }
+    client
+}
+
+/// The client certificate of `--cert`, with its password from
+/// `BUTTER_CERT_PASSWORD`.
+fn client_identity(args: &RunArgs) -> Result<Option<ClientIdentity>, String> {
+    let Some(cert) = &args.cert else {
+        return Ok(None);
+    };
+    let password = std::env::var("BUTTER_CERT_PASSWORD").ok();
+    ClientIdentity::read(cert, args.key.as_deref(), password.as_deref())
+        .map(Some)
+        .map_err(|err| match err {
+            IdentityError::NeedsPassword => format!(
+                "the client certificate {} needs its password: set BUTTER_CERT_PASSWORD",
+                cert.display()
+            ),
+            other => format!(
+                "can't use the client certificate {}: {other}",
+                cert.display()
+            ),
+        })
 }
 
 /// What a run will do, worked out before anything is sent.

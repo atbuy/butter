@@ -30,6 +30,9 @@ pub(crate) struct Trust {
     exceptions: Vec<(String, Vec<u8>)>,
     /// `host:port`s whose certificates aren't checked at all.
     unchecked: Vec<String>,
+    /// Client certificates, by the hosts they are for (see
+    /// [`super::identity::host_match`]).
+    identities: Vec<(String, super::ClientIdentity)>,
 }
 
 impl Default for Trust {
@@ -39,6 +42,7 @@ impl Default for Trust {
             certificates: Vec::new(),
             exceptions: Vec::new(),
             unchecked: Vec::new(),
+            identities: Vec::new(),
         }
     }
 }
@@ -72,6 +76,26 @@ impl Trust {
         self.unchecked
             .iter()
             .any(|a| a.eq_ignore_ascii_case(authority))
+    }
+
+    /// Shows `identity` to the servers `hosts` stands for, in place of one
+    /// given for the same hosts before.
+    pub fn identify(&mut self, hosts: &str, identity: super::ClientIdentity) {
+        self.identities
+            .retain(|(h, _)| !h.eq_ignore_ascii_case(hosts));
+        self.identities.push((hosts.to_ascii_lowercase(), identity));
+    }
+
+    /// The client certificate for `authority` (`host:port`): the one given
+    /// for the closest match.
+    pub fn identity_for(&self, authority: &str) -> Option<&super::ClientIdentity> {
+        self.identities
+            .iter()
+            .filter_map(|(hosts, identity)| {
+                super::identity::host_match(hosts, authority).map(|rank| (rank, identity))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, identity)| identity)
     }
 
     fn excepted(&self, authority: &str, certificate: &CertificateDer<'_>) -> bool {

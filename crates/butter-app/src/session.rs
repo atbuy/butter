@@ -12,6 +12,7 @@ use butter_core::history::{Record, Store, Summary};
 use butter_core::http::ServerCertificate;
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
+use butter_core::secrets::SecretStore;
 use gpui::{AppContext as _, Context, EventEmitter};
 
 use crate::engine::{Job, Outcome, Sent};
@@ -39,7 +40,14 @@ pub struct Session {
     recording: bool,
     /// The requests sent, newest first.
     sent: Vec<Summary>,
+    /// The secret store, when tests give their own; otherwise the
+    /// collection's is opened where needed.
+    secrets: Option<Arc<dyn SecretStore>>,
 }
+
+/// Opens a collection's secret store, off the UI thread: the keyring may
+/// take a moment to answer.
+pub type OpenSecrets = Box<dyn FnOnce() -> Arc<dyn SecretStore> + Send>;
 
 impl EventEmitter<SessionEvent> for Session {}
 
@@ -64,7 +72,21 @@ impl Session {
             history: None,
             recording: true,
             sent: Vec::new(),
+            secrets: None,
         }
+    }
+
+    /// Keeps secrets in `store` instead of the collection's.
+    #[cfg(test)]
+    pub fn use_secret_store(&mut self, store: Arc<dyn SecretStore>) {
+        self.secrets = Some(store);
+    }
+
+    /// What opens the collection's secret store.
+    pub fn open_secrets(&self) -> OpenSecrets {
+        let fixed = self.secrets.clone();
+        let root = self.collection.root.clone();
+        Box::new(move || fixed.unwrap_or_else(|| Arc::from(butter_core::secrets::open(&root))))
     }
 
     /// Keeps sent requests in `store`, and reads the ones kept before.
@@ -292,6 +314,7 @@ impl Session {
             environment: self.environment.clone(),
             runtime: self.captured.clone(),
             local: self.local.clone(),
+            secrets: self.secrets.clone(),
         }
     }
 
