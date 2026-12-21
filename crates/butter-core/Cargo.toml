@@ -14,16 +14,20 @@ bytes = "1.12.2"
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 dotenvy = "0.15.7"
 flate2 = "1.1.11"
+hmac = "0.13.0"
 http = "1.6.0"
 http-body-util = "0.1.5"
 httparse = "1.10.1"
 hyper = { version = "1.13.1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+md-5 = "0.11.0"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha1 = "0.11.0"
+sha2 = "0.11.0"
 tokio = { version = "1.54.2", features = ["rt", "net", "time", "io-util", "sync"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 toml_edit = "0.25.22"

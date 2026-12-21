@@ -1643,3 +1643,88 @@ fn closing_edited_settings_asks_first(cx: &mut TestAppContext) {
     f.with_editor(cx, Editor::reopen_closed);
     assert_eq!(f.tabs(cx), ["orders/folder.butter"]);
 }
+
+#[gpui::test]
+fn aws_signature_fields_are_typed_and_saved(cx: &mut TestAppContext) {
+    use crate::auth_editor::Kind;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.section(Section::Auth, cx);
+    let (_, auth, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    auth.update_in(cx, |a, window, cx| a.set_kind(Kind::AwsV4, window, cx));
+    cx.run_until_parked();
+    for (field, text) in [
+        (0, "AKID"),
+        (1, "{{awsSecret}}"),
+        (3, "eu-west-1"),
+        (4, "sqs"),
+    ] {
+        let input = cx.read_entity(&auth, |a, _| a.field(field));
+        let handle = cx.read_entity(&input, gpui::Focusable::focus_handle);
+        Fixture::type_into(&handle, text, cx);
+    }
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    let saved = f.read(HEALTH);
+    let table = &saved[saved.find("[auth]").expect("no auth saved")..];
+    assert!(table.contains("type = \"aws_v4\""), "{saved}");
+    for line in [
+        "access_key_id = \"AKID\"",
+        "secret_access_key = \"{{awsSecret}}\"",
+        "region = \"eu-west-1\"",
+        "service = \"sqs\"",
+    ] {
+        assert!(table.contains(line), "{line} missing in\n{saved}");
+    }
+}
+
+#[gpui::test]
+fn digest_auth_is_answered_and_the_challenge_shown(cx: &mut TestAppContext) {
+    use crate::auth_editor::Kind;
+    let server = serve(|head| {
+        Some(if head.contains("Authorization: Digest ") {
+            json_reply(r#"{"ok":true}"#)
+        } else {
+            reply(
+                "401 Unauthorized",
+                &[(
+                    "WWW-Authenticate",
+                    r#"Digest realm="shop", qop="auth", nonce="n""#,
+                )],
+                b"",
+            )
+        })
+    });
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    f.show(HEALTH, true, cx);
+    f.set_url(&format!("http://127.0.0.1:{}/health", server.port), cx);
+    f.section(Section::Auth, cx);
+    let (_, auth, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    auth.update_in(cx, |a, window, cx| a.set_kind(Kind::Digest, window, cx));
+    cx.run_until_parked();
+    for (field, text) in [(0, "ada"), (1, "s3cret")] {
+        let input = cx.read_entity(&auth, |a, _| a.field(field));
+        let handle = cx.read_entity(&input, gpui::Focusable::focus_handle);
+        Fixture::type_into(&handle, text, cx);
+    }
+    let view = f.view(cx);
+    view.update_in(cx, |v, _, cx| v.send(cx));
+    f.wait_for_response(cx);
+    assert!(f.summary(cx).starts_with("200 OK"), "{}", f.summary(cx));
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[1].contains("s3cret"));
+    let url = format!("http://127.0.0.1:{}/health", server.port);
+    let timeline = f.lines(View::Timeline, cx);
+    assert_eq!(
+        timeline[..2],
+        [format!("GET {url} 401"), format!("GET {url} 200")]
+    );
+}

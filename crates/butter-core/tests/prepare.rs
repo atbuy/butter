@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use butter_core::collection::Collection;
+use butter_core::http::ChallengeAuth;
 use butter_core::prepare::{Context, PrepareError, Prepared, prepare};
 use butter_core::secrets::{MemoryStore, SecretStore};
 use butter_core::vars::{Issue, Variables};
@@ -288,9 +289,69 @@ fn api_keys_go_in_a_header_or_the_query() {
 #[test]
 fn unsupported_auth_is_reported() {
     let dir = collection(&[(
-        "digest.bru",
-        "get {\n  url: http://h/a\n  auth: digest\n}\n\nauth:digest {\n  username: a\n  password: b\n}\n",
+        "ntlm.bru",
+        "get {\n  url: http://h/a\n  auth: ntlm\n}\n\nauth:ntlm {\n  username: a\n  password: b\n  domain: c\n}\n",
     )]);
-    let err = prepare_named(dir.path(), "digest", None, &MemoryStore::new()).unwrap_err();
-    assert_eq!(err.to_string(), "`digest` auth is not supported yet");
+    let err = prepare_named(dir.path(), "ntlm", None, &MemoryStore::new()).unwrap_err();
+    assert_eq!(err.to_string(), "`ntlm` auth is not supported yet");
+}
+
+#[test]
+fn digest_credentials_wait_for_the_challenge() {
+    let dir = collection(&[
+        (
+            "digest.bru",
+            "get {\n  url: http://h/a\n  auth: digest\n}\n\nauth:digest {\n  username: ada\n  password: {{password}}\n}\n",
+        ),
+        ("environments/prod.bru", "vars:secret [\n  password\n]\n"),
+    ]);
+    let store = MemoryStore::new();
+    store.set("prod", "password", "hunter2").unwrap();
+    let prepared = prepare_named(dir.path(), "digest", Some("prod"), &store).unwrap();
+    assert_eq!(header(&prepared, "authorization"), None);
+    assert_eq!(
+        prepared.request.challenge,
+        Some(ChallengeAuth::Digest {
+            username: "ada".into(),
+            password: "hunter2".into()
+        })
+    );
+    assert!(prepared.secrets.contains(&"hunter2".to_owned()));
+    // Never printed by Debug, as in logs.
+    assert!(!format!("{:?}", prepared.request).contains("hunter2"));
+}
+
+#[test]
+fn wsse_sets_its_header() {
+    let dir = collection(&[(
+        "wsse.bru",
+        "get {\n  url: http://h/a\n  auth: wsse\n}\n\nauth:wsse {\n  username: ada\n  password: hunter2\n}\n",
+    )]);
+    let prepared = prepare_named(dir.path(), "wsse", None, &MemoryStore::new()).unwrap();
+    let wsse = header(&prepared, "X-WSSE").unwrap();
+    assert!(
+        wsse.starts_with("UsernameToken Username=\"ada\", PasswordDigest=\""),
+        "{wsse}"
+    );
+    assert!(!wsse.contains("hunter2"));
+}
+
+#[test]
+fn aws_signs_the_finished_request() {
+    let dir = collection(&[(
+        "aws.bru",
+        "post {\n  url: https://sqs.eu-west-1.amazonaws.com/\n  body: json\n  auth: awsv4\n}\n\n\
+         body:json {\n  {\"a\": 1}\n}\n\n\
+         auth:awsv4 {\n  accessKeyId: AKID\n  secretAccessKey: shh\n  sessionToken: tok\n  service: sqs\n  region: eu-west-1\n  profileName: \n}\n",
+    )]);
+    let prepared = prepare_named(dir.path(), "aws", None, &MemoryStore::new()).unwrap();
+    let authorization = header(&prepared, "authorization").unwrap();
+    assert!(
+        authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKID/"),
+        "{authorization}"
+    );
+    assert!(authorization.contains("/eu-west-1/sqs/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token, Signature="));
+    assert_eq!(header(&prepared, "x-amz-security-token"), Some("tok"));
+    assert!(header(&prepared, "x-amz-date").is_some());
+    assert!(!format!("{:?}", prepared.request.headers).contains("shh"));
 }

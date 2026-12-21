@@ -5,7 +5,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use butter_core::http::{Client, ErrorKind, HttpRequest, HttpVersion, Options, USER_AGENT};
+use butter_core::http::{
+    ChallengeAuth, Client, ErrorKind, HttpRequest, HttpVersion, Options, USER_AGENT,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -674,4 +676,127 @@ async fn uses_http2_when_the_server_offers_it() {
     };
     let exchange = client.send(&request, &options).await.unwrap();
     assert_eq!(exchange.response().version, "HTTP/1.1");
+}
+
+/// A field of a Digest `Authorization` header, quoted or not.
+fn digest_field<'a>(header: &'a str, name: &str) -> &'a str {
+    let at = header.find(&format!("{name}=")).unwrap() + name.len() + 1;
+    let rest = &header[at..];
+    match rest.strip_prefix('"') {
+        Some(quoted) => &quoted[..quoted.find('"').unwrap()],
+        None => &rest[..rest.find(',').unwrap_or(rest.len())],
+    }
+}
+
+fn md5_hex(text: &str) -> String {
+    use md5::Digest as _;
+    md5::Md5::digest(text)
+        .iter()
+        .fold(String::new(), |mut s, b| {
+            use std::fmt::Write as _;
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+#[tokio::test]
+async fn digest_auth_answers_the_challenge_and_keeps_the_401_as_a_hop() {
+    let (base, received) = serve(|request| {
+        let Some(line) = request
+            .lines()
+            .find(|l| l.starts_with("Authorization: Digest "))
+        else {
+            return b"HTTP/1.1 401 Unauthorized\r\n\
+                WWW-Authenticate: Basic realm=\"shop\"\r\n\
+                WWW-Authenticate: Digest realm=\"shop\", qop=\"auth\", nonce=\"abc\", opaque=\"xyz\"\r\n\
+                Content-Length: 0\r\n\r\n"
+                .to_vec();
+        };
+        // Checked the server's way, independently of the client's code.
+        let header = line.trim_start_matches("Authorization: ");
+        let field = |name| digest_field(header, name);
+        let ha1 = md5_hex("ada:shop:s3cret");
+        let ha2 = md5_hex(&format!("GET:{}", field("uri")));
+        let expected = md5_hex(&format!(
+            "{ha1}:abc:{}:{}:auth:{ha2}",
+            field("nc"),
+            field("cnonce")
+        ));
+        if field("response") == expected && field("opaque") == "xyz" && field("username") == "ada"
+        {
+            ok("welcome")
+        } else {
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec()
+        }
+    })
+    .await;
+    let mut request = HttpRequest::new("GET", &format!("{base}/orders?page=2"));
+    request.challenge = Some(ChallengeAuth::Digest {
+        username: "ada".into(),
+        password: "s3cret".into(),
+    });
+    let exchange = Client::new()
+        .send(&request, &Options::default())
+        .await
+        .unwrap();
+    let statuses: Vec<u16> = exchange.hops.iter().map(|h| h.response.status).collect();
+    assert_eq!(statuses, [401, 200]);
+    assert_eq!(exchange.response().body, b"welcome");
+    let second = String::from_utf8_lossy(&received.lock().unwrap()[1]).into_owned();
+    assert!(second.contains("uri=\"/orders?page=2\""), "{second}");
+    // The password itself is never sent.
+    assert!(!second.contains("s3cret"));
+}
+
+#[tokio::test]
+async fn a_wrong_password_ends_with_the_second_401() {
+    let (base, received) = serve(|_| {
+        b"HTTP/1.1 401 Unauthorized\r\n\
+          WWW-Authenticate: Digest realm=\"r\", nonce=\"n\"\r\nContent-Length: 0\r\n\r\n"
+            .to_vec()
+    })
+    .await;
+    let mut request = HttpRequest::new("GET", &format!("{base}/"));
+    request.challenge = Some(ChallengeAuth::Digest {
+        username: "a".into(),
+        password: "wrong".into(),
+    });
+    let exchange = Client::new()
+        .send(&request, &Options::default())
+        .await
+        .unwrap();
+    // Answered once, never again.
+    assert_eq!(exchange.hops.len(), 2);
+    assert_eq!(received.lock().unwrap().len(), 2);
+    assert_eq!(exchange.response().status, 401);
+}
+
+#[tokio::test]
+async fn aws_headers_and_digest_credentials_stay_behind_on_another_site() {
+    let (other, other_received) = serve(|_| {
+        b"HTTP/1.1 401 Unauthorized\r\n\
+          WWW-Authenticate: Digest realm=\"r\", nonce=\"n\"\r\nContent-Length: 0\r\n\r\n"
+            .to_vec()
+    })
+    .await;
+    let target = format!("{other}/landing");
+    let (base, _) = serve(move |_| redirect("302 Found", &target)).await;
+    let mut request = HttpRequest::new("GET", &format!("{base}/"))
+        .header("X-Amz-Date", "20150830T123600Z")
+        .header("X-Amz-Security-Token", "tok");
+    request.challenge = Some(ChallengeAuth::Digest {
+        username: "a".into(),
+        password: "p".into(),
+    });
+    let exchange = Client::new()
+        .send(&request, &Options::default())
+        .await
+        .unwrap();
+    // The other site's challenge isn't answered with these credentials.
+    assert_eq!(exchange.hops.len(), 2);
+    let landing = String::from_utf8_lossy(&other_received.lock().unwrap()[0]).into_owned();
+    assert!(
+        !landing.to_ascii_lowercase().contains("x-amz-"),
+        "{landing}"
+    );
 }

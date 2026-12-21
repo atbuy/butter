@@ -35,6 +35,25 @@ pub struct HttpRequest {
     /// Sent in this order, with names in this case (HTTP/2 lowercases them).
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Credentials given only when the server asks for them with a `401`.
+    pub challenge: Option<ChallengeAuth>,
+}
+
+/// Auth that answers the server's challenge, sending the request again.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ChallengeAuth {
+    Digest { username: String, password: String },
+}
+
+impl fmt::Debug for ChallengeAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ChallengeAuth::Digest { username, .. } => f
+                .debug_struct("Digest")
+                .field("username", username)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl HttpRequest {
@@ -44,6 +63,7 @@ impl HttpRequest {
             url: url.to_owned(),
             headers: Vec::new(),
             body: Vec::new(),
+            challenge: None,
         }
     }
 
@@ -363,6 +383,7 @@ impl Client {
     ) -> Result<Exchange, SendError> {
         let mut hops = Vec::new();
         let mut current = request.clone();
+        let mut answered = false;
         loop {
             let result = match options.timeout {
                 Some(limit) => tokio::time::timeout(limit, self.send_one(&current, options))
@@ -386,6 +407,15 @@ impl Client {
                     return Err(err);
                 }
             };
+            if !answered {
+                if let Some(next) = answer_challenge(&current, &hop) {
+                    // The `401` stays in the exchange as a hop of its own.
+                    answered = true;
+                    hops.push(hop);
+                    current = next;
+                    continue;
+                }
+            }
             let next = options
                 .follow_redirects
                 .then(|| redirect(&current, &hop))
@@ -496,8 +526,41 @@ fn redirect(request: &HttpRequest, hop: &Hop) -> Option<HttpRequest> {
     }
     if from.origin() != to.origin() {
         next.headers.retain(|(name, _)| !is_credential_header(name));
+        next.challenge = None;
     }
     Some(next)
+}
+
+/// The request sent again with an answer to the hop's auth challenge, when
+/// it was a `401` the request has credentials for.
+fn answer_challenge(request: &HttpRequest, hop: &Hop) -> Option<HttpRequest> {
+    let response = &hop.response;
+    if response.status != 401
+        || request
+            .headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+    {
+        return None;
+    }
+    match request.challenge.as_ref()? {
+        ChallengeAuth::Digest { username, password } => {
+            let challenge = crate::auth::digest::Challenge::pick(
+                response
+                    .headers
+                    .iter()
+                    .filter(|(n, _)| n.eq_ignore_ascii_case("www-authenticate"))
+                    .map(|(_, v)| v.as_str()),
+            )?;
+            let url = Url::parse(request.url.trim()).ok()?;
+            let target = &url[url::Position::BeforePath..url::Position::AfterQuery];
+            let header =
+                challenge.answer(username, password, &request.method, target, &request.body);
+            let mut next = request.clone();
+            next.headers.push(("Authorization".to_owned(), header));
+            Some(next)
+        }
+    }
 }
 
 fn is_body_header(name: &str) -> bool {
@@ -512,11 +575,15 @@ fn is_body_header(name: &str) -> bool {
     .any(|h| name.eq_ignore_ascii_case(h))
 }
 
-/// Headers never carried to another site by a redirect.
+/// Headers never carried to another site by a redirect. An AWS signature
+/// is made for one host, so its headers stay behind too.
 fn is_credential_header(name: &str) -> bool {
     ["authorization", "cookie", "proxy-authorization", "host"]
         .iter()
         .any(|h| name.eq_ignore_ascii_case(h))
+        || name
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("x-amz-"))
 }
 
 fn host_of(url: &str) -> String {

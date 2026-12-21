@@ -1,7 +1,8 @@
 //! The Auth section: how the request authenticates.
 //!
-//! Inherit, none, Basic, Bearer and API key are edited here. Other methods
-//! read from files are shown and kept, and can be switched away from.
+//! Inherit, none, Basic, Bearer, API key, Digest, WSSE and AWS Signature v4
+//! are edited here. Other methods read from files are shown and kept, and
+//! can be switched away from.
 
 use std::collections::HashMap;
 
@@ -29,15 +30,21 @@ pub enum Kind {
     Basic,
     Bearer,
     ApiKey,
+    Digest,
+    Wsse,
+    AwsV4,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Inherit,
         Kind::None,
         Kind::Basic,
         Kind::Bearer,
         Kind::ApiKey,
+        Kind::Digest,
+        Kind::Wsse,
+        Kind::AwsV4,
     ];
 
     pub fn of(auth: &Auth) -> Option<Kind> {
@@ -47,6 +54,9 @@ impl Kind {
             Auth::Basic { .. } => Kind::Basic,
             Auth::Bearer { .. } => Kind::Bearer,
             Auth::ApiKey { .. } => Kind::ApiKey,
+            Auth::Digest { .. } => Kind::Digest,
+            Auth::Wsse { .. } => Kind::Wsse,
+            Auth::AwsV4 { .. } => Kind::AwsV4,
             _ => return None,
         })
     }
@@ -58,6 +68,9 @@ impl Kind {
             Kind::Basic => "Basic",
             Kind::Bearer => "Bearer token",
             Kind::ApiKey => "API key",
+            Kind::Digest => "Digest",
+            Kind::Wsse => "WSSE",
+            Kind::AwsV4 => "AWS Signature v4",
         }
     }
 
@@ -77,6 +90,22 @@ impl Kind {
                 value: String::new(),
                 placement: ApiKeyPlacement::Header,
             },
+            Kind::Digest => Auth::Digest {
+                username: String::new(),
+                password: String::new(),
+            },
+            Kind::Wsse => Auth::Wsse {
+                username: String::new(),
+                password: String::new(),
+            },
+            Kind::AwsV4 => Auth::AwsV4 {
+                access_key_id: String::new(),
+                secret_access_key: String::new(),
+                session_token: String::new(),
+                service: String::new(),
+                region: String::new(),
+                profile_name: String::new(),
+            },
         }
     }
 }
@@ -84,10 +113,7 @@ impl Kind {
 /// The name of a method that isn't edited here.
 fn other_label(auth: &Auth) -> String {
     match auth {
-        Auth::Digest { .. } => "Digest".into(),
         Auth::Ntlm { .. } => "NTLM".into(),
-        Auth::Wsse { .. } => "WSSE".into(),
-        Auth::AwsV4 { .. } => "AWS Signature v4".into(),
         Auth::OAuth2 { .. } => "OAuth 2.0".into(),
         Auth::Unknown { mode, .. } => format!("“{mode}”"),
         _ => "Other".into(),
@@ -187,9 +213,19 @@ impl AuthEditor {
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.subscriptions.clear();
         let labels: &[(&'static str, bool)] = match &self.auth {
-            Auth::Basic { .. } => &[("Username", false), ("Password", true)],
+            Auth::Basic { .. } | Auth::Digest { .. } | Auth::Wsse { .. } => {
+                &[("Username", false), ("Password", true)]
+            }
             Auth::Bearer { .. } => &[("Token", true)],
             Auth::ApiKey { .. } => &[("Key", false), ("Value", true)],
+            Auth::AwsV4 { .. } => &[
+                ("Access key ID", false),
+                ("Secret access key", true),
+                ("Session token", true),
+                ("Region", false),
+                ("Service", false),
+                ("Profile", false),
+            ],
             _ => &[],
         };
         let values = values(&self.auth);
@@ -250,6 +286,22 @@ impl AuthEditor {
                 value: get(1),
                 placement: *placement,
             },
+            Auth::Digest { .. } => Auth::Digest {
+                username: get(0),
+                password: get(1),
+            },
+            Auth::Wsse { .. } => Auth::Wsse {
+                username: get(0),
+                password: get(1),
+            },
+            Auth::AwsV4 { .. } => Auth::AwsV4 {
+                access_key_id: get(0),
+                secret_access_key: get(1),
+                session_token: get(2),
+                region: get(3),
+                service: get(4),
+                profile_name: get(5),
+            },
             _ => return,
         };
         self.changed(auth, cx);
@@ -293,6 +345,24 @@ fn values(auth: &Auth) -> Vec<String> {
         Auth::Basic { username, password } => vec![username.clone(), password.clone()],
         Auth::Bearer { token } => vec![token.clone()],
         Auth::ApiKey { key, value, .. } => vec![key.clone(), value.clone()],
+        Auth::Digest { username, password } | Auth::Wsse { username, password } => {
+            vec![username.clone(), password.clone()]
+        }
+        Auth::AwsV4 {
+            access_key_id,
+            secret_access_key,
+            session_token,
+            service,
+            region,
+            profile_name,
+        } => vec![
+            access_key_id.clone(),
+            secret_access_key.clone(),
+            session_token.clone(),
+            region.clone(),
+            service.clone(),
+            profile_name.clone(),
+        ],
         _ => Vec::new(),
     }
 }
@@ -408,12 +478,6 @@ fn other_fields(auth: &Auth) -> Vec<(String, String)> {
     };
     let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
     match auth {
-        Auth::Digest { username, password } | Auth::Wsse { username, password } => {
-            vec![
-                pair("Username", username),
-                pair("Password", &hide(password)),
-            ]
-        }
         Auth::Ntlm {
             username,
             password,
@@ -422,16 +486,6 @@ fn other_fields(auth: &Auth) -> Vec<(String, String)> {
             pair("Username", username),
             pair("Password", &hide(password)),
             pair("Domain", domain),
-        ],
-        Auth::AwsV4 {
-            access_key_id,
-            service,
-            region,
-            ..
-        } => vec![
-            pair("Access key ID", access_key_id),
-            pair("Service", service),
-            pair("Region", region),
         ],
         Auth::OAuth2 { fields } | Auth::Unknown { fields, .. } => fields
             .iter()

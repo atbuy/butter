@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
+use crate::auth::{aws, wsse};
 use crate::collection::{Collection, Folder};
-use crate::http::HttpRequest;
+use crate::http::{ChallengeAuth, HttpRequest};
 use crate::model::{ApiKeyPlacement, Auth, Body, FormPart, KeyValue, PartValue, Request};
 use crate::vars::{Issue, Resolved, Variables};
 
@@ -39,6 +40,8 @@ pub enum PrepareError {
     GraphQlVariables(serde_json::Error),
     /// The auth method isn't supported yet.
     UnsupportedAuth(String),
+    /// The auth can't be applied, such as an AWS profile that isn't there.
+    Auth(String),
     /// The body type isn't supported.
     UnsupportedBody(String),
 }
@@ -61,6 +64,7 @@ impl fmt::Display for PrepareError {
             PrepareError::UnsupportedAuth(mode) => {
                 write!(f, "`{mode}` auth is not supported yet")
             }
+            PrepareError::Auth(why) => f.write_str(why),
             PrepareError::UnsupportedBody(mode) => write!(f, "`{mode}` bodies are not supported"),
         }
     }
@@ -121,7 +125,7 @@ pub fn prepare(
     }
 
     let mut url = url;
-    apply_auth(
+    let finish = apply_auth(
         effective_auth(request, context),
         &mut headers,
         &mut url,
@@ -129,13 +133,31 @@ pub fn prepare(
     )?;
 
     let method = request.method.map_or("GET", |m| m.as_str());
+    let mut http = HttpRequest {
+        method: method.to_owned(),
+        url,
+        headers: headers.0,
+        body,
+        challenge: None,
+    };
+    match finish {
+        Finish::Nothing => {}
+        Finish::Challenge(auth) => http.challenge = Some(auth),
+        Finish::Aws {
+            credentials,
+            region,
+            service,
+        } => aws::sign(
+            &mut http,
+            &credentials,
+            &region,
+            &service,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|why| PrepareError::Auth(format!("can't sign the request for AWS: {why}")))?,
+    }
     Ok(Prepared {
-        request: HttpRequest {
-            method: method.to_owned(),
-            url,
-            headers: headers.0,
-            body,
-        },
+        request: http,
         issues: out.issues,
         secrets: with_encoded_forms(out.secrets),
     })
@@ -400,12 +422,25 @@ fn read_body_file(
     }
 }
 
+/// Auth left to do once the request is complete.
+enum Finish {
+    Nothing,
+    /// Answer the server's challenge when it asks.
+    Challenge(ChallengeAuth),
+    /// Sign the whole request.
+    Aws {
+        credentials: aws::Credentials,
+        region: String,
+        service: String,
+    },
+}
+
 fn apply_auth(
     auth: &Auth,
     headers: &mut Headers,
     url: &mut String,
     out: &mut Filler<'_>,
-) -> Result<(), PrepareError> {
+) -> Result<Finish, PrepareError> {
     match auth {
         Auth::None | Auth::Inherit => {}
         Auth::Basic { username, password } => {
@@ -430,7 +465,7 @@ fn apply_auth(
             let key = out.fill(key);
             let value = out.fill(value);
             if key.is_empty() {
-                return Ok(());
+                return Ok(Finish::Nothing);
             }
             match placement {
                 ApiKeyPlacement::Header => headers.set(&key, value),
@@ -447,12 +482,48 @@ fn apply_auth(
                 }
             }
         }
-        Auth::Digest { .. } => return Err(PrepareError::UnsupportedAuth("digest".into())),
+        Auth::Digest { username, password } => {
+            return Ok(Finish::Challenge(ChallengeAuth::Digest {
+                username: out.fill(username),
+                password: out.fill(password),
+            }));
+        }
+        Auth::Wsse { username, password } => {
+            let username = out.fill(username);
+            let password = out.fill(password);
+            headers.set("X-WSSE", wsse::header(&username, &password));
+        }
+        Auth::AwsV4 {
+            access_key_id,
+            secret_access_key,
+            session_token,
+            service,
+            region,
+            profile_name,
+        } => {
+            let profile_name = out.fill(profile_name);
+            let credentials = if profile_name.trim().is_empty() {
+                aws::Credentials {
+                    access_key_id: out.fill(access_key_id),
+                    secret_access_key: out.fill(secret_access_key),
+                    session_token: out.fill(session_token),
+                }
+            } else {
+                let credentials = aws::profile(profile_name.trim()).map_err(PrepareError::Auth)?;
+                // Values read from a file are secret wherever they show.
+                out.add_secret(credentials.secret_access_key.clone());
+                out.add_secret(credentials.session_token.clone());
+                credentials
+            };
+            return Ok(Finish::Aws {
+                credentials,
+                region: out.fill(region),
+                service: out.fill(service),
+            });
+        }
         Auth::Ntlm { .. } => return Err(PrepareError::UnsupportedAuth("ntlm".into())),
-        Auth::Wsse { .. } => return Err(PrepareError::UnsupportedAuth("wsse".into())),
-        Auth::AwsV4 { .. } => return Err(PrepareError::UnsupportedAuth("awsv4".into())),
         Auth::OAuth2 { .. } => return Err(PrepareError::UnsupportedAuth("oauth2".into())),
         Auth::Unknown { mode, .. } => return Err(PrepareError::UnsupportedAuth(mode.clone())),
     }
-    Ok(())
+    Ok(Finish::Nothing)
 }

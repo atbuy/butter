@@ -593,12 +593,19 @@ impl ResponsePanel {
 
     fn render_failure(&self, shown: &Shown, cx: &App) -> AnyElement {
         let colors = theme::colors(cx);
-        let (title, message, redirects) = match &shown.sent.outcome {
-            Outcome::NotPrepared(message) => ("Not sent", message.clone(), 0),
+        let (title, message, earlier) = match &shown.sent.outcome {
+            Outcome::NotPrepared(message) => ("Not sent", message.clone(), None),
             Outcome::NotSent(err) => (
                 error_title(err.kind),
                 self.mask(&shown.sent, &capitalized(&err.message)),
-                err.hops.len(),
+                (!err.hops.is_empty()).then(|| {
+                    let n = err.hops.len();
+                    if err.hops.iter().all(|h| h.response.is_redirect()) {
+                        crate::workspace::plural(n, "redirect", "redirects")
+                    } else {
+                        crate::workspace::plural(n, "earlier request", "earlier requests")
+                    }
+                }),
             ),
             Outcome::Response(_) => unreachable!("only failures are drawn here"),
         };
@@ -612,11 +619,12 @@ impl ResponsePanel {
                     .text_size(px(CODE_SIZE))
                     .child(message),
             )
-            .when(redirects > 0, |d| {
-                d.child(div().text_color(colors.text_secondary).child(format!(
-                    "After {}",
-                    crate::workspace::plural(redirects, "redirect", "redirects")
-                )))
+            .when_some(earlier, |d, earlier| {
+                d.child(
+                    div()
+                        .text_color(colors.text_secondary)
+                        .child(format!("After {earlier}")),
+                )
             })
             .into_any_element()
     }
@@ -813,8 +821,15 @@ impl ResponsePanel {
                     .gap_1()
                     .text_size(px(12.5))
                     .when(exchange.hops.len() > 1, |list| {
-                        list.child(section_title("Redirects", cx))
-                            .children(timeline_redirects(exchange, cx))
+                        list.child(section_title(
+                            if only_redirects(&exchange.hops) {
+                                "Redirects"
+                            } else {
+                                "Requests"
+                            },
+                            cx,
+                        ))
+                        .children(timeline_redirects(exchange, cx))
                     })
                     .child(section_title("Timing", cx))
                     .children(timeline_timing(exchange.last(), cx))
@@ -829,6 +844,14 @@ impl Default for ResponsePanel {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Whether every hop before the last was a redirect, rather than a challenge
+/// answered by sending again.
+fn only_redirects(hops: &[butter_core::http::Hop]) -> bool {
+    hops[..hops.len().saturating_sub(1)]
+        .iter()
+        .all(|h| h.response.is_redirect())
 }
 
 /// One row per hop: its status, request and time.
