@@ -207,6 +207,11 @@ impl Reporter {
                 let message = mask_secrets(&err.message, &ran.secrets, MASK);
                 println!("{line}  {FAIL}{message}{FAIL:#}");
                 println!("{pad}    {DIM}{}{DIM:#}", ran.file.display());
+                if err.kind == ErrorKind::Tls && err.message.contains("the certificate") {
+                    println!(
+                        "{pad}    {DIM}--cacert FILE trusts the certificate, -k skips the checks{DIM:#}"
+                    );
+                }
             }
         }
         for warning in &ran.warnings {

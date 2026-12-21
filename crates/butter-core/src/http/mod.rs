@@ -13,13 +13,13 @@ mod connect;
 mod decode;
 mod h1;
 mod h2;
+mod trust;
 
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustls::RootCertStore;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use serde::{Deserialize, Serialize};
@@ -344,7 +344,7 @@ impl std::error::Error for CertificateError {}
 /// Sends requests. Holds the trusted certificates, so make one and reuse it.
 #[derive(Debug, Clone)]
 pub struct Client {
-    roots: Arc<RootCertStore>,
+    trust: Arc<trust::Trust>,
 }
 
 impl Default for Client {
@@ -356,18 +356,17 @@ impl Default for Client {
 impl Client {
     /// A client that trusts the system's certificate authorities.
     pub fn new() -> Self {
-        let mut roots = RootCertStore::empty();
-        let found = rustls_native_certs::load_native_certs();
-        roots.add_parsable_certificates(found.certs);
+        let mut trust = trust::Trust::default();
+        trust.add(rustls_native_certs::load_native_certs().certs);
         Self {
-            roots: Arc::new(roots),
+            trust: Arc::new(trust),
         }
     }
 
     /// A client that trusts no certificate authority until some are added.
     pub fn without_system_roots() -> Self {
         Self {
-            roots: Arc::new(RootCertStore::empty()),
+            trust: Arc::new(trust::Trust::default()),
         }
     }
 
@@ -384,7 +383,7 @@ impl Client {
         if certs.is_empty() {
             return Err(CertificateError("no certificates found".into()));
         }
-        let (added, _ignored) = Arc::make_mut(&mut self.roots).add_parsable_certificates(certs);
+        let added = Arc::make_mut(&mut self.trust).add(certs);
         if added == 0 {
             return Err(CertificateError(
                 "none of the certificates are usable".into(),
@@ -513,7 +512,7 @@ impl Client {
                 tls: Duration::ZERO,
                 http2: false,
             },
-            None => connect::open(&url, options, &self.roots).await?,
+            None => connect::open(&url, options, &self.trust).await?,
         };
         let (mut hop, stream) = if connected.http2 {
             (

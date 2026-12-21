@@ -507,13 +507,20 @@ struct TlsServer {
 /// A TLS server for `localhost` with a fresh self-signed certificate,
 /// offering the given ALPN protocols and answering HTTP/1.1 or HTTP/2.
 async fn tls_server(alpn: &[&[u8]]) -> TlsServer {
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-
     let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-    let cert: CertificateDer<'static> = generated.cert.der().clone();
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-        generated.signing_key.serialize_der(),
-    ));
+    serve_tls(generated.cert.der().clone(), &generated.signing_key, alpn).await
+}
+
+/// A TLS server for `localhost` presenting `cert`.
+async fn serve_tls(
+    cert: rustls::pki_types::CertificateDer<'static>,
+    signing_key: &rcgen::KeyPair,
+    alpn: &[&[u8]],
+) -> TlsServer {
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    let ca_pem = pem_of(&cert);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -546,8 +553,165 @@ async fn tls_server(alpn: &[&[u8]]) -> TlsServer {
     });
     TlsServer {
         url: format!("https://localhost:{}/path?q=1", address.port()),
-        ca_pem: generated.cert.pem(),
+        ca_pem,
     }
+}
+
+fn pem_of(cert: &[u8]) -> String {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD.encode(cert);
+    let lines: Vec<&str> = text
+        .as_bytes()
+        .chunks(64)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        lines.join("\n")
+    )
+}
+
+/// A self-signed certificate made the way OpenSSL makes them by default:
+/// its own certificate authority.
+fn self_signed_authority(
+    names: &[&str],
+    common_name: &str,
+    valid: (i32, i32),
+) -> (rustls::pki_types::CertificateDer<'static>, rcgen::KeyPair) {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params =
+        rcgen::CertificateParams::new(names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>())
+            .unwrap();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, common_name);
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.not_before = rcgen::date_time_ymd(valid.0, 1, 1);
+    params.not_after = rcgen::date_time_ymd(valid.1, 1, 1);
+    let cert = params.self_signed(&key).unwrap();
+    (cert.der().clone(), key)
+}
+
+/// Sends to `server` trusting only its certificate, and returns the error.
+async fn refusal(server: &TlsServer, trusted: bool) -> String {
+    let mut client = Client::without_system_roots();
+    if trusted {
+        client
+            .add_root_certificates_pem(server.ca_pem.as_bytes())
+            .unwrap();
+    }
+    let err = client
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Tls);
+    err.to_string()
+}
+
+#[tokio::test]
+async fn a_trusted_self_signed_authority_is_accepted_as_the_server() {
+    let (cert, key) = self_signed_authority(&["localhost"], "localhost", (2020, 2090));
+    let server = serve_tls(cert, &key, &[b"http/1.1"]).await;
+    let mut client = Client::without_system_roots();
+    client
+        .add_root_certificates_pem(server.ca_pem.as_bytes())
+        .unwrap();
+    let exchange = client
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap();
+    assert_eq!(exchange.last().response.body, b"secure");
+}
+
+#[tokio::test]
+async fn a_trusted_certificate_still_needs_the_right_name() {
+    let (cert, key) = self_signed_authority(
+        &["api.example.test", "*.example.test", "10.0.0.7"],
+        "api",
+        (2020, 2090),
+    );
+    let server = serve_tls(cert, &key, &[b"http/1.1"]).await;
+    assert_eq!(
+        refusal(&server, true).await,
+        "the TLS handshake with `localhost` failed: the certificate is for \
+         `api.example.test`, `*.example.test` and `10.0.0.7`, not `localhost`"
+    );
+}
+
+#[tokio::test]
+async fn a_trusted_certificate_still_needs_to_be_in_date() {
+    let (cert, key) = self_signed_authority(&["localhost"], "localhost", (2019, 2021));
+    let server = serve_tls(cert, &key, &[b"http/1.1"]).await;
+    assert!(
+        refusal(&server, true)
+            .await
+            .ends_with("the certificate expired on 1 Jan 2021"),
+    );
+    let (cert, key) = self_signed_authority(&["localhost"], "localhost", (2090, 2095));
+    let server = serve_tls(cert, &key, &[b"http/1.1"]).await;
+    assert!(refusal(&server, true).await.ends_with(
+        "the certificate is only valid from 1 Jan 2090; is this computer's clock right?"
+    ));
+}
+
+#[tokio::test]
+async fn an_untrusted_self_signed_authority_is_called_untrusted() {
+    let (cert, key) = self_signed_authority(&["localhost"], "localhost", (2020, 2090));
+    let server = serve_tls(cert, &key, &[b"http/1.1"]).await;
+    assert!(
+        refusal(&server, false)
+            .await
+            .ends_with("the certificate is self-signed, and this computer doesn't trust it"),
+    );
+    // Another certificate of the same name trusted instead.
+    let (other, _) = self_signed_authority(&["localhost"], "localhost", (2020, 2090));
+    let mut server = server;
+    server.ca_pem = pem_of(&other);
+    assert!(
+        refusal(&server, true)
+            .await
+            .ends_with("the certificate is self-signed, and this computer doesn't trust it"),
+    );
+}
+
+#[tokio::test]
+async fn a_name_only_in_the_common_name_is_explained() {
+    let (cert, key) = self_signed_authority(&[], "localhost", (2020, 2090));
+    let server = serve_tls(cert, &key, &[b"http/1.1"]).await;
+    assert!(refusal(&server, true).await.ends_with(
+        "the certificate names no host: it has no subject alternative names, \
+         and its common name (`localhost`) isn't used for this"
+    ));
+}
+
+#[tokio::test]
+async fn a_wrong_name_under_a_trusted_authority_is_explained() {
+    // Signed by a trusted authority, so rustls itself finds the wrong name.
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.distinguished_name
+        .push(rcgen::DnType::CommonName, "Test authority");
+    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_cert = ca.self_signed(&ca_key).unwrap();
+    let issuer = rcgen::Issuer::new(ca, ca_key);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut leaf = rcgen::CertificateParams::new(vec!["shop.test".to_owned()]).unwrap();
+    leaf.distinguished_name
+        .push(rcgen::DnType::CommonName, "shop.test");
+    let leaf = leaf.signed_by(&key, &issuer).unwrap();
+    let mut server = serve_tls(leaf.der().clone(), &key, &[b"http/1.1"]).await;
+    server.ca_pem = ca_cert.pem();
+    assert!(
+        refusal(&server, true)
+            .await
+            .ends_with("the certificate is for `shop.test`, not `localhost`"),
+    );
+    // Not trusted at all: said as such, not as self-signed.
+    assert!(
+        refusal(&server, false)
+            .await
+            .ends_with("the certificate is not signed by an authority this computer trusts"),
+    );
 }
 
 async fn serve_h2(io: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static) {
@@ -583,7 +747,7 @@ async fn untrusted_certificates_are_refused_with_a_reason() {
     assert_eq!(err.kind, ErrorKind::Tls);
     assert!(
         err.to_string()
-            .contains("the certificate is not signed by a trusted authority"),
+            .ends_with("the certificate is self-signed, and this computer doesn't trust it"),
         "{err}"
     );
 }

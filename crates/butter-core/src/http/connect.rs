@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use url::{Host, Url};
 
+use super::trust::{Refused, Trust, Verifier};
 use super::{Connection, ErrorKind, HttpVersion, Options, SendError, TlsInfo, format_duration};
 
 /// A plain or TLS connection.
@@ -38,7 +39,7 @@ pub(super) struct Connected {
 pub(super) async fn open(
     url: &Url,
     options: &Options,
-    roots: &Arc<RootCertStore>,
+    trust: &Arc<Trust>,
 ) -> Result<Connected, SendError> {
     let host = url.host().expect("checked before connecting");
     let port = url.port_or_known_default().unwrap_or(80);
@@ -98,7 +99,7 @@ pub(super) async fn open(
     }
 
     let started = Instant::now();
-    let (stream, info) = handshake(tcp, &host_name, roots, options).await?;
+    let (stream, info) = handshake(tcp, &host_name, trust, options).await?;
     let tls = started.elapsed();
     let alpn = info.alpn.clone();
     Ok(Connected {
@@ -119,10 +120,10 @@ pub(super) async fn open(
 async fn handshake(
     tcp: TcpStream,
     host_name: &str,
-    roots: &Arc<RootCertStore>,
+    trust: &Arc<Trust>,
     options: &Options,
 ) -> Result<(TlsStream<TcpStream>, TlsInfo), SendError> {
-    let config = tls_config(roots, options);
+    let config = tls_config(trust, options);
     let server_name = ServerName::try_from(host_name.to_owned()).map_err(|_| {
         SendError::new(
             ErrorKind::InvalidRequest,
@@ -195,21 +196,20 @@ async fn connect_any(
     ))
 }
 
-fn tls_config(roots: &Arc<RootCertStore>, options: &Options) -> ClientConfig {
+fn tls_config(trust: &Arc<Trust>, options: &Options) -> ClientConfig {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .expect("the default protocol versions are supported");
-    let mut config = if options.insecure {
-        builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
-            .with_no_client_auth()
+    let verifier: Arc<dyn ServerCertVerifier> = if options.insecure {
+        Arc::new(AcceptAny(provider))
     } else {
-        builder
-            .with_root_certificates(roots.clone())
-            .with_no_client_auth()
+        Arc::new(Verifier::new(trust.clone(), provider))
     };
+    let mut config = builder
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
     config.alpn_protocols = match options.version {
         HttpVersion::Auto => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
         HttpVersion::Http1 => vec![b"http/1.1".to_vec()],
@@ -246,23 +246,13 @@ fn tls_reason(err: &io::Error) -> String {
         return err.to_string();
     };
     match inner {
-        rustls::Error::InvalidCertificate(cert) => {
-            use rustls::CertificateError as C;
-            match cert {
-                C::UnknownIssuer => {
-                    "the certificate is not signed by a trusted authority (for a local server, skip TLS checks or add its certificate authority)".into()
-                }
-                C::Expired | C::ExpiredContext { .. } => "the certificate has expired".into(),
-                C::NotValidForName | C::NotValidForNameContext { .. } => {
-                    "the certificate is for a different host name".into()
-                }
-                C::NotValidYet | C::NotValidYetContext { .. } => {
-                    "the certificate is not valid yet; is this machine's clock right?".into()
-                }
-                C::Revoked => "the certificate has been revoked".into(),
-                other => format!("the certificate is not valid: {other:?}"),
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => {
+            match other.0.downcast_ref::<Refused>() {
+                Some(refused) => refused.to_string(),
+                None => format!("the certificate is not valid: {}", other.0),
             }
         }
+        rustls::Error::InvalidCertificate(cert) => format!("the certificate is not valid: {cert}"),
         other => other.to_string(),
     }
 }

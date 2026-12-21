@@ -48,6 +48,15 @@ impl Utc {
         )
     }
 
+    /// Such as `3 Dec 2026`.
+    pub fn day_month_year(self) -> String {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let month = MONTHS[(self.month as usize).clamp(1, 12) - 1];
+        format!("{} {month} {}", self.day, self.year)
+    }
+
     /// Such as `20261221`.
     pub fn basic_date(self) -> String {
         format!("{:04}{:02}{:02}", self.year, self.month, self.day)

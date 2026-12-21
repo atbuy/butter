@@ -33,6 +33,7 @@ tokio = { version = "1.54.2", features = ["rt", "net", "time", "io-util", "sync"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 toml_edit = "0.25.22"
 url = "2.5.9"
+x509-parser = { version = "0.18.1", default-features = false }
 zeroize = "1.9.2"
 
 [dev-dependencies]
