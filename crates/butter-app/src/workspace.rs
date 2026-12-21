@@ -236,6 +236,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<notify::RecommendedWatcher>, Task<()>) {
+        // Headless tests change files and reload on purpose: a watcher's own
+        // thread would wake their deterministic scheduler from outside.
+        if cfg!(test) {
+            return (None, Task::ready(()));
+        }
         let (tx, rx) = async_channel::unbounded::<()>();
         let base = root.to_path_buf();
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -822,6 +827,13 @@ impl Workspace {
         let remove_path = path.to_owned();
         h_flex()
             .id(("recent", index))
+            .role(gpui::Role::Button)
+            .aria_label(name.to_owned())
+            .aria_description(if missing {
+                format!("{} (not found)", display_path(path))
+            } else {
+                display_path(path)
+            })
             .group("recent-row")
             .gap_2()
             .px_2()
@@ -961,6 +973,9 @@ impl Workspace {
                     .font_semibold()
                     .truncate()
                     .child(collection.name.clone())
+                    .role(gpui::Role::Button)
+                    .aria_label(collection.name.clone())
+                    .aria_description("Collection settings")
                     .tooltip(|window, cx| {
                         gpui_component::tooltip::Tooltip::new("Collection settings")
                             .build(window, cx)
@@ -1226,3 +1241,6 @@ mod tests {
         assert_eq!(plural(7, "request", "requests"), "7 requests");
     }
 }
+
+#[cfg(test)]
+mod ui_tests;

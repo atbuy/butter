@@ -10,8 +10,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, KeystrokeEvent, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    point, px,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Toggled, Window, div, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
@@ -43,7 +43,7 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 3] = [Section::Appearance, Section::Editor, Section::Shortcuts];
+    pub(crate) const ALL: [Section; 3] = [Section::Appearance, Section::Editor, Section::Shortcuts];
 
     fn label(self) -> &'static str {
         match self {
@@ -297,6 +297,10 @@ impl SettingsDialog {
         let colors = theme::colors(cx);
         let theme = cx.theme();
         v_flex()
+            .id("sections")
+            .role(Role::TabList)
+            .aria_label("Settings")
+            .aria_orientation(gpui::Orientation::Vertical)
             .w(px(NAV_WIDTH))
             .flex_none()
             .h_full()
@@ -308,6 +312,10 @@ impl SettingsDialog {
             .border_color(theme.border)
             .child(
                 div()
+                    .id("title")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label("Settings")
                     .px_2()
                     .pb_2()
                     .text_size(px(15.0))
@@ -318,6 +326,9 @@ impl SettingsDialog {
                 let selected = self.section == section;
                 div()
                     .id(section.label())
+                    .role(Role::Tab)
+                    .aria_label(section.label())
+                    .aria_selected(selected)
                     .h(px(32.0))
                     .px_2p5()
                     .flex()
@@ -430,7 +441,7 @@ impl SettingsDialog {
                     .file
                     .as_ref()
                     .map(|file| SharedString::from(crate::paths::display_path(file)));
-                card(("theme", ix), selected, cx)
+                card(("theme", ix), name.clone(), selected, cx)
                     .child(theme_sample(family.preview(dark)))
                     .child(card_label(name.clone(), selected, cx))
                     .when_some(tip, |d, tip| {
@@ -452,7 +463,12 @@ impl SettingsDialog {
             .child(field("Mode").child(h_flex().child(self.render_appearance_switch(cx))))
             .child(
                 field("Theme")
-                    .child(h_flex().flex_wrap().gap_3().children(cards))
+                    .child(
+                        choices("themes", "Theme")
+                            .flex_wrap()
+                            .gap_3()
+                            .children(cards),
+                    )
                     .when(!problems.is_empty(), |d| {
                         let theme = cx.theme();
                         d.child(
@@ -485,7 +501,7 @@ impl SettingsDialog {
     fn render_appearance_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme::colors(cx);
-        h_flex()
+        choices("appearance", "Mode")
             .p_0p5()
             .gap_0p5()
             .rounded(theme.radius)
@@ -502,30 +518,35 @@ impl SettingsDialog {
                             Appearance::Light => Icon::new(IconName::Sun),
                             Appearance::Dark => Icon::new(IconName::Moon),
                         };
-                        h_flex()
-                            .id(appearance.label())
-                            .h(px(28.0))
-                            .px_3()
-                            .gap_1p5()
-                            .rounded(theme.radius - px(2.0))
-                            .text_size(px(12.5))
-                            .cursor_default()
-                            .when(selected, |d| {
-                                d.bg(theme.background)
-                                    .font_medium()
-                                    .shadow(ring(theme.border, 1.0))
-                            })
-                            .when(!selected, |d| {
-                                d.text_color(colors.text_secondary)
-                                    .hover(|d| d.text_color(theme.foreground))
-                            })
-                            .child(icon.size(px(14.0)))
-                            .child(appearance.label())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        choice(
+                            h_flex().id(appearance.label()),
+                            appearance.label(),
+                            selected,
+                        )
+                        .h(px(28.0))
+                        .px_3()
+                        .gap_1p5()
+                        .rounded(theme.radius - px(2.0))
+                        .text_size(px(12.5))
+                        .cursor_default()
+                        .when(selected, |d| {
+                            d.bg(theme.background)
+                                .font_medium()
+                                .shadow(ring(theme.border, 1.0))
+                        })
+                        .when(!selected, |d| {
+                            d.text_color(colors.text_secondary)
+                                .hover(|d| d.text_color(theme.foreground))
+                        })
+                        .child(icon.size(px(14.0)))
+                        .child(appearance.label())
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
                                 if this.appearance != appearance {
                                     this.change(Change::Appearance(appearance), cx);
                                 }
-                            }))
+                            },
+                        ))
                     }),
             )
     }
@@ -540,7 +561,7 @@ impl SettingsDialog {
             .into_iter()
             .map(|(mode, label)| {
                 let selected = self.tab_mode == mode;
-                card(label, selected, cx)
+                card(label, label, selected, cx)
                     .w(px(176.0))
                     .child(mode_sample(mode, cx))
                     .child(card_label(label.into(), selected, cx))
@@ -554,7 +575,13 @@ impl SettingsDialog {
             .collect();
         v_flex()
             .gap_7()
-            .child(field("How requests open").child(h_flex().gap_3().children(cards)))
+            .child(
+                field("How requests open").child(
+                    choices("tab-modes", "How requests open")
+                        .gap_3()
+                        .children(cards),
+                ),
+            )
             .child(
                 field("Keys").child(
                     Switch::new("vim-mode")
@@ -723,6 +750,19 @@ impl SettingsDialog {
             .child(
                 h_flex()
                     .id(SharedString::from(format!("keys-{}", command.id)))
+                    .role(Role::Button)
+                    .aria_label(format!("Shortcut for {}", command.label))
+                    .aria_description(if recording {
+                        "Press a shortcut".to_owned()
+                    } else if current.is_empty() {
+                        "None".to_owned()
+                    } else {
+                        current
+                            .iter()
+                            .map(|k| key_label(k))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
                     .h(px(28.0))
                     .px_2()
                     .rounded(theme.radius)
@@ -756,11 +796,36 @@ fn field(label: &'static str) -> Div {
         .child(div().text_size(px(13.0)).font_semibold().child(label))
 }
 
+/// A row of choices of which one is chosen, named for screen readers.
+fn choices(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+    h_flex().id(id).role(Role::RadioGroup).aria_label(label)
+}
+
+/// One of the [`choices`], named and marked chosen for screen readers.
+fn choice(
+    element: gpui::Stateful<Div>,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> gpui::Stateful<Div> {
+    element
+        .role(Role::RadioButton)
+        .aria_label(label)
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+}
+
 /// A choice drawn as a picture with its name under it.
-fn card(id: impl Into<gpui::ElementId>, selected: bool, cx: &App) -> gpui::Stateful<Div> {
+fn card(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> gpui::Stateful<Div> {
     let theme = cx.theme();
-    v_flex()
-        .id(id.into())
+    choice(v_flex().id(id.into()), label, selected)
         .w(px(CARD_WIDTH))
         .flex_none()
         .rounded(theme.radius_lg)

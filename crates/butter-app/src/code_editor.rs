@@ -42,6 +42,8 @@ pub enum CodeEditorEvent {
 
 pub struct CodeEditor {
     state: Entity<EditorState>,
+    /// What screen readers call it.
+    name: &'static str,
     language: &'static str,
     /// The frames around the matching brackets.
     brackets: RangeDecorationCollection,
@@ -70,6 +72,7 @@ impl CodeEditor {
     /// An editor for `language` (`json`, `graphql`, `html`, or `""` for plain
     /// text) holding `text`.
     pub fn new(
+        name: &'static str,
         language: &'static str,
         text: &str,
         scope: Option<Entity<VarScope>>,
@@ -129,6 +132,7 @@ impl CodeEditor {
         });
         let mut this = Self {
             state,
+            name,
             language,
             brackets,
             framed: None,
@@ -537,7 +541,7 @@ impl Render for CodeEditor {
             .font_family("JetBrains Mono")
             .font_features(gpui::FontFeatures::disable_ligatures())
             .text_size(px(12.5))
-            .child(Editor::new(&self.state).h_full())
+            .child(Editor::new(&self.state).aria_label(self.name).h_full())
     }
 }
 

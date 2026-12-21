@@ -51,7 +51,7 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
+    pub(crate) const ALL: [Section; 6] = [
         Section::Params,
         Section::Body,
         Section::Headers,
@@ -710,6 +710,7 @@ impl RequestView {
             .py_2()
             .child(
                 Button::new("method")
+                    .accessibility_label(format!("Method {label}"))
                     .outline()
                     .w(px(96.0))
                     .child(
@@ -721,6 +722,7 @@ impl RequestView {
                             .child(label),
                     )
                     .dropdown_menu(move |menu, _, _| {
+                        let menu = menu.accessibility_label("Method");
                         Method::ALL.into_iter().fold(menu, |menu, m| {
                             let this = this.clone();
                             menu.item(

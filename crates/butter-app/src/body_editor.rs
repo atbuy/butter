@@ -195,17 +195,17 @@ impl BodyEditor {
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.subscriptions.clear();
         let scope = self.scope.clone();
-        let mut code = |language: &'static str, text: &str, cx: &mut Context<Self>| {
-            cx.new(|cx| CodeEditor::new(language, text, Some(scope.clone()), window, cx))
+        let mut code = |name, language, text: &str, cx: &mut Context<Self>| {
+            cx.new(|cx| CodeEditor::new(name, language, text, Some(scope.clone()), window, cx))
         };
         self.content = match &self.body {
             Body::None | Body::Unknown(_) => Content::Nothing,
-            Body::Json(t) => Content::Code(code("json", t, cx)),
-            Body::Xml(t) => Content::Code(code("html", t, cx)),
-            Body::Text(t) | Body::Sparql(t) => Content::Code(code("", t, cx)),
+            Body::Json(t) => Content::Code(code("Body", "json", t, cx)),
+            Body::Xml(t) => Content::Code(code("Body", "html", t, cx)),
+            Body::Text(t) | Body::Sparql(t) => Content::Code(code("Body", "", t, cx)),
             Body::GraphQl { query, variables } => Content::GraphQl {
-                query: code("graphql", query, cx),
-                variables: code("json", variables, cx),
+                query: code("Query", "graphql", query, cx),
+                variables: code("Variables", "json", variables, cx),
             },
             Body::Form(fields) => {
                 let fields = fields.clone();
@@ -458,8 +458,10 @@ impl BodyEditor {
                     .outline()
                     .small()
                     .label(label)
+                    .accessibility_label(format!("Body {label}"))
                     .dropdown_caret(true)
                     .dropdown_menu(move |menu, _, _| {
+                        let menu = menu.accessibility_label("Body");
                         Kind::ALL.into_iter().fold(menu, |menu, kind| {
                             let this = this.clone();
                             menu.item(

@@ -974,13 +974,13 @@ use crate::response_panel::{ResponsePanel, View};
 
 /// An HTTP server on this machine for tests. Each connection gets the
 /// reply for its request, or no reply at all when `reply` gives `None`.
-struct TestServer {
-    port: u16,
+pub(crate) struct TestServer {
+    pub port: u16,
     /// Each request's start line and headers, as received.
-    requests: Arc<Mutex<Vec<String>>>,
+    pub requests: Arc<Mutex<Vec<String>>>,
 }
 
-fn serve(reply: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static) -> TestServer {
+pub(crate) fn serve(reply: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static) -> TestServer {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -1015,7 +1015,7 @@ fn serve(reply: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static) -> TestServer
     TestServer { port, requests }
 }
 
-fn json_reply(body: &str) -> Vec<u8> {
+pub(crate) fn json_reply(body: &str) -> Vec<u8> {
     reply(
         "200 OK",
         &[("Content-Type", "application/json")],

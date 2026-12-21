@@ -27,3 +27,6 @@ strip = true
 # an adapter (see vendor/gpui_renderer_wgpu/BUTTER-PATCH.md).
 [patch.crates-io]
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# cosmic-text with font matching that reads each font's weight axis once
+# (see vendor/cosmic-text/BUTTER-PATCH.md).
+cosmic-text = { path = "vendor/cosmic-text" }

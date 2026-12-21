@@ -331,9 +331,11 @@ impl Render for AuthEditor {
                     Button::new("auth-kind")
                         .outline()
                         .small()
+                        .accessibility_label(format!("Auth {label}"))
                         .label(label)
                         .dropdown_caret(true)
                         .dropdown_menu(move |menu, _, _| {
+                            let menu = menu.accessibility_label("Auth");
                             let kinds = Kind::ALL
                                 .into_iter()
                                 .filter(move |k| inherit || *k != Kind::Inherit);

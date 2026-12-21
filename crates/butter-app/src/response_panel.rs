@@ -163,8 +163,9 @@ impl ResponsePanel {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let pretty = pretty.map(|doc| cx.new(|cx| DocView::new(Arc::new(doc), true, cx)));
-                let raw = cx.new(|cx| DocView::new(Arc::new(raw), false, cx));
+                let pretty = pretty
+                    .map(|doc| cx.new(|cx| DocView::new("Response", Arc::new(doc), true, cx)));
+                let raw = cx.new(|cx| DocView::new("Raw exchange", Arc::new(raw), false, cx));
                 if let State::Sent(shown) = &mut this.state {
                     shown.pretty = pretty;
                     shown.raw = Some(raw);
@@ -371,10 +372,7 @@ impl ResponsePanel {
         cx.notify();
     }
 
-    // ----- For tests -----
-
     /// The summary line as text, such as `200 OK · 1.2 kB`.
-    #[cfg(test)]
     pub fn summary(&self) -> String {
         match &self.state {
             State::Idle => String::new(),
@@ -394,6 +392,8 @@ impl ResponsePanel {
             },
         }
     }
+
+    // ----- For tests -----
 
     /// The lines a view shows.
     #[cfg(test)]
@@ -1171,7 +1171,19 @@ fn error_title(kind: ErrorKind) -> &'static str {
 impl Render for ResponsePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
-        let panel = v_flex().id("response").size_full().min_w_0();
+        // Screen readers announce how a send ends, wherever the reader is.
+        let announcement = self.summary().replace(" · ", ", ");
+        let panel = v_flex()
+            .id("response")
+            .relative()
+            .size_full()
+            .min_w_0()
+            .child(
+                gpui_component::live_region::LiveRegion::new("response-status", announcement)
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            );
         let shown = match &self.state {
             State::Idle => return panel.child(Self::render_idle(cx)),
             State::Sending { started } => {

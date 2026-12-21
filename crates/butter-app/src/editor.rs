@@ -637,6 +637,8 @@ impl Editor {
             .collect();
         h_flex()
             .id("tabs")
+            .role(gpui::Role::TabList)
+            .aria_label("Open requests")
             .h(px(TAB_BAR_HEIGHT))
             .flex_none()
             .bg(background)
@@ -659,6 +661,7 @@ impl Editor {
         let active = self.active == Some(ix);
         let dirty = tab.view.is_dirty(cx);
         let name = tab.view.name(cx);
+        let close = format!("Close {name}");
         let leading = match &tab.view {
             TabView::Request(view) => {
                 let method = view.read(cx).method();
@@ -680,6 +683,10 @@ impl Editor {
         let group: gpui::SharedString = format!("tab-{ix}").into();
         h_flex()
             .id(("tab", ix))
+            .role(gpui::Role::Tab)
+            .aria_label(name.clone())
+            .aria_selected(active)
+            .when(dirty, |d| d.aria_description("Unsaved changes"))
             .group(group.clone())
             .h_full()
             .flex_none()
@@ -722,6 +729,7 @@ impl Editor {
                             .group_hover(group, gpui::Styled::visible)
                             .child(
                                 Button::new(("close-tab", ix))
+                                    .accessibility_label(close)
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Close)
@@ -843,4 +851,4 @@ pub fn confirm_unsaved(
 }
 
 #[cfg(test)]
-mod ui_tests;
+pub(crate) mod ui_tests;

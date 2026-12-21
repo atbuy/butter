@@ -18,9 +18,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
-    div, px, uniform_list,
+    ParentElement as _, Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement,
+    Styled as _, Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
@@ -776,8 +775,7 @@ impl Sidebar {
 
         let path = row.path.clone();
         let kind = row.kind;
-        let element = div()
-            .id(("row", ix))
+        let element = tree_item(div().id(("row", ix)), row, selected)
             .h(px(ROW_HEIGHT))
             .px(px(6.0))
             .relative()
@@ -1001,6 +999,32 @@ fn keep_tree_keys_out(field: Div) -> Div {
         .on_action(|_: &RenameItem, _, _| {})
         .on_action(|_: &DuplicateItem, _, _| {})
         .on_action(|_: &DeleteItem, _, _| {})
+}
+
+/// A row as screen readers know it: an item of the tree, named, with its
+/// level, whether it is open and selected, and after its name a request's
+/// method or what is wrong with its file. The selected row is the one read
+/// while the tree has the focus.
+fn tree_item(element: Stateful<Div>, row: &Row, selected: bool) -> Stateful<Div> {
+    let description: Option<SharedString> = match (row.kind, row.method) {
+        (RowKind::Broken, _) => Some(
+            row.problems
+                .clone()
+                .unwrap_or_else(|| "Can't be read".into()),
+        ),
+        (RowKind::Request, Some(method)) => Some(method.as_str().into()),
+        _ => None,
+    };
+    element
+        .role(gpui::Role::TreeItem)
+        .aria_label(row.name.clone())
+        .aria_level(row.depth + 1)
+        .aria_selected(selected)
+        .when(selected, StatefulInteractiveElement::aria_active_descendant)
+        .when(row.kind == RowKind::Folder, |d| {
+            d.aria_expanded(row.expanded)
+        })
+        .when_some(description, StatefulInteractiveElement::aria_description)
 }
 
 /// The chevron and folder icon, or the request's method.
@@ -1287,7 +1311,6 @@ impl Render for Sidebar {
 
         v_flex()
             .key_context(actions::SIDEBAR)
-            .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_select_previous))
             .on_action(cx.listener(Self::on_select_next))
             .on_action(cx.listener(Self::on_select_first))
@@ -1306,6 +1329,9 @@ impl Render for Sidebar {
             .child(
                 div()
                     .id("sidebar-tree")
+                    .track_focus(&self.focus)
+                    .role(gpui::Role::Tree)
+                    .aria_label("Requests")
                     .flex_1()
                     .min_h_0()
                     .pb_2()

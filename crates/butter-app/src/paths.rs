@@ -19,9 +19,29 @@ pub fn state_dir() -> Option<PathBuf> {
     base_dir("XDG_STATE_HOME", ".local/state")
 }
 
+#[cfg(not(test))]
 fn base_dir(var: &str, fallback: &str) -> Option<PathBuf> {
     resolve_base(std::env::var_os(var), std::env::var_os("HOME"), fallback)
         .map(|dir| dir.join("butter"))
+}
+
+/// In tests, never the user's own folders: none, or the folders under the
+/// home given to [`use_test_home`] on the test's thread.
+#[cfg(test)]
+fn base_dir(_var: &str, fallback: &str) -> Option<PathBuf> {
+    TEST_HOME.with_borrow(|home| home.as_ref().map(|h| h.join(fallback).join("butter")))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Makes the settings and state folders of this thread's test live under
+/// `home`.
+#[cfg(test)]
+pub fn use_test_home(home: &Path) {
+    TEST_HOME.set(Some(home.to_owned()));
 }
 
 /// The XDG folder from its variable, or from `$HOME` when the variable is

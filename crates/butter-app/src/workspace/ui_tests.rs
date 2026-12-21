@@ -1,0 +1,437 @@
+//! The whole window driven headless, as a person would: a collection opened,
+//! a request picked, edited, sent and saved, and what screen readers are
+//! told along the way.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use gpui_component::Root;
+
+use super::{Screen, Workspace};
+use crate::body_editor::Kind;
+use crate::editor::ui_tests::{json_reply, serve};
+use crate::request_view::{RequestView, Section};
+use crate::settings::{Appearance, Settings};
+use crate::sidebar::ui_tests::copy_dir;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+/// A copy of the shop collection, with settings and state kept beside it.
+fn fixture(cx: &mut TestAppContext) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    crate::paths::use_test_home(&dir.path().join("home"));
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::theme::init(cx).unwrap();
+        crate::actions::init(cx);
+        crate::vim_mode::init(false, cx);
+    });
+    let root = dir.path().join("shop");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../butter-core/tests/fixtures/collections/shop-butter"),
+        &root,
+    );
+    Fixture { dir, root }
+}
+
+/// A window showing the workspace, with `open` opened in it.
+fn window(
+    open: Option<PathBuf>,
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let mut workspace = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let mut settings = Settings::default();
+        settings.appearance = Appearance::Dark;
+        let w = cx.new(|cx| Workspace::new(settings, None, open, window, cx));
+        workspace = Some(w.clone());
+        Root::new(w, window, cx)
+    });
+    cx.simulate_resize(size(px(1280.), px(820.)));
+    cx.run_until_parked();
+    (workspace.unwrap(), cx)
+}
+
+fn title(cx: &mut VisualTestContext) -> String {
+    a11y_tree(cx)["frame"]["window_title"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The request view in the active tab.
+fn shown(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Entity<RequestView>> {
+    cx.read_entity(w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.editor.read(cx).active_view().cloned(),
+        _ => None,
+    })
+}
+
+fn focus_tree(w: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let sidebar = cx.read_entity(w, |w, _| match &w.screen {
+        Screen::Collection(open) => open.sidebar.clone(),
+        _ => panic!("no collection open"),
+    });
+    sidebar.update_in(cx, |s, window, cx| window.focus(&s.focus_handle(cx), cx));
+    cx.run_until_parked();
+}
+
+fn unsaved(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+    cx.read_entity(w, |w, cx| w.unsaved(cx).len())
+}
+
+/// Waits for the shown request's send to finish.
+fn wait_for_response(view: &Entity<RequestView>, cx: &mut VisualTestContext) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if !cx.read_entity(view, |v, _| v.is_sending()) {
+            cx.run_until_parked();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("no response within 5 seconds");
+}
+
+#[gpui::test]
+fn a_collection_opens_from_the_start_screen_and_is_remembered(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, vcx) = window(None, cx);
+    assert!(vcx.read_entity(&w, |w, _| matches!(w.screen, Screen::Start)));
+
+    // A folder inside the collection opens the whole collection.
+    let orders = f.root.join("orders");
+    w.update_in(vcx, |w, window, cx| w.open(orders, window, cx));
+    vcx.run_until_parked();
+    assert_eq!(title(vcx), "Shop API — Butter");
+    let recent = fs::read_to_string(f.dir.path().join("home/.local/state/butter/recent.json"))
+        .expect("the collection wasn't remembered");
+    assert!(recent.contains("Shop API"), "{recent}");
+
+    // A new window offers it on the start screen.
+    let (_, vcx) = window(None, cx);
+    let names = labels(&a11y_tree(vcx), "Button");
+    assert!(names.iter().any(|n| n.starts_with("Shop API")), "{names:?}");
+}
+
+#[gpui::test]
+fn a_request_is_picked_edited_sent_and_saved(cx: &mut TestAppContext) {
+    let body = r#"{"ok":true}"#;
+    let server = serve(move |_| Some(json_reply(body)));
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+
+    // Picked in the tree with the keys.
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter");
+    let view = shown(&w, cx).expect("no request shown");
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.path().to_owned()),
+        Path::new("health.butter")
+    );
+
+    // Edited.
+    let url = format!("http://127.0.0.1:{}/health?deep=1", server.port);
+    cx.simulate_keystrokes("ctrl-l ctrl-a");
+    cx.simulate_input(&url);
+    cx.run_until_parked();
+    assert_eq!(unsaved(&w, cx), 1);
+
+    // Sent, as edited.
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_for_response(&view, cx);
+    let response = cx.read_entity(&view, |v, _| v.response());
+    assert_eq!(
+        cx.read_entity(&response, |r, _| r.summary()),
+        format!("200 OK · {} B", body.len())
+    );
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].starts_with("GET /health?deep=1 "),
+        "{requests:?}"
+    );
+
+    // Saved.
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(unsaved(&w, cx), 0);
+    let saved = fs::read_to_string(f.root.join("health.butter")).unwrap();
+    assert!(saved.contains(&url), "{saved}");
+}
+
+// Screen reader support.
+
+/// The accessibility tree of the last frame, after screen reader support was
+/// switched on.
+fn a11y_tree(cx: &mut VisualTestContext) -> serde_json::Value {
+    cx.simulate_accessibility_activation();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let json = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    serde_json::from_str(&json).unwrap()
+}
+
+fn nodes(tree: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    tree["nodes"]
+        .as_object()
+        .into_iter()
+        .flat_map(|n| n.values())
+}
+
+/// The labels of the nodes with `role`.
+fn labels(tree: &serde_json::Value, role: &str) -> Vec<String> {
+    nodes(tree)
+        .filter(|n| n["aria"]["role"] == role)
+        .map(|n| n["aria"]["label"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn role(node: &serde_json::Value) -> &str {
+    node["aria"]["role"].as_str().unwrap_or_default()
+}
+
+fn label(node: &serde_json::Value) -> &str {
+    node["aria"]["label"].as_str().unwrap_or_default()
+}
+
+/// Whether `node`, or a node inside it, has `role` and a name.
+fn holds_named(tree: &serde_json::Value, node: &serde_json::Value, wanted: &str) -> bool {
+    (role(node) == wanted && !label(node).is_empty())
+        || node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|key| key.as_str())
+            .any(|key| holds_named(tree, &tree["nodes"][key], wanted))
+}
+
+/// Controls a screen reader would have no name for.
+fn unnamed(screen: &str, tree: &serde_json::Value) -> Vec<String> {
+    const NAMED: [&str; 17] = [
+        "Button",
+        "CheckBox",
+        "Switch",
+        "RadioButton",
+        "Tab",
+        "TabList",
+        "Tree",
+        "TreeItem",
+        "TextInput",
+        "MultilineTextInput",
+        "ComboBox",
+        "ListBox",
+        "ListBoxOption",
+        "Menu",
+        "MenuItem",
+        "Dialog",
+        "Link",
+    ];
+    let source = |n: &serde_json::Value| {
+        n["source_location"]
+            .as_str()
+            .and_then(|s| s.rsplit("/src/").next())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    nodes(tree)
+        .filter(|n| NAMED.contains(&role(n)) && label(n).is_empty())
+        .filter(|n| match role(n) {
+            // The component library names a dialog only by a title it draws
+            // itself; the settings and environments dialogs draw their own
+            // heading instead. A popover is named by the menu it shows.
+            "Dialog" => !holds_named(tree, n, "Heading") && !holds_named(tree, n, "Menu"),
+            // The library's tab bar can't name its list; its tabs are named.
+            "TabList" => !source(n).starts_with("tabs.rs"),
+            _ => true,
+        })
+        .map(|n| {
+            format!(
+                "{screen}: {} {} at {}",
+                role(n),
+                n["element_id"].as_str().unwrap_or_default(),
+                source(n)
+            )
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn every_control_has_a_name(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply(r#"{"ok":true}"#)));
+    let f = fixture(cx);
+    let mut missing = Vec::new();
+    let (w, cx) = window(None, cx);
+    missing.extend(unnamed("start", &a11y_tree(cx)));
+
+    w.update_in(cx, |w, window, cx| w.open(f.root.clone(), window, cx));
+    cx.run_until_parked();
+    missing.extend(unnamed("collection", &a11y_tree(cx)));
+
+    cx.executor().allow_parking();
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("down right enter");
+    let view = shown(&w, cx).expect("no request shown");
+    for section in Section::ALL {
+        view.update_in(cx, |v, _, cx| v.show_section(section, cx));
+        cx.run_until_parked();
+        missing.extend(unnamed(&format!("{section:?}"), &a11y_tree(cx)));
+    }
+    let (body, _, docs) = cx.read_entity(&view, |v, _| v.editors());
+    for kind in [Kind::Json, Kind::GraphQl] {
+        view.update_in(cx, |v, _, cx| v.show_section(Section::Body, cx));
+        body.update_in(cx, |b, window, cx| b.set_kind(kind, window, cx));
+        cx.run_until_parked();
+        missing.extend(unnamed(&format!("{kind:?} body"), &a11y_tree(cx)));
+    }
+    view.update_in(cx, |v, _, cx| v.show_section(Section::Docs, cx));
+    docs.update_in(cx, crate::docs_editor::DocsEditor::toggle_editing);
+    cx.run_until_parked();
+    missing.extend(unnamed("editing docs", &a11y_tree(cx)));
+    let url = format!("http://127.0.0.1:{}/x", server.port);
+    cx.simulate_keystrokes("ctrl-l ctrl-a");
+    cx.simulate_input(&url);
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_for_response(&view, cx);
+    missing.extend(unnamed("response", &a11y_tree(cx)));
+
+    cx.simulate_keystrokes("ctrl-e");
+    cx.run_until_parked();
+    missing.extend(unnamed("environment list", &a11y_tree(cx)));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("ctrl-shift-e");
+    cx.run_until_parked();
+    missing.extend(unnamed("environments", &a11y_tree(cx)));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    for section in crate::settings_dialog::Section::ALL {
+        w.update_in(cx, |w, window, cx| w.open_settings(section, window, cx));
+        cx.run_until_parked();
+        missing.extend(unnamed(&format!("settings {section:?}"), &a11y_tree(cx)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::actions::CollectionSettings), cx);
+    });
+    cx.run_until_parked();
+    missing.extend(unnamed("collection settings", &a11y_tree(cx)));
+
+    assert!(
+        missing.is_empty(),
+        "controls without a name:\n{}",
+        missing.join("\n")
+    );
+}
+
+#[gpui::test]
+fn the_tree_reads_as_a_tree_and_follows_the_selection(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("down down");
+    let tree = a11y_tree(cx);
+    let items: Vec<_> = nodes(&tree)
+        .filter(|n| role(n) == "TreeItem")
+        .map(|n| {
+            let aria = &n["aria"];
+            format!(
+                "{} {} {} {} {}",
+                aria["level"],
+                label(n),
+                aria["description"].as_str().unwrap_or("-"),
+                aria["expanded"],
+                aria["selected"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "1 Authentication - true false",
+            "2 Log in POST null true",
+            "1 Orders - true false",
+            "2 fulfilment - false false",
+            "2 List orders GET null false",
+            "2 Create order POST null false",
+            "1 Health check GET null false",
+        ]
+    );
+    assert_eq!(labels(&tree, "Tree"), ["Requests"]);
+    // The reader is on the selected row.
+    let focus = tree["active_descendant_focus"]
+        .as_str()
+        .expect("no row focused");
+    assert_eq!(label(&tree["nodes"][focus]), "Log in");
+}
+
+// Input methods.
+
+/// Composes `text` the way an input method does: shown as marked text
+/// while it is composed, then committed as `commit`.
+fn compose<T: gpui::EntityInputHandler>(
+    state: &Entity<T>,
+    preedit: &str,
+    commit: &str,
+    cx: &mut VisualTestContext,
+) {
+    state.update_in(cx, |s, window, cx| {
+        s.replace_and_mark_text_in_range(None, preedit, None, window, cx);
+    });
+    cx.run_until_parked();
+    state.update_in(cx, |s, window, cx| {
+        assert!(s.marked_text_range(window, cx).is_some(), "nothing marked");
+        s.replace_text_in_range(None, commit, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn text_from_an_input_method_is_typed_once(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter");
+    let view = shown(&w, cx).expect("no request shown");
+
+    // In the URL.
+    cx.simulate_keystrokes("ctrl-l end");
+    let url = cx.read_entity(&view, |v, _| v.url_input());
+    compose(&url, "にほn", "日本", cx);
+    let draft = cx.read_entity(&view, |v, _| v.draft().url.clone());
+    assert!(draft.ends_with("/health日本"), "{draft}");
+
+    // In a code editor, with Vim keys on, in insert mode.
+    cx.update(|_, cx| crate::vim_mode::set_on(true, cx));
+    view.update_in(cx, |v, _, cx| v.show_section(Section::Body, cx));
+    let (body, _, _) = cx.read_entity(&view, |v, _| v.editors());
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::Text, window, cx));
+    cx.run_until_parked();
+    let code = cx.read_entity(&body, |b, _| b.code().unwrap());
+    let handle = cx.read_entity(&code, crate::code_editor::CodeEditor::focus_handle);
+    cx.update(|window, cx| window.focus(&handle, cx));
+    cx.simulate_keystrokes("i");
+    let state = cx.read_entity(&code, |c, _| c.state().clone());
+    compose(&state, "ㅎㅏ", "하", cx);
+    compose(&state, "é", "é", cx);
+    assert_eq!(
+        cx.read_entity(&code, crate::code_editor::CodeEditor::text),
+        "하é"
+    );
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.draft().body.clone()),
+        butter_core::model::Body::Text("하é".into())
+    );
+}

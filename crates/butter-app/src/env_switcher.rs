@@ -51,6 +51,7 @@ impl EnvSwitcher {
             .collect();
         let target = self.session.clone();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let menu = menu.accessibility_label("Environment");
             std::iter::once(None)
                 .chain(names.into_iter().map(Some))
                 .fold(menu, |menu, name| {

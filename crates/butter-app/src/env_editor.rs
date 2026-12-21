@@ -804,6 +804,10 @@ impl EnvEditor {
             .map(|(ix, draft)| self.render_nav_item(ix, draft, cx))
             .collect();
         v_flex()
+            .id("nav")
+            .role(gpui::Role::TabList)
+            .aria_label("Environments")
+            .aria_orientation(gpui::Orientation::Vertical)
             .w(px(NAV_WIDTH))
             .flex_none()
             .h_full()
@@ -815,6 +819,10 @@ impl EnvEditor {
             .border_color(border)
             .child(
                 div()
+                    .id("title")
+                    .role(gpui::Role::Heading)
+                    .aria_level(1)
+                    .aria_label("Environments")
                     .px_2()
                     .pb_2()
                     .text_size(px(15.0))
@@ -837,50 +845,58 @@ impl EnvEditor {
                         .name_field
                         .as_ref()
                         .is_none_or(|f| f.renaming.is_some()),
-                |d| {
-                    d.child(
-                        nav_row(
-                            "new-environment",
-                            false,
-                            cx,
-                            h_flex()
-                                .gap_2()
-                                .text_color(secondary)
-                                .child(Icon::new(IconName::Plus).size(px(14.0)))
-                                .child("New environment"),
-                        )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| {
-                                this.start_new(window, cx);
-                            },
-                        )),
-                    )
-                },
+                |d| d.child(Self::render_new_row(secondary, cx)),
             )
             .when(compare, |d| {
-                let selected = self.shown == Some(Shown::Compare);
-                d.child(div().h(px(1.0)).mx_1p5().my_2().bg(border)).child(
-                    nav_row(
-                        "compare",
-                        selected,
-                        cx,
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Icon::empty()
-                                    .path("icons/columns-3.svg")
-                                    .size(px(14.0))
-                                    .text_color(secondary),
-                            )
-                            .child("Compare"),
-                    )
-                    .on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            this.show(Shown::Compare, window, cx);
-                        },
-                    )),
-                )
+                d.child(div().h(px(1.0)).mx_1p5().my_2().bg(border))
+                    .child(self.render_compare_row(secondary, cx))
             })
+    }
+
+    fn render_new_row(secondary: gpui::Hsla, cx: &mut Context<Self>) -> impl IntoElement {
+        nav_row(
+            "new-environment",
+            false,
+            cx,
+            h_flex()
+                .gap_2()
+                .text_color(secondary)
+                .child(Icon::new(IconName::Plus).size(px(14.0)))
+                .child("New environment"),
+        )
+        .role(gpui::Role::Button)
+        .aria_label("New environment")
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.start_new(window, cx);
+        }))
+    }
+
+    fn render_compare_row(
+        &self,
+        secondary: gpui::Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.shown == Some(Shown::Compare);
+        nav_row(
+            "compare",
+            selected,
+            cx,
+            h_flex()
+                .gap_2()
+                .child(
+                    Icon::empty()
+                        .path("icons/columns-3.svg")
+                        .size(px(14.0))
+                        .text_color(secondary),
+                )
+                .child("Compare"),
+        )
+        .role(gpui::Role::Tab)
+        .aria_label("Compare")
+        .aria_selected(selected)
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.show(Shown::Compare, window, cx);
+        }))
     }
 
     fn render_nav_item(&self, ix: usize, draft: &Draft, cx: &mut Context<Self>) -> AnyElement {
@@ -911,7 +927,19 @@ impl EnvEditor {
         let this = cx.entity().downgrade();
         let (rename, copy, delete) = (name.clone(), name.clone(), name.clone());
         let (t1, t2, t3) = (this.clone(), this.clone(), this);
+        let variables = match count {
+            1 => "1 variable".to_owned(),
+            n => format!("{n} variables"),
+        };
         nav_row(("environment", ix), selected, cx, label)
+            .role(gpui::Role::Tab)
+            .aria_label(name.clone())
+            .aria_selected(selected)
+            .aria_description(if draft.is_dirty() {
+                format!("{variables}, unsaved changes")
+            } else {
+                variables
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() > 1 {
                     this.start_rename(&name, window, cx);

@@ -13,8 +13,9 @@ use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
     Focusable, FontFeatures, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _,
-    Pixels, Point, Render, ScrollStrategy, SharedString, Styled as _, StyledText, Subscription,
-    Task, UniformListScrollHandle, Window, combine_highlights, div, font, px, uniform_list,
+    Pixels, Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Subscription, Task, UniformListScrollHandle, Window,
+    combine_highlights, div, font, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
@@ -50,6 +51,8 @@ struct Find {
 }
 
 pub struct DocView {
+    /// What screen readers call it.
+    name: &'static str,
     doc: Arc<Doc>,
     numbered: bool,
     /// Lines that open a folded object or array.
@@ -69,8 +72,9 @@ pub struct DocView {
 }
 
 impl DocView {
-    pub fn new(doc: Arc<Doc>, numbered: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(name: &'static str, doc: Arc<Doc>, numbered: bool, cx: &mut Context<Self>) -> Self {
         Self {
+            name,
             doc,
             numbered,
             folded: BTreeSet::new(),
@@ -700,6 +704,8 @@ impl Render for DocView {
         let rows = self.render_rows(self.focus.contains_focused(window, cx));
         v_flex()
             .id("doc-view")
+            .role(gpui::Role::Document)
+            .aria_label(self.name)
             .key_context(RESPONSE_TEXT)
             .track_focus(&self.focus)
             .size_full()

@@ -434,6 +434,12 @@ impl KvTable {
         let blank = ix >= self.pairs.len();
         let free = self.shape == Shape::Free;
         let group: SharedString = format!("{}-row-{ix}", self.id).into();
+        let name = self
+            .pairs
+            .get(ix)
+            .map(|p| p.name.trim())
+            .filter(|n| !n.is_empty())
+            .map_or_else(|| format!("row {}", ix + 1), str::to_owned);
         h_flex()
             .id((self.id.clone(), ix))
             .group(group.clone())
@@ -453,6 +459,7 @@ impl KvTable {
                     .when(!blank, |d| {
                         d.child(
                             Checkbox::new((self.id.clone(), ix))
+                                .accessibility_label(format!("Use {name}"))
                                 .checked(row.enabled)
                                 .on_click(cx.listener(move |this, _: &bool, _, cx| {
                                     this.toggle(ix, cx);
@@ -504,6 +511,7 @@ impl KvTable {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Close)
+                                    .accessibility_label(format!("Remove {name}"))
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, _, cx| {
                                             this.remove(ix, cx);

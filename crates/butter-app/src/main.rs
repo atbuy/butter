@@ -88,6 +88,12 @@ fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Comm
 }
 
 fn main() -> ExitCode {
+    // Errors, and Butter's own warnings, go to standard error. RUST_LOG
+    // picks other levels and modules.
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("error,butter_app=warn"),
+    )
+    .init();
     let open = match parse_args(std::env::args_os().skip(1)) {
         Ok(Command::Run(path)) => path,
         Ok(Command::Help) => {

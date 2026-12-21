@@ -75,7 +75,7 @@ impl DocsEditor {
             return;
         }
         let text = self.docs.clone().unwrap_or_default();
-        let editor = cx.new(|cx| CodeEditor::new("", &text, None, window, cx));
+        let editor = cx.new(|cx| CodeEditor::new("Docs", "", &text, None, window, cx));
         let sub = cx.subscribe(&editor, |this, editor, CodeEditorEvent::Changed, cx| {
             let text = editor.read(cx).text(cx);
             // No text means no docs: the docs part leaves the file.
