@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use rustls::pki_types::pem::PemObject as _;
+
+use crate::http::{Client, ServerCertificate};
 use crate::secrets::{LOCAL_DIR, ensure_ignored};
 
 const FILE: &str = "local.json";
@@ -21,9 +24,24 @@ pub struct LocalSettings {
     /// Environments that ask before a request is sent with them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     confirm_before_sending: Vec<String>,
+    /// Servers' certificates trusted as they are on this machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    trusted_certificates: Vec<TrustedCertificate>,
+    /// Servers (`host:port`) whose certificates aren't checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skip_certificate_checks: Vec<String>,
     /// Keys of later versions, kept on save.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A server's certificate, trusted as it is for that server only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedCertificate {
+    /// The server, as `host:port`.
+    pub server: String,
+    /// The certificate, in PEM form.
+    pub certificate: String,
 }
 
 impl LocalSettings {
@@ -81,6 +99,63 @@ impl LocalSettings {
         }
     }
 
+    /// Trusts the certificate `server` presented, as it is, for that server
+    /// only. It replaces one trusted earlier for the same server.
+    pub fn trust_certificate(&mut self, server: &ServerCertificate) {
+        self.forget_certificate(&server.authority);
+        self.trusted_certificates.push(TrustedCertificate {
+            server: server.authority.to_ascii_lowercase(),
+            certificate: pem(&server.der),
+        });
+    }
+
+    /// No longer trusts the certificate trusted for `server`.
+    pub fn forget_certificate(&mut self, server: &str) {
+        self.trusted_certificates
+            .retain(|t| !t.server.eq_ignore_ascii_case(server));
+    }
+
+    pub fn trusted_certificates(&self) -> &[TrustedCertificate] {
+        &self.trusted_certificates
+    }
+
+    /// Stops checking certificates for `server` (`host:port`), or checks
+    /// them again.
+    pub fn set_skip_certificate_checks(&mut self, server: &str, skip: bool) {
+        self.skip_certificate_checks
+            .retain(|s| !s.eq_ignore_ascii_case(server));
+        if skip {
+            self.skip_certificate_checks
+                .push(server.to_ascii_lowercase());
+        }
+    }
+
+    /// Servers whose certificates aren't checked.
+    pub fn skip_certificate_checks(&self) -> &[String] {
+        &self.skip_certificate_checks
+    }
+
+    /// `client` with the certificates trusted and the checks skipped here.
+    /// Certificates that can't be read are left out, with why.
+    pub fn configure(&self, client: &Client) -> (Client, Vec<String>) {
+        let mut client = client.clone();
+        let mut problems = Vec::new();
+        for trusted in &self.trusted_certificates {
+            match rustls::pki_types::CertificateDer::from_pem_slice(trusted.certificate.as_bytes())
+            {
+                Ok(der) => client.trust_certificate_for(&trusted.server, der.as_ref().to_vec()),
+                Err(err) => problems.push(format!(
+                    "the certificate trusted for `{}` can't be read: {err}",
+                    trusted.server
+                )),
+            }
+        }
+        for server in &self.skip_certificate_checks {
+            client.skip_checks_for(server);
+        }
+        (client, problems)
+    }
+
     /// After an environment was renamed: its settings follow it.
     pub fn rename_environment(&mut self, old: &str, new: &str) {
         if self.confirms(old) {
@@ -88,6 +163,19 @@ impl LocalSettings {
             self.set_confirms(new, true);
         }
     }
+}
+
+/// `der` as a PEM certificate.
+fn pem(der: &[u8]) -> String {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in text.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        out.push('\n');
+    }
+    out.push_str("-----END CERTIFICATE-----\n");
+    out
 }
 
 #[cfg(test)]

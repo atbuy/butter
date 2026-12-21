@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use butter_core::capture;
 use butter_core::collection::Collection;
 use butter_core::http::{Client, Exchange, HttpRequest, Options, SendError};
+use butter_core::local::LocalSettings;
 use butter_core::model::Request;
 use butter_core::prepare::{Context, prepare};
 use butter_core::secrets::{self, MemoryStore, SecretStore};
@@ -29,6 +30,9 @@ pub struct Job {
     pub environment: Option<String>,
     /// Values captured from earlier responses.
     pub runtime: BTreeMap<String, String>,
+    /// The collection's settings for this machine: certificates trusted and
+    /// checks skipped.
+    pub local: LocalSettings,
 }
 
 /// How a send ended.
@@ -97,7 +101,9 @@ pub fn send(job: Job) -> JoinHandle<Sent> {
             .request
             .as_ref()
             .expect("a prepared send has its request");
-        match client().send(request, &Options::default()).await {
+        let (client, problems) = job.local.configure(client());
+        sent.warnings.extend(problems);
+        match client.send(request, &Options::default()).await {
             Ok(exchange) => {
                 let folders = job.collection.folders_of(&job.path);
                 let captured = capture::post_response(

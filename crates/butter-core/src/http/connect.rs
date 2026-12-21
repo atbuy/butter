@@ -17,7 +17,10 @@ use tokio_rustls::client::TlsStream;
 use url::{Host, Url};
 
 use super::trust::{Refused, Trust, Verifier};
-use super::{Connection, ErrorKind, HttpVersion, Options, SendError, TlsInfo, format_duration};
+use super::{
+    Connection, ErrorKind, HttpVersion, Options, SendError, ServerCertificate, TlsInfo,
+    format_duration,
+};
 
 /// A plain or TLS connection.
 pub(super) enum Stream {
@@ -47,6 +50,10 @@ pub(super) async fn open(
         Host::Domain(d) => (*d).to_owned(),
         Host::Ipv4(ip) => ip.to_string(),
         Host::Ipv6(ip) => ip.to_string(),
+    };
+    let authority = match &host {
+        Host::Ipv6(ip) => format!("[{ip}]:{port}"),
+        _ => format!("{host_name}:{port}"),
     };
 
     let started = Instant::now();
@@ -99,7 +106,20 @@ pub(super) async fn open(
     }
 
     let started = Instant::now();
-    let (stream, info) = handshake(tcp, &host_name, trust, options).await?;
+    let (stream, info) = match handshake(tcp, &host_name, &authority, trust, options, true).await {
+        Ok(done) => done,
+        // Some older servers drop the connection when the first message is
+        // as large as the post-quantum key exchange makes it. They take the
+        // classic one, so ask again with that alone.
+        Err(failed) if failed.reset => {
+            let tcp = connect_any(&[remote], &host_name, options.connect_timeout).await?;
+            let _ = tcp.set_nodelay(true);
+            handshake(tcp, &host_name, &authority, trust, options, false)
+                .await
+                .map_err(|failed| failed.error)?
+        }
+        Err(failed) => return Err(failed.error),
+    };
     let tls = started.elapsed();
     let alpn = info.alpn.clone();
     Ok(Connected {
@@ -116,31 +136,53 @@ pub(super) async fn open(
     })
 }
 
-/// The TLS handshake, and what was agreed in it.
+/// A handshake that didn't finish.
+struct Failed {
+    error: SendError,
+    /// The server dropped the connection without a word.
+    reset: bool,
+}
+
+/// The TLS handshake, and what was agreed in it. `post_quantum` offers the
+/// post-quantum key exchange first, as is the default.
 async fn handshake(
     tcp: TcpStream,
     host_name: &str,
+    authority: &str,
     trust: &Arc<Trust>,
     options: &Options,
-) -> Result<(TlsStream<TcpStream>, TlsInfo), SendError> {
-    let config = tls_config(trust, options);
-    let server_name = ServerName::try_from(host_name.to_owned()).map_err(|_| {
-        SendError::new(
+    post_quantum: bool,
+) -> Result<(TlsStream<TcpStream>, TlsInfo), Failed> {
+    let unchecked = options.insecure || trust.skips(authority);
+    let config = tls_config(trust, unchecked, options, post_quantum, authority);
+    let server_name = ServerName::try_from(host_name.to_owned()).map_err(|_| Failed {
+        error: SendError::new(
             ErrorKind::InvalidRequest,
             format!("`{host_name}` is not a valid name for TLS"),
-        )
+        ),
+        reset: false,
     })?;
     let stream = TlsConnector::from(Arc::new(config))
         .connect(server_name, tcp)
         .await
-        .map_err(|e| {
-            SendError::new(
-                ErrorKind::Tls,
-                format!(
-                    "the TLS handshake with `{host_name}` failed: {}",
-                    tls_reason(&e)
+        .map_err(|e| Failed {
+            reset: post_quantum
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof
                 ),
-            )
+            error: {
+                let (reason, certificate) = tls_reason(&e);
+                let mut error = SendError::new(
+                    ErrorKind::Tls,
+                    format!("the TLS handshake with `{host_name}` failed: {reason}"),
+                );
+                error.certificate = certificate.map(|der| ServerCertificate {
+                    authority: authority.to_owned(),
+                    der,
+                });
+                error
+            },
         })?;
 
     let (_, session) = stream.get_ref();
@@ -164,7 +206,7 @@ async fn handshake(
             .iter()
             .map(|c| c.as_ref().to_vec())
             .collect(),
-        insecure: options.insecure,
+        insecure: unchecked,
     };
     Ok((stream, info))
 }
@@ -196,15 +238,29 @@ async fn connect_any(
     ))
 }
 
-fn tls_config(trust: &Arc<Trust>, options: &Options) -> ClientConfig {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+/// `unchecked` accepts any certificate; otherwise they are checked against
+/// `trust` for `authority`.
+fn tls_config(
+    trust: &Arc<Trust>,
+    unchecked: bool,
+    options: &Options,
+    post_quantum: bool,
+    authority: &str,
+) -> ClientConfig {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    if !post_quantum {
+        provider
+            .kx_groups
+            .retain(|group| group.name() != rustls::NamedGroup::X25519MLKEM768);
+    }
+    let provider = Arc::new(provider);
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .expect("the default protocol versions are supported");
-    let verifier: Arc<dyn ServerCertVerifier> = if options.insecure {
+    let verifier: Arc<dyn ServerCertVerifier> = if unchecked {
         Arc::new(AcceptAny(provider))
     } else {
-        Arc::new(Verifier::new(trust.clone(), provider))
+        Arc::new(Verifier::new(trust.clone(), provider, authority.to_owned()))
     };
     let mut config = builder
         .dangerous()
@@ -238,23 +294,29 @@ fn connect_reason(err: &io::Error) -> String {
     }
 }
 
-fn tls_reason(err: &io::Error) -> String {
+/// Why the handshake failed, and the server's certificate when that was
+/// the reason.
+fn tls_reason(err: &io::Error) -> (String, Option<Vec<u8>>) {
     let Some(inner) = err
         .get_ref()
         .and_then(|e| e.downcast_ref::<rustls::Error>())
     else {
-        return err.to_string();
+        return (err.to_string(), None);
     };
-    match inner {
+    let text = match inner {
         rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => {
             match other.0.downcast_ref::<Refused>() {
-                Some(refused) => refused.to_string(),
+                Some(refused) => {
+                    let certificate = Some(refused.certificate.clone()).filter(|c| !c.is_empty());
+                    return (refused.text.clone(), certificate);
+                }
                 None => format!("the certificate is not valid: {}", other.0),
             }
         }
         rustls::Error::InvalidCertificate(cert) => format!("the certificate is not valid: {cert}"),
         other => other.to_string(),
-    }
+    };
+    (text, None)
 }
 
 /// Accepts every certificate. Only used when the user turns TLS checks off.

@@ -15,6 +15,8 @@ mod h1;
 mod h2;
 mod trust;
 
+pub use trust::CertificateInfo;
+
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -303,6 +305,26 @@ pub struct SendError {
     pub message: String,
     /// Redirect hops that completed before the failure.
     pub hops: Vec<Hop>,
+    /// The server's certificate, when it was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<ServerCertificate>,
+}
+
+/// A certificate a server presented.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerCertificate {
+    /// The server, as `host:port`.
+    pub authority: String,
+    /// The certificate, in DER form.
+    #[serde(with = "bytes")]
+    pub der: Vec<u8>,
+}
+
+impl ServerCertificate {
+    /// What the certificate says about itself.
+    pub fn info(&self) -> Option<CertificateInfo> {
+        CertificateInfo::read(&self.der)
+    }
 }
 
 impl SendError {
@@ -311,6 +333,7 @@ impl SendError {
             kind,
             message: message.into(),
             hops: Vec::new(),
+            certificate: None,
         }
     }
 
@@ -390,6 +413,18 @@ impl Client {
             ));
         }
         Ok(added)
+    }
+
+    /// Trusts `der`, a server's certificate, as it is for `authority`
+    /// (`host:port`) only, whatever it says: an exception for a server the
+    /// user knows. It replaces an earlier exception for the same server.
+    pub fn trust_certificate_for(&mut self, authority: &str, der: Vec<u8>) {
+        Arc::make_mut(&mut self.trust).except(authority, der);
+    }
+
+    /// Stops checking certificates for `authority` (`host:port`).
+    pub fn skip_checks_for(&mut self, authority: &str) {
+        Arc::make_mut(&mut self.trust).skip(authority);
     }
 
     /// Sends a request, following redirects when asked.

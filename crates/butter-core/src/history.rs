@@ -343,6 +343,8 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
                 kind: err.kind,
                 message: mask.text(&err.message),
                 hops: hops.clone(),
+                // Public: what the server shows anyone who connects.
+                certificate: err.certificate.clone(),
             };
             (Outcome::NotSent(masked), None, Some(err.kind), hops)
         }

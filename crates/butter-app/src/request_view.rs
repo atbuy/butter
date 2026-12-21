@@ -33,7 +33,7 @@ use crate::code_editor::CodeEditor;
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::engine::{self, Sent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
-use crate::response_panel::ResponsePanel;
+use crate::response_panel::{ResponsePanel, ResponsePanelEvent};
 use crate::session::Session;
 use crate::theme;
 use crate::var_input::VarInput;
@@ -243,6 +243,8 @@ impl RequestView {
                 Self::edited(cx);
             },
         ));
+        let response = cx.new(|_| ResponsePanel::new());
+        subscriptions.push(cx.subscribe_in(&response, window, Self::on_response_event));
         Self {
             root,
             collection_vars,
@@ -261,10 +263,31 @@ impl RequestView {
             body,
             auth,
             docs,
-            response: cx.new(|_| ResponsePanel::new()),
+            response,
             sending: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// A certificate trusted, or checks skipped, from the response: kept
+    /// for the collection on this machine, then the request is sent again.
+    fn on_response_event(
+        &mut self,
+        _: &Entity<ResponsePanel>,
+        event: &ResponsePanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kept = self.session.update(cx, |session, cx| match event {
+            ResponsePanelEvent::TrustCertificate(certificate) => {
+                session.trust_certificate(certificate, cx)
+            }
+            ResponsePanelEvent::SkipChecks(server) => session.skip_certificate_checks(server, cx),
+        });
+        match kept {
+            Ok(()) => self.request_send(window, cx),
+            Err(message) => cx.emit(RequestViewEvent::Notice(message)),
         }
     }
 

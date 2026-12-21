@@ -25,6 +25,11 @@ pub(crate) struct Trust {
     /// Every trusted certificate as it is, to recognise one presented
     /// directly.
     certificates: Vec<CertificateDer<'static>>,
+    /// Certificates trusted for one `host:port` only, as they are, whatever
+    /// they say: exceptions the user made for a server they know.
+    exceptions: Vec<(String, Vec<u8>)>,
+    /// `host:port`s whose certificates aren't checked at all.
+    unchecked: Vec<String>,
 }
 
 impl Default for Trust {
@@ -32,6 +37,8 @@ impl Default for Trust {
         Self {
             roots: RootCertStore::empty(),
             certificates: Vec::new(),
+            exceptions: Vec::new(),
+            unchecked: Vec::new(),
         }
     }
 }
@@ -44,6 +51,33 @@ impl Trust {
             .add_parsable_certificates(certificates.iter().cloned());
         self.certificates.extend(certificates);
         added
+    }
+
+    /// Trusts `certificate` as it is, for `authority` (`host:port`) only.
+    pub fn except(&mut self, authority: &str, certificate: Vec<u8>) {
+        self.exceptions
+            .retain(|(a, _)| !a.eq_ignore_ascii_case(authority));
+        self.exceptions
+            .push((authority.to_ascii_lowercase(), certificate));
+    }
+
+    /// Stops checking certificates for `authority` (`host:port`).
+    pub fn skip(&mut self, authority: &str) {
+        if !self.skips(authority) {
+            self.unchecked.push(authority.to_ascii_lowercase());
+        }
+    }
+
+    pub fn skips(&self, authority: &str) -> bool {
+        self.unchecked
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(authority))
+    }
+
+    fn excepted(&self, authority: &str, certificate: &CertificateDer<'_>) -> bool {
+        self.exceptions
+            .iter()
+            .any(|(a, c)| a.eq_ignore_ascii_case(authority) && c == certificate.as_ref())
     }
 
     fn holds(&self, certificate: &CertificateDer<'_>) -> bool {
@@ -60,10 +94,12 @@ pub(crate) struct Verifier {
     webpki: Option<Arc<WebPkiServerVerifier>>,
     trust: Arc<Trust>,
     provider: Arc<CryptoProvider>,
+    /// The `host:port` being connected to.
+    authority: String,
 }
 
 impl Verifier {
-    pub fn new(trust: Arc<Trust>, provider: Arc<CryptoProvider>) -> Self {
+    pub fn new(trust: Arc<Trust>, provider: Arc<CryptoProvider>, authority: String) -> Self {
         let webpki = (!trust.roots.is_empty())
             .then(|| {
                 WebPkiServerVerifier::builder_with_provider(
@@ -78,6 +114,7 @@ impl Verifier {
             webpki,
             trust,
             provider,
+            authority,
         }
     }
 }
@@ -91,6 +128,9 @@ impl ServerCertVerifier for Verifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
+        if self.trust.excepted(&self.authority, end_entity) {
+            return Ok(ServerCertVerified::assertion());
+        }
         let checked = match &self.webpki {
             Some(webpki) => webpki.verify_server_cert(
                 end_entity,
@@ -106,7 +146,7 @@ impl ServerCertVerifier for Verifier {
             Err(rustls::Error::InvalidCertificate(error)) => error,
             Err(other) => return Err(other),
         };
-        let details = Details::read(end_entity);
+        let details = CertificateInfo::read(end_entity.as_ref());
         let error = if self.trust.holds(end_entity) {
             match check_directly(end_entity, details.as_ref(), server_name, now) {
                 Ok(()) => return Ok(ServerCertVerified::assertion()),
@@ -115,7 +155,7 @@ impl ServerCertVerifier for Verifier {
         } else {
             untrusted(error, details.as_ref())
         };
-        Err(describe(error, details.as_ref(), server_name))
+        Err(describe(&error, end_entity, details.as_ref(), server_name))
     }
 
     fn verify_tls12_signature(
@@ -158,7 +198,7 @@ impl ServerCertVerifier for Verifier {
 /// authority is refused for that before its issuer is looked for, and one
 /// sharing its name with a trusted certificate fails on the signature;
 /// either way the point is that it isn't trusted.
-fn untrusted(error: CertificateError, details: Option<&Details>) -> CertificateError {
+fn untrusted(error: CertificateError, details: Option<&CertificateInfo>) -> CertificateError {
     let Some(details) = details else {
         return error;
     };
@@ -168,9 +208,10 @@ fn untrusted(error: CertificateError, details: Option<&Details>) -> CertificateE
         }
         CertificateError::BadSignature if details.self_signed => CertificateError::UnknownIssuer,
         CertificateError::Other(_) if details.authority => {
-            CertificateError::Other(OtherError(Arc::new(Refused(
-                "the certificate is a certificate authority's, not a server's".to_owned(),
-            ))))
+            CertificateError::Other(OtherError(Arc::new(Refused {
+                text: "the certificate is a certificate authority's, not a server's".to_owned(),
+                certificate: Vec::new(),
+            })))
         }
         error => error,
     }
@@ -180,7 +221,7 @@ fn untrusted(error: CertificateError, details: Option<&Details>) -> CertificateE
 /// dates and its host names.
 fn check_directly(
     certificate: &CertificateDer<'_>,
-    details: Option<&Details>,
+    details: Option<&CertificateInfo>,
     server_name: &ServerName<'_>,
     now: UnixTime,
 ) -> Result<(), CertificateError> {
@@ -200,24 +241,36 @@ fn check_directly(
     })
 }
 
-/// What a certificate says about itself, for the checks and the messages.
-struct Details {
+/// What a certificate says about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateInfo {
+    /// Who it was issued to, such as `CN=localhost, O=Shop`.
+    pub subject: String,
+    /// Who issued it.
+    pub issuer: String,
+    /// The subject's common name, when it has one.
+    pub common_name: Option<String>,
+    /// The issuer's common name, when it has one.
+    pub issuer_common_name: Option<String>,
     /// Its subject alternative names: host names and IP addresses.
-    names: Vec<String>,
-    common_name: Option<String>,
+    pub names: Vec<String>,
     /// Seconds since 1970.
-    not_before: i64,
-    not_after: i64,
-    self_signed: bool,
+    pub not_before: i64,
+    pub not_after: i64,
+    pub self_signed: bool,
     /// Whether it says it is a certificate authority (`CA:TRUE`).
-    authority: bool,
+    pub authority: bool,
+    /// Its SHA-256 fingerprint, such as `AB:CD:…`.
+    pub sha256: String,
 }
 
-impl Details {
-    fn read(certificate: &CertificateDer<'_>) -> Option<Self> {
+impl CertificateInfo {
+    /// Reads a certificate in DER form.
+    pub fn read(certificate: &[u8]) -> Option<Self> {
+        use sha2::{Digest as _, Sha256};
         use x509_parser::extensions::GeneralName;
 
-        let (_, parsed) = x509_parser::parse_x509_certificate(certificate.as_ref()).ok()?;
+        let (_, parsed) = x509_parser::parse_x509_certificate(certificate).ok()?;
         let names = parsed
             .subject_alternative_name()
             .ok()
@@ -234,20 +287,29 @@ impl Details {
                     .collect()
             })
             .unwrap_or_default();
-        let common_name = parsed
-            .subject()
-            .iter_common_name()
-            .next()
-            .and_then(|cn| cn.as_str().ok())
-            .map(str::to_owned);
+        let common_name = |name: &x509_parser::x509::X509Name<'_>| {
+            name.iter_common_name()
+                .next()
+                .and_then(|cn| cn.as_str().ok())
+                .map(str::to_owned)
+        };
         let validity = parsed.validity();
+        let sha256 = Sha256::digest(certificate)
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(":");
         Some(Self {
+            subject: parsed.subject().to_string(),
+            issuer: parsed.issuer().to_string(),
+            common_name: common_name(parsed.subject()),
+            issuer_common_name: common_name(parsed.issuer()),
             names,
-            common_name,
             not_before: validity.not_before.timestamp(),
             not_after: validity.not_after.timestamp(),
             self_signed: self_signed(&parsed),
             authority: parsed.is_ca(),
+            sha256,
         })
     }
 }
@@ -286,39 +348,47 @@ fn ip_address(bytes: &[u8]) -> Option<String> {
     Some(ip.to_string())
 }
 
-/// Why a certificate isn't trusted, said plainly. Carried inside the
-/// rustls error so the handshake fails as usual.
+/// Why a certificate isn't trusted, said plainly, and the certificate.
+/// Carried inside the rustls error so the handshake fails as usual.
 #[derive(Debug)]
-pub(crate) struct Refused(pub String);
+pub(crate) struct Refused {
+    pub text: String,
+    /// The server's certificate, in DER form.
+    pub certificate: Vec<u8>,
+}
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
 impl std::error::Error for Refused {}
 
-/// The error rustls gets: the sentence, when there is one to say, or the
-/// error as it was.
+/// The error rustls gets: why, in a sentence, with the certificate.
 fn describe(
-    error: CertificateError,
-    details: Option<&Details>,
+    error: &CertificateError,
+    certificate: &CertificateDer<'_>,
+    details: Option<&CertificateInfo>,
     server_name: &ServerName<'_>,
 ) -> rustls::Error {
-    match reason(&error, details, server_name) {
-        Some(text) => CertificateError::Other(OtherError(Arc::new(Refused(text)))).into(),
-        None => error.into(),
-    }
+    let text = reason(error, details, server_name)
+        .unwrap_or_else(|| format!("the certificate is not valid: {error}"));
+    CertificateError::Other(OtherError(Arc::new(Refused {
+        text,
+        certificate: certificate.as_ref().to_vec(),
+    })))
+    .into()
 }
 
 fn reason(
     error: &CertificateError,
-    details: Option<&Details>,
+    details: Option<&CertificateInfo>,
     server_name: &ServerName<'_>,
 ) -> Option<String> {
     use CertificateError as C;
     let text = match error {
+        C::Other(other) => return other.0.downcast_ref::<Refused>().map(|r| r.text.clone()),
         C::UnknownIssuer => {
             if details.is_some_and(|d| d.self_signed) {
                 "the certificate is self-signed, and this computer doesn't trust it".to_owned()

@@ -334,6 +334,7 @@ fn failed_sends_are_kept_with_their_reason() {
         kind: ErrorKind::Timeout,
         message: "secret.example did not respond within 30 s".into(),
         hops: Vec::new(),
+        certificate: None,
     };
     add(&store, &s.root, &Err(err), &["secret.example".to_owned()]);
     let summary = &store.list()[0];

@@ -655,6 +655,204 @@ async fn a_trusted_certificate_still_needs_to_be_in_date() {
 }
 
 #[tokio::test]
+async fn a_server_that_drops_the_post_quantum_hello_is_asked_again() {
+    let server = tls_server(&[b"http/1.1"]).await;
+    let port: u16 = server.url["https://localhost:".len()..]
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // In front of the server: drops the first connection once it has the
+    // client's first message, and passes the next through.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front = listener.local_addr().unwrap().port();
+    let hellos: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let seen = hellos.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut hello = vec![0; 16 * 1024];
+            let n = client.read(&mut hello).await.unwrap();
+            hello.truncate(n);
+            let first = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(hello.clone());
+                seen.len() == 1
+            };
+            if first {
+                drop(client);
+                continue;
+            }
+            let mut backend = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            backend.write_all(&hello).await.unwrap();
+            tokio::spawn(async move {
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut backend).await;
+            });
+        }
+    });
+    let mut client = Client::without_system_roots();
+    client
+        .add_root_certificates_pem(server.ca_pem.as_bytes())
+        .unwrap();
+    let url = format!("https://localhost:{front}/");
+    let exchange = client
+        .send(&HttpRequest::new("GET", &url), &Options::default())
+        .await
+        .unwrap();
+    assert_eq!(exchange.last().response.body, b"secure");
+    // X25519MLKEM768 (0x11EC): offered first, left out the second time;
+    // X25519 (0x001D) both times.
+    let hellos = hellos.lock().unwrap();
+    assert_eq!(hellos.len(), 2);
+    let (first, second) = (offered_groups(&hellos[0]), offered_groups(&hellos[1]));
+    assert!(
+        first.contains(&0x11EC) && first.contains(&0x001D),
+        "{first:x?}"
+    );
+    assert!(
+        !second.contains(&0x11EC) && second.contains(&0x001D),
+        "{second:x?}"
+    );
+}
+
+/// The key exchange groups a TLS `ClientHello` offers, from its
+/// `supported_groups` extension.
+fn offered_groups(hello: &[u8]) -> Vec<u16> {
+    let u16_at = |at: usize| u16::from_be_bytes([hello[at], hello[at + 1]]);
+    // Record header (5), handshake header (4), version (2), random (32).
+    let mut at = 5 + 4 + 2 + 32;
+    at += 1 + usize::from(hello[at]); // session id
+    at += 2 + usize::from(u16_at(at)); // cipher suites
+    at += 1 + usize::from(hello[at]); // compression methods
+    let end = at + 2 + usize::from(u16_at(at));
+    at += 2;
+    while at < end {
+        let (kind, len) = (u16_at(at), usize::from(u16_at(at + 2)));
+        if kind == 0x000A {
+            let list = usize::from(u16_at(at + 4));
+            return (0..list / 2).map(|i| u16_at(at + 6 + i * 2)).collect();
+        }
+        at += 4 + len;
+    }
+    Vec::new()
+}
+
+fn port_of(url: &str) -> u16 {
+    url.rsplit_once(':')
+        .unwrap()
+        .1
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_refusal_carries_the_certificate() {
+    let (cert, key) = self_signed_authority(&["localhost"], "Dev server", (2020, 2090));
+    let server = serve_tls(cert.clone(), &key, &[b"http/1.1"]).await;
+    let err = Client::without_system_roots()
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap_err();
+    let refused = err
+        .certificate
+        .expect("the certificate comes with the error");
+    assert_eq!(
+        refused.authority,
+        format!("localhost:{}", port_of(&server.url))
+    );
+    assert_eq!(refused.der, cert.as_ref());
+    let info = refused.info().unwrap();
+    assert_eq!(info.common_name.as_deref(), Some("Dev server"));
+    assert_eq!(info.names, ["localhost"]);
+    assert!(info.self_signed && info.authority);
+    assert_eq!(info.sha256.len(), 32 * 3 - 1);
+}
+
+#[tokio::test]
+async fn an_exception_trusts_one_certificate_for_one_server() {
+    // Expired and for another name: an exception takes it as it is.
+    let (cert, key) = self_signed_authority(&["elsewhere.test"], "x", (2019, 2021));
+    let server = serve_tls(cert.clone(), &key, &[b"http/1.1"]).await;
+    let port = port_of(&server.url);
+    let mut client = Client::without_system_roots();
+    client.trust_certificate_for(&format!("localhost:{}", port + 1), cert.as_ref().to_vec());
+    let other_port = client
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await;
+    assert!(
+        other_port.is_err(),
+        "an exception is for its own server only"
+    );
+    client.trust_certificate_for(&format!("LOCALHOST:{port}"), cert.as_ref().to_vec());
+    let exchange = client
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap();
+    assert_eq!(exchange.last().response.body, b"secure");
+    assert!(!exchange.last().connection.tls.as_ref().unwrap().insecure);
+}
+
+#[tokio::test]
+async fn checks_can_be_skipped_for_one_server() {
+    let server = tls_server(&[b"http/1.1"]).await;
+    let mut client = Client::without_system_roots();
+    client.skip_checks_for(&format!("localhost:{}", port_of(&server.url)));
+    let exchange = client
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap();
+    assert!(exchange.last().connection.tls.as_ref().unwrap().insecure);
+    let other = tls_server(&[b"http/1.1"]).await;
+    assert!(
+        client
+            .send(&HttpRequest::new("GET", &other.url), &Options::default())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn exceptions_are_kept_with_the_collection() {
+    use butter_core::local::LocalSettings;
+
+    let (cert, key) = self_signed_authority(&["localhost"], "localhost", (2020, 2090));
+    let server = serve_tls(cert, &key, &[b"http/1.1"]).await;
+    let refused = Client::without_system_roots()
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap_err()
+        .certificate
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = LocalSettings::default();
+    local.trust_certificate(&refused);
+    local.set_skip_certificate_checks("example.test:443", true);
+    local.save(dir.path()).unwrap();
+    let text = std::fs::read_to_string(LocalSettings::path(dir.path())).unwrap();
+    assert!(text.contains("\"trustedCertificates\""), "{text}");
+    assert!(text.contains("-----BEGIN CERTIFICATE-----"), "{text}");
+    assert!(
+        text.contains("\"skipCertificateChecks\": [\n    \"example.test:443\""),
+        "{text}"
+    );
+
+    let local = LocalSettings::load(dir.path()).unwrap();
+    let (client, problems) = local.configure(&Client::without_system_roots());
+    assert!(problems.is_empty(), "{problems:?}");
+    let exchange = client
+        .send(&HttpRequest::new("GET", &server.url), &Options::default())
+        .await
+        .unwrap();
+    assert_eq!(exchange.last().response.body, b"secure");
+}
+
+#[tokio::test]
 async fn an_untrusted_self_signed_authority_is_called_untrusted() {
     let (cert, key) = self_signed_authority(&["localhost"], "localhost", (2020, 2090));
     let server = serve_tls(cert, &key, &[b"http/1.1"]).await;

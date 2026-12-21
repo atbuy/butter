@@ -8,20 +8,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use butter_core::cookies::{self, SetCookie};
-use butter_core::http::{ErrorKind, Exchange, Hop, format_duration, format_size};
+use butter_core::http::{
+    CertificateInfo, ErrorKind, Exchange, Hop, ServerCertificate, format_duration, format_size,
+};
 use butter_core::vars::mask_secrets;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, Hsla, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window, div, img, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, Hsla, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window,
+    div, img, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::kbd::Kbd;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::actions::{FindInText, RESPONSE_TEXT};
@@ -68,8 +71,19 @@ struct Shown {
     building: bool,
 }
 
+/// What the user chose to do about a server's certificate.
+pub enum ResponsePanelEvent {
+    /// Trust this certificate as it is, for its server.
+    TrustCertificate(ServerCertificate),
+    /// Stop checking certificates for this server (`host:port`).
+    SkipChecks(String),
+}
+
 pub struct ResponsePanel {
     state: State,
+    /// Whether a refused certificate offers to trust it or skip checks:
+    /// only where the request can be sent again.
+    certificate_actions: bool,
     view: View,
     /// Show secret values instead of hiding them.
     reveal: bool,
@@ -80,9 +94,12 @@ pub struct ResponsePanel {
     clear_note: Task<()>,
 }
 
+impl EventEmitter<ResponsePanelEvent> for ResponsePanel {}
+
 impl ResponsePanel {
     pub fn new() -> Self {
         Self {
+            certificate_actions: true,
             state: State::Idle,
             view: View::Pretty,
             reveal: false,
@@ -90,6 +107,12 @@ impl ResponsePanel {
             work: Task::ready(()),
             clear_note: Task::ready(()),
         }
+    }
+
+    /// A panel that only shows: a refused certificate offers nothing.
+    pub fn read_only(mut self) -> Self {
+        self.certificate_actions = false;
+        self
     }
 
     pub fn set_sending(&mut self, cx: &mut Context<Self>) {
@@ -393,6 +416,18 @@ impl ResponsePanel {
         cx.notify();
     }
 
+    /// The certificate the last send was refused for, if it was.
+    #[cfg(test)]
+    pub fn refused_certificate(&self) -> Option<ServerCertificate> {
+        match &self.state {
+            State::Sent(shown) => match &shown.sent.outcome {
+                Outcome::NotSent(err) => err.certificate.clone(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The summary line as text, such as `200 OK · 1.2 kB`.
     pub fn summary(&self) -> String {
         match &self.state {
@@ -612,8 +647,12 @@ impl ResponsePanel {
         )
     }
 
-    fn render_failure(&self, shown: &Shown, cx: &App) -> AnyElement {
+    fn render_failure(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme::colors(cx);
+        let refused = match &shown.sent.outcome {
+            Outcome::NotSent(err) if self.certificate_actions => err.certificate.clone(),
+            _ => None,
+        };
         let (title, message, earlier) = match &shown.sent.outcome {
             Outcome::NotPrepared(message) => ("Not sent", message.clone(), None),
             Outcome::NotSent(err) => (
@@ -647,7 +686,40 @@ impl ResponsePanel {
                         .child(format!("After {earlier}")),
                 )
             })
+            .when_some(refused, |d, refused| {
+                d.child(Self::render_certificate_actions(refused, cx))
+            })
             .into_any_element()
+    }
+
+    /// Trust the refused certificate, or skip checks for its server, each
+    /// asked first.
+    fn render_certificate_actions(
+        refused: ServerCertificate,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let server = refused.authority.clone();
+        h_flex()
+            .pt_2()
+            .gap_2()
+            .child(
+                Button::new("trust-certificate")
+                    .outline()
+                    .small()
+                    .label("Trust certificate…")
+                    .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                        confirm_trust(refused.clone(), window, cx);
+                    })),
+            )
+            .child(
+                Button::new("skip-checks")
+                    .ghost()
+                    .small()
+                    .label("Skip checks…")
+                    .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                        confirm_skip(server.clone(), window, cx);
+                    })),
+            )
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1273,6 +1345,128 @@ impl Render for ResponsePanel {
             .child(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().pt_1().child(view))
     }
+}
+
+/// Asks before trusting `refused`, showing what it is.
+fn confirm_trust(refused: ServerCertificate, window: &mut Window, cx: &mut Context<ResponsePanel>) {
+    let this = cx.entity().downgrade();
+    let info = refused.info();
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let this = this.clone();
+        let refused = refused.clone();
+        let alert = alert
+            .title(format!("Trust this certificate for {}?", refused.authority))
+            .show_cancel(true)
+            .ok_text("Trust")
+            .on_ok(move |_, _, cx| {
+                this.update(cx, |_, cx| {
+                    cx.emit(ResponsePanelEvent::TrustCertificate(refused.clone()));
+                })
+                .ok();
+                true
+            });
+        match &info {
+            Some(info) => alert.description(certificate_details(info, cx)),
+            None => alert,
+        }
+    });
+}
+
+/// Asks before skipping certificate checks for `server`.
+fn confirm_skip(server: String, window: &mut Window, cx: &mut Context<ResponsePanel>) {
+    let this = cx.entity().downgrade();
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let this = this.clone();
+        let server = server.clone();
+        alert
+            .title(format!("Skip certificate checks for {server}?"))
+            .show_cancel(true)
+            .ok_text("Skip checks")
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(move |_, _, cx| {
+                this.update(cx, |_, cx| {
+                    cx.emit(ResponsePanelEvent::SkipChecks(server.clone()));
+                })
+                .ok();
+                true
+            })
+    });
+}
+
+/// Who a certificate is for and from, how long it is good for, and its
+/// fingerprint.
+fn certificate_details(info: &CertificateInfo, cx: &App) -> AnyElement {
+    let colors = theme::colors(cx);
+    let issued_to = info
+        .common_name
+        .clone()
+        .unwrap_or_else(|| info.subject.clone());
+    let issued_by = if info.self_signed {
+        "Itself".to_owned()
+    } else {
+        info.issuer_common_name
+            .clone()
+            .unwrap_or_else(|| info.issuer.clone())
+    };
+    let hosts = if info.names.is_empty() {
+        "None".to_owned()
+    } else {
+        info.names.join(", ")
+    };
+    let expired = jiff::Timestamp::now().as_second() > info.not_after;
+    let until = local_date(info.not_after);
+    let row = |label: &'static str, value: AnyElement| {
+        h_flex()
+            .items_start()
+            .gap_3()
+            .child(
+                div()
+                    .w(px(84.0))
+                    .flex_none()
+                    .text_color(colors.text_secondary)
+                    .child(label),
+            )
+            .child(div().flex_1().min_w_0().child(value))
+    };
+    let text = |value: String| div().child(value).into_any_element();
+    v_flex()
+        .gap_1p5()
+        .text_size(px(12.5))
+        .child(row("Issued to", text(issued_to)))
+        .child(row("Issued by", text(issued_by)))
+        .child(row("Hosts", text(hosts)))
+        .child(row(
+            if expired { "Expired" } else { "Valid until" },
+            text(until),
+        ))
+        .child(row(
+            "SHA-256",
+            // Four lines of 8 bytes, never broken inside a byte.
+            v_flex()
+                .font_family("JetBrains Mono")
+                .text_size(px(11.5))
+                .children(
+                    info.sha256
+                        .split(':')
+                        .collect::<Vec<_>>()
+                        .chunks(8)
+                        .map(|bytes| div().child(bytes.join(":"))),
+                )
+                .into_any_element(),
+        ))
+        .into_any_element()
+}
+
+/// Such as `3 Dec 2026`, in this machine's time zone.
+fn local_date(secs: i64) -> String {
+    jiff::Timestamp::from_second(secs).map_or_else(
+        |_| "—".to_owned(),
+        |t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%-d %b %Y")
+                .to_string()
+        },
+    )
 }
 
 /// Such as `0.4 s`, for a count that ticks up.

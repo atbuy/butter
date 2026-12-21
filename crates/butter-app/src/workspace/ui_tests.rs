@@ -299,6 +299,100 @@ fn sent_requests_are_kept_shown_and_restored(cx: &mut TestAppContext) {
     assert_eq!(tabs, 1, "the history tab is still open");
 }
 
+// Certificates.
+
+/// A TLS server for `localhost` with a fresh self-signed certificate made
+/// as its own authority, the way OpenSSL makes them, answering `ok`.
+fn serve_tls() -> u16 {
+    use std::io::{Read as _, Write as _};
+    use std::sync::Arc;
+
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let cert = params.self_signed(&key).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = Arc::new(
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .unwrap(),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+            let mut tls = rustls::StreamOwned::new(connection, stream.unwrap());
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") {
+                match tls.read(&mut byte) {
+                    Ok(1) => head.push(byte[0]),
+                    _ => break,
+                }
+            }
+            if head.ends_with(b"\r\n\r\n") {
+                let _ = tls.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        }
+    });
+    port
+}
+
+#[gpui::test]
+fn a_refused_certificate_can_be_trusted_and_the_request_sent_again(cx: &mut TestAppContext) {
+    let port = serve_tls();
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    cx.executor().allow_parking();
+
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter");
+    let view = shown(&w, cx).expect("no request shown");
+    cx.simulate_keystrokes("ctrl-l ctrl-a");
+    cx.simulate_input(&format!("https://localhost:{port}/health"));
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_for_response(&view, cx);
+    let response = cx.read_entity(&view, |v, _| v.response());
+    let refused = cx
+        .read_entity(&response, |r, _| r.refused_certificate())
+        .expect("the certificate comes with the failure");
+    assert_eq!(refused.authority, format!("localhost:{port}"));
+    let buttons = labels(&a11y_tree(cx), "Button");
+    assert!(
+        buttons.iter().any(|b| b == "Trust certificate…")
+            && buttons.iter().any(|b| b == "Skip checks…"),
+        "{buttons:?}"
+    );
+
+    // Trusted: kept for the collection on this machine, and sent again.
+    response.update(cx, |_, cx| {
+        cx.emit(crate::response_panel::ResponsePanelEvent::TrustCertificate(
+            refused,
+        ));
+    });
+    wait_for_response(&view, cx);
+    assert_eq!(
+        cx.read_entity(&response, |r, _| r.summary()),
+        "200 OK · 2 B"
+    );
+    let local = fs::read_to_string(f.root.join(".butter/local.json")).unwrap();
+    assert!(
+        local.contains(&format!("\"server\": \"localhost:{port}\"")),
+        "{local}"
+    );
+}
+
 // Screen reader support.
 
 /// The accessibility tree of the last frame, after screen reader support was

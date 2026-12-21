@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use butter_core::collection::Collection;
 use butter_core::history::{Record, Store, Summary};
+use butter_core::http::ServerCertificate;
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
 use gpui::{AppContext as _, Context, EventEmitter};
@@ -290,7 +291,49 @@ impl Session {
             request,
             environment: self.environment.clone(),
             runtime: self.captured.clone(),
+            local: self.local.clone(),
         }
+    }
+
+    /// Trusts the certificate a server presented, as it is, for that server.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when it can't be remembered.
+    pub fn trust_certificate(
+        &mut self,
+        certificate: &ServerCertificate,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.change_local(|local| local.trust_certificate(certificate), cx)
+    }
+
+    /// Stops checking certificates for `server` (`host:port`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when it can't be remembered.
+    pub fn skip_certificate_checks(
+        &mut self,
+        server: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.change_local(|local| local.set_skip_certificate_checks(server, true), cx)
+    }
+
+    fn change_local(
+        &mut self,
+        change: impl FnOnce(&mut LocalSettings),
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if let Some(err) = &self.local_error {
+            return Err(err.clone());
+        }
+        change(&mut self.local);
+        cx.notify();
+        self.local
+            .save(&self.collection.root)
+            .map_err(|err| format!("Couldn't save the setting: {err}"))
     }
 }
 

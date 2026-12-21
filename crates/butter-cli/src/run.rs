@@ -8,6 +8,7 @@ use std::time::Instant;
 use butter_core::capture;
 use butter_core::collection::{Collection, Folder, RequestEntry};
 use butter_core::http::{Client, Exchange, HttpRequest, HttpVersion, Options, SendError};
+use butter_core::local::LocalSettings;
 use butter_core::model::Environment;
 use butter_core::prepare::{Context, prepare};
 use butter_core::secrets::{self, MemoryStore, SecretStore};
@@ -78,6 +79,23 @@ pub async fn run(args: RunArgs) -> Outcome {
         Err(message) => {
             report::usage_error(&message);
             return Outcome::Usage;
+        }
+    };
+    // The certificates trusted and the checks skipped for this collection
+    // on this machine.
+    let client = match LocalSettings::load(&plan.collection.root) {
+        Ok(local) => {
+            let (client, problems) = local.configure(&client);
+            for problem in problems {
+                report::warning(&problem);
+            }
+            client
+        }
+        Err(message) => {
+            report::warning(&format!(
+                "the collection's settings for this machine are left out: {message}"
+            ));
+            client
         }
     };
     let options = Options {

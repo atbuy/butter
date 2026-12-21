@@ -24,6 +24,11 @@ pub fn usage_error(message: &str) {
     eprintln!("{ERROR}error:{ERROR:#} {message}");
 }
 
+/// Something the run goes on without.
+pub fn warning(message: &str) {
+    eprintln!("{WARN}warning:{WARN:#} {message}");
+}
+
 /// The details printed under each request.
 #[derive(Clone, Copy)]
 struct Show {

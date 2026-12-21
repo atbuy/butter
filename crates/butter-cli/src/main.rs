@@ -145,6 +145,14 @@ Authentication:
   OAuth 2.0               not supported yet: the request isn't sent
   --raw shows every header each request was sent with.
 
+Certificates:
+  Servers are checked against the system's trusted certificates, and any
+  given with --cacert. A trusted certificate is accepted as the server's own
+  even when it was made as its own authority, as most self-signed ones are.
+  Certificates trusted, and servers whose checks are skipped, from Butter's
+  app for a collection apply here too; they are kept on this machine in the
+  collection's .butter/local.json. -k skips every check.
+
 Exit codes:
   0  every request got a 1xx, 2xx or 3xx response
   1  a request got a 4xx or 5xx response, or could not be prepared

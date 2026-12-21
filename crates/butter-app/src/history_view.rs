@@ -69,7 +69,7 @@ impl HistoryView {
             request: None,
             error: None,
             shortened: false,
-            response: cx.new(|_| ResponsePanel::new()),
+            response: cx.new(|_| ResponsePanel::new().read_only()),
             focus: cx.focus_handle(),
         }
     }
