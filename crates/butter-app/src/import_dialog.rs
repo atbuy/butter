@@ -743,15 +743,52 @@ impl ImportForm {
     }
 
     fn render_report(&self, summary: &str, warnings: &[String], cx: &App) -> AnyElement {
-        let colors = theme::colors(cx);
         let theme = cx.theme();
         let notes = self.report().map_or_default(Report::notes);
-        let rows = notes.into_iter().enumerate().map(|(i, note)| {
+        let rows = note_rows(
+            &notes,
+            ["Not imported", "Changed", "Left out", "Not used yet"],
+            cx,
+        );
+        v_flex()
+            .gap_3()
+            .child(div().font_medium().child(summary.to_owned()))
+            .children(
+                warnings
+                    .iter()
+                    .map(|w| div().text_color(theme.danger).child(w.clone())),
+            )
+            .child(
+                v_flex()
+                    .id("report")
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
+                    .gap_3()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+}
+
+/// A report's notes, each under its level's label (`labels` for lost,
+/// changed, left out and inactive, in that order) with the places it is
+/// about.
+pub(crate) fn note_rows(
+    notes: &[&butter_core::import::Note],
+    labels: [&'static str; 4],
+    cx: &App,
+) -> Vec<gpui::Stateful<gpui::Div>> {
+    let colors = theme::colors(cx);
+    let theme = cx.theme();
+    notes
+        .iter()
+        .enumerate()
+        .map(|(i, note)| {
             let (label, color) = match note.level {
-                Level::Lost => ("Not imported", theme.danger),
-                Level::Changed => ("Changed", theme.warning),
-                Level::Skipped => ("Left out", colors.text_secondary),
-                Level::Inactive => ("Not used yet", colors.text_secondary),
+                Level::Lost => (labels[0], theme.danger),
+                Level::Changed => (labels[1], theme.warning),
+                Level::Skipped => (labels[2], colors.text_secondary),
+                Level::Inactive => (labels[3], colors.text_secondary),
             };
             let more = note.places.len().saturating_sub(MAX_PLACES);
             v_flex()
@@ -790,25 +827,8 @@ impl ImportForm {
                             .child(format!("and {more} more")),
                     )
                 })
-        });
-        v_flex()
-            .gap_3()
-            .child(div().font_medium().child(summary.to_owned()))
-            .children(
-                warnings
-                    .iter()
-                    .map(|w| div().text_color(theme.danger).child(w.clone())),
-            )
-            .child(
-                v_flex()
-                    .id("report")
-                    .max_h(px(320.0))
-                    .overflow_y_scroll()
-                    .gap_3()
-                    .children(rows),
-            )
-            .into_any_element()
-    }
+        })
+        .collect()
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {

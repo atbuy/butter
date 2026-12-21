@@ -13,6 +13,7 @@ mod add;
 mod apply;
 mod bru_map;
 mod butter_map;
+mod convert;
 mod edit;
 mod env_file;
 mod environments;
@@ -28,6 +29,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub use add::{Added, ImportSettings, Synced};
+pub use convert::{Conversion, ConvertError, Converted, format_name};
 pub use edit::{EditError, Kind, file_stem};
 
 /// Reads a request from `.butter` text, as [`crate::butter::write::request`]

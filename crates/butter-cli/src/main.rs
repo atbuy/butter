@@ -1,5 +1,6 @@
 //! The `butter` command.
 
+mod convert;
 mod import;
 mod report;
 mod run;
@@ -41,6 +42,10 @@ enum Command {
     /// Import cURL commands or a HAR file into a collection
     #[command(after_long_help = IMPORT_EXAMPLES)]
     Import(ImportArgs),
+
+    /// Convert a collection between Butter's format and .bru files
+    #[command(after_long_help = CONVERT_EXAMPLES)]
+    Convert(ConvertArgs),
 
     /// Print a shell completion script
     #[command(after_long_help = COMPLETIONS_EXAMPLES)]
@@ -179,6 +184,69 @@ struct ImportArgs {
     /// Also save the report of what was left out or changed to this file
     #[arg(long, value_name = "FILE")]
     report: Option<PathBuf>,
+
+    /// Output format
+    #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
+    output: Format,
+}
+
+const CONVERT_EXAMPLES: &str = "\
+Examples:
+  butter convert apis/shop --to butter
+  butter convert apis/shop --to bru --dry-run
+  butter convert apis/shop --to butter --into apis/shop-butter
+
+What changes:
+  Every request, folder, collection and environment file is written in the
+  other format, in the same folder under the same name, and the old file is
+  removed, so the change reads file by file in Git. Scripts move between
+  .bru blocks and the .js files beside .butter files. Secret values stay in
+  the secret store, and .butter/local.json and other files are left alone.
+
+Into a new folder:
+  With --into the collection is written to a new folder instead, its other
+  files and secret values copied along, and the original is left as it is.
+
+Nothing lost unseen:
+  Each new file is read back before anything is written. When something
+  can't go into the other format, nothing is written unless --force is
+  given.
+
+The report:
+  not carried over  something the other format can't hold, such as blocks
+                    or keys Butter doesn't read
+  changed           carried over in another form, such as comments dropped
+  left out          not used, such as settings for an auth not chosen
+  kept, not used    kept in its own file, but not used in the other format,
+                    such as Python scripts beside .bru files
+
+Exit codes:
+  0  converted, with everything carried over
+  1  something can't be carried over: nothing was written, or with --force,
+     converted without it
+  2  the collection can't be converted, or the new folder can't be used";
+
+#[derive(Debug, Args)]
+struct ConvertArgs {
+    /// The collection folder
+    #[arg(value_name = "DIR")]
+    collection: PathBuf,
+
+    /// The format to convert to
+    #[arg(long, value_enum, value_name = "FORMAT")]
+    to: FileFormat,
+
+    /// Write the converted collection to this new or empty folder, leaving the original as it is
+    #[arg(long, value_name = "DIR")]
+    into: Option<PathBuf>,
+
+    /// Show what would change without writing anything
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Convert even when something can't be carried over
+    #[arg(long)]
+    force: bool,
 
     /// Output format
     #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
@@ -566,6 +634,7 @@ fn main() -> ExitCode {
         }
         Command::New(args) => new(&args),
         Command::Import(args) => import::import(&args),
+        Command::Convert(args) => convert::convert(&args),
         Command::Man { command } => man(command.as_deref()),
     };
     ExitCode::from(outcome as u8)

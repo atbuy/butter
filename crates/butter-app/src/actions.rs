@@ -42,6 +42,9 @@ actions!(
         FolderSettings,
         /// Open the collection's settings in a tab.
         CollectionSettings,
+        /// Convert the collection to the other file format, after showing
+        /// what changes.
+        ConvertCollection,
         /// Select the row above.
         SelectPrevious,
         /// Select the row below.

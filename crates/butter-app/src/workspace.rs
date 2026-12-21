@@ -21,10 +21,10 @@ use gpui_component::{
 use notify::Watcher as _;
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseTab, CollectionSettings, CycleAppearance, EditEnvironments,
-    FocusUrl, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest, NextTab,
-    OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest, SendRequest,
-    ShowHistory, ShowRequests, ToggleHistory, ToggleSidebar,
+    self, ChooseEnvironment, CloseTab, CollectionSettings, ConvertCollection, CycleAppearance,
+    EditEnvironments, FocusUrl, GoBack, GoForward, ImportFile, NewCollection, NewFolder,
+    NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab,
+    SaveRequest, SendRequest, ShowHistory, ShowRequests, ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -771,6 +771,56 @@ impl Workspace {
         });
     }
 
+    /// Shows the Convert dialog for the open collection, once unsaved
+    /// edits are saved or let go: the files are about to be replaced.
+    fn on_convert(&mut self, _: &ConvertCollection, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let root = open.collection.root.clone();
+        let from = open.collection.format;
+        let this = cx.entity().downgrade();
+        let show = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+            let this = this.clone();
+            crate::convert_dialog::open_dialog(
+                root.clone(),
+                from,
+                window,
+                cx,
+                move |done, window, cx| {
+                    this.update(cx, |this, cx| this.converted(&done, window, cx))
+                        .ok();
+                },
+            );
+        });
+        let later = std::rc::Rc::clone(&show);
+        if may_close(self.unsaved(cx), window, cx, move |window, cx| {
+            later(window, cx);
+        }) {
+            show(window, cx);
+        }
+    }
+
+    /// Opens the converted collection: read again in place, or the new
+    /// folder.
+    fn converted(
+        &mut self,
+        done: &crate::convert_dialog::Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if done.in_place {
+            // Its files have new names: the tabs can't follow them.
+            self.open_now(done.root.clone(), window, cx);
+        } else {
+            self.open(done.root.clone(), window, cx);
+        }
+        if !done.warnings.is_empty() {
+            self.notice = Some(done.warnings.join(" ").into());
+            cx.notify();
+        }
+    }
+
     fn on_edit_environments(
         &mut self,
         _: &EditEnvironments,
@@ -1407,6 +1457,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_choose_environment))
             .on_action(cx.listener(Self::on_edit_environments))
             .on_action(cx.listener(Self::on_collection_settings))
+            .on_action(cx.listener(Self::on_convert))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))

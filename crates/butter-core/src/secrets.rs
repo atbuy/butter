@@ -31,7 +31,7 @@ use crate::model::Environment;
 
 /// Butter's folder of per-machine files inside a collection.
 pub const LOCAL_DIR: &str = ".butter";
-const SECRETS_FILE: &str = "secrets.json";
+pub(crate) const SECRETS_FILE: &str = "secrets.json";
 const KEYRING_SERVICE: &str = "butter";
 
 /// Why a secret couldn't be read or written.

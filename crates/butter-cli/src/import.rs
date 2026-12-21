@@ -240,7 +240,7 @@ fn write(destination: &Destination, args: &ImportArgs, imported: &Import) -> Res
         .map_err(|e| format!("can't add what was imported: {e}"))
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -357,6 +357,11 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import,
 }
 
 fn print_notes(report: &Report) {
+    print_notes_labelled(report, Level::as_str);
+}
+
+/// The report's notes, each under its level's label.
+pub(crate) fn print_notes_labelled(report: &Report, label: fn(Level) -> &'static str) {
     let notes = report.notes();
     if notes.is_empty() {
         return;
@@ -364,11 +369,11 @@ fn print_notes(report: &Report) {
     println!();
     let width = notes
         .iter()
-        .map(|n| n.level.as_str().len())
+        .map(|n| label(n.level).len())
         .max()
         .unwrap_or_default();
     for note in notes {
-        print_note(note, width);
+        print_note(note, label(note.level), width);
     }
 }
 
@@ -397,13 +402,12 @@ fn print_tree(items: &[Item], depth: usize) {
     }
 }
 
-fn print_note(note: &Note, width: usize) {
+fn print_note(note: &Note, label: &str, width: usize) {
     let color = match note.level {
         Level::Lost => FAIL,
         Level::Changed => WARN,
         Level::Skipped | Level::Inactive => DIM,
     };
-    let label = note.level.as_str();
     let indent = width + 2;
     println!("{color}{label:<width$}{color:#}  {}", note.message);
     for place in note.places.iter().take(MAX_PLACES) {

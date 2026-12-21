@@ -52,7 +52,7 @@ fn man_pages_have_the_usual_sections() {
     }
     assert!(
         page.contains(
-            "butter\\-run(1), butter\\-new(1), butter\\-import(1), butter\\-completions(1), butter\\-man(1)"
+            "butter\\-run(1), butter\\-new(1), butter\\-import(1), butter\\-convert(1), butter\\-completions(1), butter\\-man(1)"
         ),
         "{page}"
     );
@@ -76,7 +76,7 @@ fn an_unknown_man_page_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "error: there is no command `nope`: choose one of run, new, import, completions, man\n"
+        "error: there is no command `nope`: choose one of run, new, import, convert, completions, man\n"
     );
 }
 

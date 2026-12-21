@@ -36,6 +36,16 @@ impl EnvironmentFile {
         RequestFile::open(path).map(|file| Self { file })
     }
 
+    /// A file holding `text`, not written yet.
+    pub(super) fn unsaved(path: PathBuf, text: &str) -> Result<Self, FileError> {
+        RequestFile::unsaved(path, text).map(|file| Self { file })
+    }
+
+    /// The file's text, with unsaved edits.
+    pub(super) fn text(&self) -> String {
+        self.file.doc.to_string()
+    }
+
     /// Where the file is.
     pub fn path(&self) -> &Path {
         self.file.path()

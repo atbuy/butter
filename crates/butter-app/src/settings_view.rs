@@ -22,7 +22,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 
-use crate::actions::{LeaveEditor, RevertEditor};
+use crate::actions::{ConvertCollection, LeaveEditor, RevertEditor};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
 use crate::certificates_view::{CertificatesView, CertificatesViewEvent};
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
@@ -579,6 +579,21 @@ impl SettingsView {
                     .text_color(colors.text_secondary)
                     .child(path),
             )
+            .when(self.is_collection(), |d| {
+                let to = crate::convert_dialog::other(self.collection_vars.collection().format);
+                d.child(div().flex_1()).child(
+                    Button::new("convert")
+                        .small()
+                        .ghost()
+                        .label(format!(
+                            "Convert to {}…",
+                            butter_core::collection::format_name(to)
+                        ))
+                        .on_click(|_: &ClickEvent, window, cx| {
+                            window.dispatch_action(Box::new(ConvertCollection), cx);
+                        }),
+                )
+            })
     }
 
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

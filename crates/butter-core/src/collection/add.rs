@@ -5,12 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::edit::{Kind, check_name, next_seq};
-use super::request_file::RequestFile;
 use super::{Collection, EditError, EnvironmentFile, Format, SettingsFile};
-use crate::bru::{Block, Document};
-use crate::butter;
 use crate::import::{Import, Item, Report, Source};
-use crate::model::{Auth, Defaults, Environment, Request};
+use crate::model::{Auth, Defaults, Environment};
 use crate::secrets::{self, SecretError, SecretStore};
 
 /// Secret values that couldn't be stored: (environment, variable, why).
@@ -275,7 +272,11 @@ impl Collection {
                     let mut request = (**request).clone();
                     name.clone_into(&mut request.name);
                     request.seq = request_seq;
-                    let text = self.request_text(&path, &request)?;
+                    let text = super::convert::request_text(
+                        self.format,
+                        &self.root.join(&path),
+                        &request,
+                    )?;
                     self.write_new(&path, &text)?;
                     made.push(path.clone());
                     if self.format == Format::Butter {
@@ -333,37 +334,6 @@ impl Collection {
             }
         }
         Ok(())
-    }
-
-    /// A new request file's text, in the collection's format.
-    fn request_text(&self, path: &Path, request: &Request) -> Result<String, EditError> {
-        Ok(match self.format {
-            Format::Butter => butter::write::request(request),
-            Format::Bru => {
-                // Starts from the file a new request gets, then makes it
-                // hold the request, so it is laid out as any other.
-                let mut doc = Document::new();
-                let mut meta = Block::dict("meta");
-                if let Some(dict) = meta.as_dict_mut() {
-                    dict.set("name", &request.name);
-                    dict.set("type", "http");
-                    if let Some(seq) = request.seq {
-                        dict.set("seq", &seq.to_string());
-                    }
-                }
-                doc.push_block(meta);
-                let mut get = Block::dict("get");
-                if let Some(dict) = get.as_dict_mut() {
-                    dict.set("url", "");
-                    dict.set("body", "none");
-                    dict.set("auth", "inherit");
-                }
-                doc.push_block(get);
-                let mut file = RequestFile::unsaved(self.root.join(path), &doc.to_string())?;
-                file.set_request(request);
-                file.doc.to_string()
-            }
-        })
     }
 }
 

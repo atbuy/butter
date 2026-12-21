@@ -151,6 +151,11 @@ impl SettingsFile {
         }
     }
 
+    /// The file's text, with unsaved edits.
+    pub(super) fn text(&self) -> String {
+        self.file.doc.to_string()
+    }
+
     /// Whether there are edits that haven't been saved.
     pub fn is_modified(&self) -> bool {
         self.file.is_modified()
