@@ -38,6 +38,7 @@ pub(super) async fn send(
         connect,
         tls,
         http2: _,
+        forward: _,
     } = connected;
     let (headers, message) = build(url, request)?;
     let write_start = Instant::now();

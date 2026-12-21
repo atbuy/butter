@@ -32,7 +32,7 @@ use crate::request_view::{RequestView, RequestViewEvent};
 use crate::session::Session;
 use crate::settings::TabMode;
 use crate::settings_view::{
-    SettingsView, SettingsViewEvent, settings_dir, settings_of, settings_path,
+    Section, SettingsView, SettingsViewEvent, settings_dir, settings_of, settings_path,
 };
 use crate::sidebar::method_label;
 use crate::theme;
@@ -289,7 +289,6 @@ impl Editor {
     }
 
     /// The settings shown, if settings are.
-    #[cfg(test)]
     pub fn active_settings(&self) -> Option<&Entity<SettingsView>> {
         match self.active_tab()? {
             TabView::Settings(view) => Some(view),
@@ -717,7 +716,7 @@ impl Editor {
         &mut self,
         view: &Entity<RequestView>,
         event: &RequestViewEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -734,6 +733,14 @@ impl Editor {
                 }
             }
             RequestViewEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
+            RequestViewEvent::ShowProxySettings => {
+                self.open_settings(Path::new(""), window, cx);
+                if let Some(settings) = self.active_settings().cloned() {
+                    settings.update(cx, |settings, cx| {
+                        settings.show_section(Section::Proxy, cx);
+                    });
+                }
+            }
         }
     }
 

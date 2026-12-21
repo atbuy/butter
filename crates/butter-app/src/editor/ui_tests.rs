@@ -1875,3 +1875,78 @@ fn the_collection_lists_its_certificates_and_they_can_be_removed(cx: &mut TestAp
     }
     panic!("the password was kept");
 }
+
+#[gpui::test]
+fn the_collection_keeps_its_proxy_on_this_computer(cx: &mut TestAppContext) {
+    use butter_core::local::{LocalSettings, PROXY_PASSWORD, PROXY_SECRETS, ProxyMode};
+    use butter_core::secrets::SecretStore as _;
+
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // Folders have no proxy of their own.
+    f.open_settings("orders", cx);
+    let folder = f.settings(cx);
+    assert!(cx.read_entity(&folder, |s, _| s.proxy().is_none()));
+
+    let secrets = Arc::new(butter_core::secrets::MemoryStore::new());
+    cx.update(|_, cx| {
+        f.session
+            .update(cx, |session, _| session.use_secret_store(secrets.clone()));
+    });
+    f.open_settings("", cx);
+    let settings = f.settings(cx);
+    settings.update(cx, |s, cx| {
+        s.show_section(crate::settings_view::Section::Proxy, cx);
+    });
+    cx.run_until_parked();
+    let view = cx.read_entity(&settings, |s, _| s.proxy().unwrap());
+    let saved = || LocalSettings::load(&f.root).unwrap().proxy().clone();
+    assert_eq!(saved().mode, ProxyMode::System);
+
+    // A choice is kept at once.
+    view.update(cx, |v, cx| v.set_mode(ProxyMode::Off, cx));
+    assert_eq!(saved().mode, ProxyMode::Off);
+
+    // "Custom proxy" waits for an address that works.
+    view.update(cx, |v, cx| v.set_mode(ProxyMode::Custom, cx));
+    assert_eq!(saved().mode, ProxyMode::Off);
+    view.update_in(cx, |v, window, cx| {
+        v.type_into("url", "ftp://proxy", window, cx);
+    });
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.url_error().map(str::to_owned)),
+        Some("`ftp://` isn't a kind of proxy.".to_owned())
+    );
+    assert_eq!(saved().mode, ProxyMode::Off);
+    view.update_in(cx, |v, window, cx| {
+        v.type_into("url", "http://proxy.test:3128", window, cx);
+        v.type_into("no_proxy", "localhost, .internal", window, cx);
+        v.type_into("username", "ada", window, cx);
+        v.type_into("password", "secret", window, cx);
+    });
+    cx.run_until_parked();
+    let proxy = saved();
+    assert_eq!(proxy.mode, ProxyMode::Custom);
+    assert_eq!(proxy.url, "http://proxy.test:3128");
+    assert_eq!(proxy.no_proxy, "localhost, .internal");
+    assert_eq!(proxy.username, "ada");
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.url_error().map(str::to_owned)),
+        None
+    );
+    // The password is kept in the secret store, never in the file.
+    assert_eq!(
+        secrets
+            .get(PROXY_SECRETS, PROXY_PASSWORD)
+            .unwrap()
+            .as_deref(),
+        Some("secret")
+    );
+    let file = fs::read_to_string(LocalSettings::path(&f.root)).unwrap();
+    assert!(!file.contains("secret"), "{file}");
+
+    // Back to the system's: the address is kept, to come back to.
+    view.update(cx, |v, cx| v.set_mode(ProxyMode::System, cx));
+    let proxy = saved();
+    assert_eq!(proxy.mode, ProxyMode::System);
+    assert_eq!(proxy.url, "http://proxy.test:3128");
+}

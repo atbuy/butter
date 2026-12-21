@@ -842,3 +842,105 @@ fn text_from_an_input_method_is_typed_once(cx: &mut TestAppContext) {
         butter_core::model::Body::Text("하é".into())
     );
 }
+
+/// An HTTP proxy, on a thread of its own, answering every plain request
+/// itself with "via proxy".
+fn serve_proxy() -> u16 {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut stream = stream;
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nvia proxy",
+            );
+        }
+    });
+    port
+}
+
+#[gpui::test]
+fn requests_go_through_the_collections_proxy(cx: &mut TestAppContext) {
+    use butter_core::local::{ProxyMode, ProxySetting};
+
+    let port = serve_proxy();
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    cx.executor().allow_parking();
+    let session = cx.read_entity(&w, |w, _| match &w.screen {
+        Screen::Collection(open) => open.session.clone(),
+        _ => panic!("no collection open"),
+    });
+    let set_proxy = |url: String, cx: &mut VisualTestContext| {
+        session.update(cx, |s, cx| {
+            s.change_local(
+                |local| {
+                    local.set_proxy(ProxySetting {
+                        mode: ProxyMode::Custom,
+                        url,
+                        ..ProxySetting::default()
+                    });
+                },
+                cx,
+            )
+            .unwrap();
+        });
+    };
+    set_proxy(format!("http://127.0.0.1:{port}"), cx);
+
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter");
+    let view = shown(&w, cx).expect("no request shown");
+    cx.simulate_keystrokes("ctrl-l ctrl-a");
+    cx.simulate_input("http://api.test/health");
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_for_response(&view, cx);
+    let response = cx.read_entity(&view, |v, _| v.response());
+    assert_eq!(
+        cx.read_entity(&response, |r, _| r.summary()),
+        "200 OK · 9 B"
+    );
+    let proxy = cx.read_entity(&response, |r, _| {
+        r.exchange().and_then(|e| e.last().connection.proxy.clone())
+    });
+    assert_eq!(proxy, Some(format!("http://127.0.0.1:{port}")));
+
+    // A proxy that can't be reached offers its settings.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    set_proxy(format!("http://127.0.0.1:{closed}"), cx);
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_until(cx, |cx| cx.read_entity(&view, |v, _| v.is_sending()));
+    wait_for_response(&view, cx);
+    let buttons = labels(&a11y_tree(cx), "Button");
+    assert!(
+        buttons.iter().any(|b| b == "Proxy settings…"),
+        "{buttons:?}"
+    );
+    response.update(cx, |_, cx| {
+        cx.emit(crate::response_panel::ResponsePanelEvent::ShowProxySettings);
+    });
+    cx.run_until_parked();
+    let settings = cx
+        .read_entity(&w, |w, cx| match &w.screen {
+            Screen::Collection(open) => open.editor.read(cx).active_settings().cloned(),
+            _ => None,
+        })
+        .expect("the collection's settings are shown");
+    assert_eq!(
+        cx.read_entity(&settings, |s, _| s.section()),
+        crate::settings_view::Section::Proxy
+    );
+}

@@ -20,6 +20,7 @@ mod keymap;
 mod kv_table;
 mod new_collection;
 mod paths;
+mod proxy_view;
 mod recent;
 mod request_view;
 mod response_panel;

@@ -80,6 +80,8 @@ pub enum ResponsePanelEvent {
     /// Set a client certificate for this server (`host:port`), which asked
     /// for one.
     AddClientCertificate(String),
+    /// Show the collection's proxy setting, the proxy having failed.
+    ShowProxySettings,
 }
 
 pub struct ResponsePanel {
@@ -231,7 +233,7 @@ impl ResponsePanel {
         }
     }
 
-    fn exchange(&self) -> Option<&Exchange> {
+    pub(crate) fn exchange(&self) -> Option<&Exchange> {
         match &self.shown()?.sent.outcome {
             Outcome::Response(exchange) => Some(exchange),
             _ => None,
@@ -652,12 +654,13 @@ impl ResponsePanel {
 
     fn render_failure(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme::colors(cx);
-        let (refused, wanted) = match &shown.sent.outcome {
+        let (refused, wanted, proxy) = match &shown.sent.outcome {
             Outcome::NotSent(err) if self.certificate_actions => (
                 err.certificate.as_deref().cloned(),
                 err.client_certificate_wanted.clone(),
+                err.proxy.is_some(),
             ),
-            _ => (None, None),
+            _ => (None, None, false),
         };
         let (title, message, earlier) = match &shown.sent.outcome {
             Outcome::NotPrepared(message) => ("Not sent", message.clone(), None),
@@ -704,6 +707,19 @@ impl ResponsePanel {
                             .label("Add client certificate…")
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.emit(ResponsePanelEvent::AddClientCertificate(server.clone()));
+                            })),
+                    ),
+                )
+            })
+            .when(proxy, |d| {
+                d.child(
+                    h_flex().pt_2().child(
+                        Button::new("proxy-settings")
+                            .outline()
+                            .small()
+                            .label("Proxy settings…")
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(ResponsePanelEvent::ShowProxySettings);
                             })),
                     ),
                 )
@@ -1094,6 +1110,9 @@ fn timeline_connection(hop: &Hop, cx: &App) -> Vec<AnyElement> {
         ("Remote address", hop.connection.remote.to_string()),
         ("Local address", hop.connection.local.to_string()),
     ];
+    if let Some(proxy) = &hop.connection.proxy {
+        facts.insert(1, ("Proxy", proxy.clone()));
+    }
     if let Some(tls) = &hop.connection.tls {
         facts.push(("TLS", tls.version.clone()));
         facts.push(("Cipher", tls.cipher.clone()));
@@ -1565,6 +1584,7 @@ mod tests {
                 remote: address,
                 local: address,
                 tls: None,
+                proxy: None,
             },
         };
         let sent = Sent {

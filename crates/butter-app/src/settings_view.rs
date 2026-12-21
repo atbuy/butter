@@ -27,6 +27,7 @@ use crate::auth_editor::{AuthEditor, AuthEditorEvent};
 use crate::certificates_view::{CertificatesView, CertificatesViewEvent};
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
+use crate::proxy_view::{ProxyView, ProxyViewEvent};
 use crate::session::Session;
 use crate::theme;
 use crate::var_scope::{CollectionVars, VarScope};
@@ -40,15 +41,18 @@ pub enum Section {
     Docs,
     /// The collection's only.
     Certificates,
+    /// The collection's only.
+    Proxy,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
         Section::Headers,
         Section::Auth,
         Section::Vars,
         Section::Docs,
         Section::Certificates,
+        Section::Proxy,
     ];
 
     fn label(self) -> &'static str {
@@ -58,6 +62,7 @@ impl Section {
             Section::Vars => "Vars",
             Section::Docs => "Docs",
             Section::Certificates => "Certificates",
+            Section::Proxy => "Proxy",
         }
     }
 }
@@ -122,6 +127,8 @@ pub struct SettingsView {
     docs: Entity<DocsEditor>,
     /// The collection's certificates on this machine; none for a folder.
     certificates: Option<Entity<CertificatesView>>,
+    /// The collection's proxy on this machine; none for a folder.
+    proxy: Option<Entity<ProxyView>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -228,6 +235,15 @@ impl SettingsView {
             ));
             view
         });
+        let proxy = is_collection.then(|| {
+            let view = cx.new(|cx| ProxyView::new(session.clone(), window, cx));
+            subscriptions.push(
+                cx.subscribe(&view, |_, _, ProxyViewEvent::Notice(message), cx| {
+                    cx.emit(SettingsViewEvent::Notice(message.clone()));
+                }),
+            );
+            view
+        });
         Self {
             collection_vars,
             session,
@@ -244,6 +260,7 @@ impl SettingsView {
             auth,
             docs,
             certificates,
+            proxy,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -332,11 +349,20 @@ impl SettingsView {
     }
 
     #[cfg(test)]
+    pub fn proxy(&self) -> Option<Entity<ProxyView>> {
+        self.proxy.clone()
+    }
+
+    #[cfg(test)]
     pub fn has_conflict(&self) -> bool {
         self.conflict.is_some()
     }
 
     #[cfg(test)]
+    pub fn section(&self) -> Section {
+        self.section
+    }
+
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
@@ -597,7 +623,8 @@ impl SettingsView {
         )
     }
 
-    /// The sections shown: certificates are the collection's only.
+    /// The sections shown: certificates and the proxy are the collection's
+    /// only.
     fn sections(&self) -> &'static [Section] {
         if self.certificates.is_some() {
             &Section::ALL
@@ -615,7 +642,7 @@ impl SettingsView {
                 .certificates
                 .as_ref()
                 .map_or(0, |view| view.read(cx).count()),
-            Section::Auth | Section::Docs => 0,
+            Section::Auth | Section::Docs | Section::Proxy => 0,
         }
     }
 
@@ -664,6 +691,10 @@ impl SettingsView {
             Section::Docs => self.docs.clone().into_any_element(),
             Section::Certificates => self
                 .certificates
+                .clone()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+            Section::Proxy => self
+                .proxy
                 .clone()
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
         }

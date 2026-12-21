@@ -159,6 +159,20 @@ Client certificates:
   store. --cert shows another to every server instead; the password of an
   encrypted key or a PKCS#12 file is read from BUTTER_CERT_PASSWORD.
 
+Proxies:
+  Requests go through the proxy set for the collection in Butter's app, or
+  else the one the environment sets: https_proxy or HTTPS_PROXY for https://
+  URLs, http_proxy for http:// ones, ALL_PROXY for both when they aren't
+  set, and NO_PROXY for the hosts reached directly. Those proxies never take
+  localhost. --proxy sends every request through another; its password can
+  be given in the URL or in BUTTER_PROXY_PASSWORD. --no-proxy lists hosts
+  reached directly: names (and their subdomains), addresses, ranges such as
+  10.0.0.0/8, any with :port, or * for all.
+  http://     an HTTP proxy: plain requests are given to it, https:// ones
+              go through a tunnel (CONNECT); Basic sign-in
+  socks5://   a SOCKS5 proxy; Butter looks the host up
+  socks5h://  a SOCKS5 proxy that looks the host up itself
+
 Exit codes:
   0  every request got a 1xx, 2xx or 3xx response
   1  a request got a 4xx or 5xx response, or could not be prepared
@@ -242,6 +256,24 @@ struct RunArgs {
     /// The private key of --cert, when it is in a file of its own
     #[arg(long, value_name = "FILE", requires = "cert")]
     key: Option<PathBuf>,
+
+    /// Send every request through this proxy
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "Send every request through this proxy: http://, socks5:// or socks5h://, \
+                with user:password@ when it wants them"
+    )]
+    proxy: Option<String>,
+
+    /// Reach these hosts directly, not through the proxy
+    #[arg(
+        long = "no-proxy",
+        value_name = "HOSTS",
+        help = "Reach these hosts directly, not through the proxy: a list such as \
+                \"localhost,.internal,10.0.0.0/8\", or * for all"
+    )]
+    no_proxy: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

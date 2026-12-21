@@ -220,6 +220,11 @@ impl Reporter {
                     println!(
                         "{pad}    {DIM}--cert FILE shows a client certificate (PEM or PKCS#12){DIM:#}"
                     );
+                } else if let Some(proxy) = &err.proxy {
+                    println!(
+                        "{pad}    {DIM}through the proxy {}; --proxy URL sets another, --no-proxy '*' goes direct{DIM:#}",
+                        mask_secrets(proxy, &ran.secrets, MASK)
+                    );
                 }
             }
         }
@@ -325,7 +330,11 @@ impl Reporter {
             RanResult::Response(_) => Value::Null,
             RanResult::NotPrepared(message) => json!({"kind": "prepare", "message": message}),
             RanResult::NotSent(err) => {
-                json!({"kind": kind_name(err.kind), "message": mask(&err.message)})
+                let mut value = json!({"kind": kind_name(err.kind), "message": mask(&err.message)});
+                if let Some(proxy) = &err.proxy {
+                    value["proxy"] = json!(mask(proxy));
+                }
+                value
             }
         };
         let response = match &ran.result {
@@ -378,6 +387,7 @@ impl Reporter {
                 "total": millis(t.total),
             },
             "remote": hop.connection.remote.to_string(),
+            "proxy": hop.connection.proxy.as_deref().map(mask),
             "tls": hop.connection.tls.as_ref().map(|tls| json!({
                 "version": tls.version,
                 "cipher": tls.cipher,
@@ -433,7 +443,11 @@ fn print_hop(number: usize, hop: &Hop, pad: &str, mask: &dyn Fn(&str) -> String)
         phases.join(" · "),
         format_duration(t.total)
     );
-    let mut connection = vec![hop.connection.remote.to_string(), r.version.clone()];
+    let mut connection = vec![hop.connection.remote.to_string()];
+    if let Some(proxy) = &hop.connection.proxy {
+        connection[0] = format!("via {} ({})", mask(proxy), hop.connection.remote);
+    }
+    connection.push(r.version.clone());
     if let Some(tls) = &hop.connection.tls {
         connection.push(tls.version.clone());
         connection.push(tls.cipher.clone());

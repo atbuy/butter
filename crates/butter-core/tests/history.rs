@@ -67,6 +67,7 @@ fn hop(
             remote: address,
             local: address,
             tls: None,
+            proxy: None,
         },
     }
 }
@@ -336,6 +337,7 @@ fn failed_sends_are_kept_with_their_reason() {
         hops: Vec::new(),
         certificate: None,
         client_certificate_wanted: None,
+        proxy: None,
     };
     add(&store, &s.root, &Err(err), &["secret.example".to_owned()]);
     let summary = &store.list()[0];

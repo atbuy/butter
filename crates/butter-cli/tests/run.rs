@@ -261,3 +261,124 @@ fn bail_stops_at_the_first_failure() {
         "{out}"
     );
 }
+
+/// An HTTP proxy that answers plain requests itself, with the request
+/// line and the `Proxy-Authorization` it was given.
+fn proxy() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut authorization = "none".to_owned();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = line.strip_prefix("Proxy-Authorization: ") {
+                    value.trim().clone_into(&mut authorization);
+                }
+            }
+            let text = format!(
+                r#"{{"line":"{}","proxyAuthorization":"{authorization}"}}"#,
+                request_line.trim()
+            );
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            );
+        }
+    });
+    address.to_string()
+}
+
+#[test]
+fn proxies_are_set_on_the_command_line_and_their_passwords_hidden() {
+    let dir = collection("http://api.test");
+    let proxy = proxy();
+    let output = Command::new(env!("CARGO_BIN_EXE_butter"))
+        .current_dir(dir.path())
+        .args([
+            "run",
+            "3-echo.bru",
+            "--env",
+            "local",
+            "--proxy",
+            &format!("http://ada@{proxy}"),
+            "--timeline",
+            "--raw",
+            "--color",
+            "never",
+        ])
+        .env("BUTTER_PROXY_PASSWORD", "hunter2")
+        .output()
+        .unwrap();
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}{}", stderr(&output));
+    assert!(out.contains("GET http://api.test/echo HTTP/1.1"), "{out}");
+    assert!(
+        out.contains(&format!("via http://ada@{proxy} ({proxy})")),
+        "{out}"
+    );
+    // `ada:hunter2` in base64, never shown.
+    assert!(!out.contains("YWRhOmh1bnRlcjI="), "{out}");
+    assert!(!out.contains("hunter2"), "{out}");
+    assert!(out.contains("Proxy-Authorization: Basic •"), "{out}");
+
+    // Left out: reached directly, so the made-up host isn't found.
+    let output = butter(
+        dir.path(),
+        &[
+            "run",
+            "3-echo.bru",
+            "--env",
+            "local",
+            "--proxy",
+            &format!("http://{proxy}"),
+            "--no-proxy",
+            "api.test",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(3), "{}", stdout(&output));
+    assert!(stdout(&output).contains("could not find the address of `api.test`"));
+
+    let output = butter(dir.path(), &["run", "3-echo.bru", "--proxy", "ftp://proxy"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--proxy can't be used: `ftp://` isn't a kind of proxy"));
+}
+
+#[test]
+fn a_proxy_that_cant_be_reached_is_named() {
+    let dir = collection("http://api.test");
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let output = butter(
+        dir.path(),
+        &[
+            "run",
+            "3-echo.bru",
+            "--env",
+            "local",
+            "--proxy",
+            &format!("http://{closed}"),
+        ],
+    );
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(3), "{out}");
+    assert!(
+        out.contains(&format!(
+            "could not connect to the proxy `127.0.0.1` on port {}",
+            closed.port()
+        )),
+        "{out}"
+    );
+    assert!(out.contains(&format!("through the proxy http://{closed}; --proxy URL sets another, --no-proxy '*' goes direct")), "{out}");
+}

@@ -983,6 +983,7 @@ dependencies = [
  "keyring",
  "md-5",
  "md4",
+ "percent-encoding",
  "pkcs8",
  "proptest",
  "rc2",

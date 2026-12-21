@@ -110,6 +110,7 @@ pub fn send(job: Job) -> JoinHandle<Sent> {
                 None => secrets::open(&job.collection.root),
             });
         sent.warnings.extend(problems);
+        sent.secrets.extend(client.proxies().secrets());
         match client.send(request, &Options::default()).await {
             Ok(exchange) => {
                 let folders = job.collection.folders_of(&job.path);

@@ -346,6 +346,7 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
                 // Public: what the server shows anyone who connects.
                 certificate: err.certificate.clone(),
                 client_certificate_wanted: err.client_certificate_wanted.clone(),
+                proxy: err.proxy.as_deref().map(|p| mask.text(p)),
             };
             (Outcome::NotSent(masked), None, Some(err.kind), hops)
         }

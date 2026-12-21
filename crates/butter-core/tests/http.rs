@@ -1690,3 +1690,57 @@ async fn client_certificates_are_kept_with_the_collection() {
     local.remove_client_certificate("localhost");
     assert_eq!(local.client_certificates().len(), 1);
 }
+
+#[tokio::test]
+async fn a_proxy_is_kept_with_the_collection() {
+    use butter_core::local::{
+        LocalSettings, PROXY_PASSWORD, PROXY_SECRETS, ProxyMode, ProxySetting,
+    };
+    use butter_core::secrets::{MemoryStore, SecretStore as _};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = LocalSettings::default();
+    local.set_proxy(ProxySetting {
+        mode: ProxyMode::Custom,
+        url: "http://proxy.example:3128".to_owned(),
+        no_proxy: "internal.example".to_owned(),
+        username: "ada".to_owned(),
+    });
+    local.save(dir.path()).unwrap();
+    let text = std::fs::read_to_string(LocalSettings::path(dir.path())).unwrap();
+    assert!(text.contains("\"mode\": \"custom\""), "{text}");
+    assert!(text.contains("\"noProxy\": \"internal.example\""), "{text}");
+    let local = LocalSettings::load(dir.path()).unwrap();
+
+    let store = std::sync::Arc::new(MemoryStore::default());
+    store.set(PROXY_SECRETS, PROXY_PASSWORD, "secret").unwrap();
+    let (client, problems) = local.configure(dir.path(), &Client::without_system_roots(), || {
+        Box::new(store.clone())
+    });
+    assert!(problems.is_empty(), "{problems:?}");
+    let rules = client.proxies();
+    let url = |u: &str| url::Url::parse(u).unwrap();
+    let proxy = rules.for_url(&url("https://api.example/")).unwrap();
+    assert_eq!(proxy.to_string(), "http://ada@proxy.example:3128");
+    assert!(proxy.has_password());
+    assert!(rules.for_url(&url("https://internal.example/")).is_none());
+
+    // Off, and a broken address: a warning, and no proxy.
+    let mut off = local.clone();
+    off.set_proxy(ProxySetting {
+        mode: ProxyMode::Off,
+        ..local.proxy().clone()
+    });
+    let (client, _) = off.configure(dir.path(), &client, no_secrets);
+    assert!(client.proxies().is_empty());
+    let mut broken = local.clone();
+    broken.set_proxy(ProxySetting {
+        url: "ftp://proxy".to_owned(),
+        ..local.proxy().clone()
+    });
+    let (_, problems) = broken.configure(dir.path(), &Client::without_system_roots(), no_secrets);
+    assert_eq!(
+        problems,
+        ["the proxy isn't used: `ftp://` isn't a kind of proxy"]
+    );
+}

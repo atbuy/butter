@@ -119,6 +119,8 @@ pub enum RequestViewEvent {
     /// The request was edited, so a preview tab should stay.
     Engaged,
     Notice(String),
+    /// Show the collection's proxy setting.
+    ShowProxySettings,
 }
 
 pub struct RequestView {
@@ -279,6 +281,10 @@ impl RequestView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(event, ResponsePanelEvent::ShowProxySettings) {
+            cx.emit(RequestViewEvent::ShowProxySettings);
+            return;
+        }
         if let ResponsePanelEvent::AddClientCertificate(server) = event {
             // Sent again once the certificate is set.
             let this = cx.entity().downgrade();
@@ -299,7 +305,9 @@ impl RequestView {
                 session.trust_certificate(certificate, cx)
             }
             ResponsePanelEvent::SkipChecks(server) => session.skip_certificate_checks(server, cx),
-            ResponsePanelEvent::AddClientCertificate(_) => Ok(()),
+            ResponsePanelEvent::AddClientCertificate(_) | ResponsePanelEvent::ShowProxySettings => {
+                Ok(())
+            }
         });
         match kept {
             Ok(()) => self.request_send(window, cx),

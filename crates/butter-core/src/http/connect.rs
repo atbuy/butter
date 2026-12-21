@@ -17,6 +17,7 @@ use tokio_rustls::client::TlsStream;
 use url::{Host, Url};
 
 use super::identity::ClientAuth;
+use super::proxy::{self, Proxy, ProxyKind};
 use super::trust::{Refused, Trust, Verifier};
 use super::{
     Connection, ErrorKind, HttpVersion, Options, SendError, ServerCertificate, TlsInfo,
@@ -156,12 +157,41 @@ pub(super) struct Connected {
     pub tls: Duration,
     /// Whether the server agreed to HTTP/2.
     pub http2: bool,
+    /// Set when the request is given in full to an HTTP proxy.
+    pub forward: Option<Forward>,
+}
+
+/// A plain request given in full to an HTTP proxy, and the proxy's
+/// sign-in.
+#[derive(Debug, Clone)]
+pub(super) struct Forward {
+    pub authorization: Option<String>,
+}
+
+/// How a request to `url` is given to `proxy`: in full, for a plain
+/// request to an HTTP proxy, or `None` when it goes through a tunnel or
+/// straight to the server.
+pub(super) fn forward(url: &Url, proxy: Option<&Proxy>) -> Option<Forward> {
+    let proxy = proxy?;
+    (url.scheme() == "http" && proxy.kind() == ProxyKind::Http).then(|| Forward {
+        authorization: proxy.authorization(),
+    })
+}
+
+/// A TCP connection to the server, or through a proxy to it.
+struct Reached {
+    tcp: TcpStream,
+    remote: SocketAddr,
+    local: SocketAddr,
+    dns: Duration,
+    connect: Duration,
 }
 
 pub(super) async fn open(
     url: &Url,
     options: &Options,
     trust: &Arc<Trust>,
+    proxy: Option<&Proxy>,
 ) -> Result<Connected, SendError> {
     let host = url.host().expect("checked before connecting");
     let port = url.port_or_known_default().unwrap_or(80);
@@ -174,53 +204,40 @@ pub(super) async fn open(
         Host::Ipv6(ip) => format!("[{ip}]:{port}"),
         _ => format!("{host_name}:{port}"),
     };
-
-    let started = Instant::now();
-    let addresses: Vec<SocketAddr> = match host {
-        Host::Ipv4(ip) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
-        Host::Ipv6(ip) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
-        Host::Domain(domain) => tokio::net::lookup_host((domain, port))
-            .await
-            .map_err(|e| {
-                SendError::new(
-                    ErrorKind::Dns,
-                    format!(
-                        "could not find the address of `{domain}`: {}",
-                        dns_reason(&e)
-                    ),
-                )
-            })?
-            .collect(),
+    let tls = url.scheme() == "https";
+    let route = Route {
+        host: &host,
+        host_name: &host_name,
+        port,
+        authority: &authority,
+        tunnel: tls,
+        proxy,
+        options,
     };
-    if addresses.is_empty() {
-        return Err(SendError::new(
-            ErrorKind::Dns,
-            format!("`{host_name}` has no addresses"),
-        ));
-    }
-    let dns = started.elapsed();
+    let reached = route.reach().await?;
+    let Reached {
+        tcp,
+        remote,
+        local,
+        dns,
+        connect,
+    } = reached;
+    let proxy_name = proxy.map(ToString::to_string);
 
-    let started = Instant::now();
-    let tcp = connect_any(&addresses, &host_name, options.connect_timeout).await?;
-    let connect = started.elapsed();
-    let _ = tcp.set_nodelay(true);
-    let remote = tcp.peer_addr().unwrap_or(addresses[0]);
-    let local = tcp
-        .local_addr()
-        .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
-
-    if url.scheme() != "https" {
+    if !tls {
         return Ok(Connected {
             stream: Stream::Plain(tcp),
             info: Connection {
                 remote,
                 local,
                 tls: None,
+                proxy: proxy_name,
             },
             dns,
             connect,
             tls: Duration::ZERO,
             http2: false,
+            forward: forward(url, proxy),
         });
     }
 
@@ -232,8 +249,7 @@ pub(super) async fn open(
             // as large as the post-quantum key exchange makes it. They take the
             // classic one, so ask again with that alone.
             Err(failed) if failed.reset => {
-                let tcp = connect_any(&[remote], &host_name, options.connect_timeout).await?;
-                let _ = tcp.set_nodelay(true);
+                let tcp = route.reach().await?.tcp;
                 handshake(tcp, &host_name, &authority, trust, options, false)
                     .await
                     .map_err(|failed| failed.error)?
@@ -254,12 +270,169 @@ pub(super) async fn open(
             remote,
             local,
             tls: Some(info),
+            proxy: proxy_name,
         },
         dns,
         connect,
         tls,
         http2: alpn.as_deref() == Some("h2"),
+        forward: None,
     })
+}
+
+/// Where a connection goes, and through what.
+struct Route<'a> {
+    host: &'a Host<&'a str>,
+    host_name: &'a str,
+    port: u16,
+    /// `host:port`.
+    authority: &'a str,
+    /// Whether an HTTP proxy is asked for a tunnel, for TLS.
+    tunnel: bool,
+    proxy: Option<&'a Proxy>,
+    options: &'a Options,
+}
+
+impl Route<'_> {
+    /// A TCP connection to the server, through the proxy when there is
+    /// one.
+    async fn reach(&self) -> Result<Reached, SendError> {
+        let Some(proxy) = self.proxy else {
+            let started = Instant::now();
+            let addresses = lookup(self.host, self.port, None).await?;
+            let dns = started.elapsed();
+            let started = Instant::now();
+            let tcp = connect_any(
+                &addresses,
+                &format!("`{}`", self.host_name),
+                "server",
+                self.options.connect_timeout,
+            )
+            .await?;
+            return Ok(reached(tcp, &addresses, dns, started.elapsed()));
+        };
+        let marked = |mut err: SendError| {
+            err.proxy.get_or_insert_with(|| proxy.to_string());
+            err
+        };
+        let (proxy_name, proxy_port) = (proxy.host(), proxy.port());
+        let started = Instant::now();
+        let proxy_addresses = match proxy_name.parse::<IpAddr>() {
+            Ok(ip) => vec![SocketAddr::new(ip, proxy_port)],
+            Err(_) => lookup(&Host::Domain(proxy_name), proxy_port, Some("the proxy "))
+                .await
+                .map_err(marked)?,
+        };
+        // A SOCKS5 proxy is given an address Butter looks up, unless it
+        // looks names up itself.
+        let target = match (proxy.kind(), self.host) {
+            // One address is given; IPv4, when there is one, since more
+            // proxies reach it.
+            (ProxyKind::Socks5, Host::Domain(_)) => {
+                let addresses = lookup(self.host, self.port, None).await?;
+                addresses
+                    .iter()
+                    .find(|a| a.is_ipv4())
+                    .or(addresses.first())
+                    .copied()
+            }
+            (_, Host::Ipv4(ip)) => Some(SocketAddr::new(IpAddr::V4(*ip), self.port)),
+            (_, Host::Ipv6(ip)) => Some(SocketAddr::new(IpAddr::V6(*ip), self.port)),
+            _ => None,
+        };
+        let dns = started.elapsed();
+
+        let started = Instant::now();
+        let mut tcp = connect_any(
+            &proxy_addresses,
+            &format!("the proxy `{proxy_name}`"),
+            "proxy",
+            self.options.connect_timeout,
+        )
+        .await
+        .map_err(marked)?;
+        let limit = self.options.connect_timeout;
+        let through = async {
+            match proxy.kind() {
+                ProxyKind::Http if self.tunnel => {
+                    proxy::connect_tunnel(&mut tcp, proxy, self.authority).await
+                }
+                ProxyKind::Http => Ok(()),
+                ProxyKind::Socks5 | ProxyKind::Socks5h => {
+                    proxy::socks5_connect(&mut tcp, proxy, self.host_name, target, self.port).await
+                }
+            }
+        };
+        match tokio::time::timeout(limit, through).await {
+            Ok(result) => result?,
+            Err(_) => {
+                return Err(proxy::proxy_error(
+                    proxy,
+                    ErrorKind::Timeout,
+                    format!(
+                        "the proxy `{}` didn't answer within {}{}",
+                        proxy.authority(),
+                        format_duration(limit),
+                        match proxy.kind() {
+                            ProxyKind::Http => "",
+                            ProxyKind::Socks5 | ProxyKind::Socks5h => {
+                                "; if it's an HTTP proxy, use `http://`"
+                            }
+                        }
+                    ),
+                ));
+            }
+        }
+        Ok(reached(tcp, &proxy_addresses, dns, started.elapsed()))
+    }
+}
+
+fn reached(tcp: TcpStream, addresses: &[SocketAddr], dns: Duration, connect: Duration) -> Reached {
+    let _ = tcp.set_nodelay(true);
+    let remote = tcp.peer_addr().unwrap_or(addresses[0]);
+    let local = tcp
+        .local_addr()
+        .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
+    Reached {
+        tcp,
+        remote,
+        local,
+        dns,
+        connect,
+    }
+}
+
+/// The addresses of `host`. `what` names it in an error, such as
+/// "the proxy ".
+async fn lookup(
+    host: &Host<&str>,
+    port: u16,
+    what: Option<&str>,
+) -> Result<Vec<SocketAddr>, SendError> {
+    let addresses: Vec<SocketAddr> = match host {
+        Host::Ipv4(ip) => vec![SocketAddr::new(IpAddr::V4(*ip), port)],
+        Host::Ipv6(ip) => vec![SocketAddr::new(IpAddr::V6(*ip), port)],
+        Host::Domain(domain) => tokio::net::lookup_host((*domain, port))
+            .await
+            .map_err(|e| {
+                SendError::new(
+                    ErrorKind::Dns,
+                    format!(
+                        "could not find the address of {}`{domain}`: {}",
+                        what.unwrap_or(""),
+                        dns_reason(&e)
+                    ),
+                )
+            })?
+            .collect(),
+    };
+    if addresses.is_empty() {
+        return Err(SendError::new(
+            ErrorKind::Dns,
+            format!("{}`{host}` has no addresses", what.unwrap_or("")),
+        ));
+    }
+    Ok(addresses)
 }
 
 /// A handshake that didn't finish.
@@ -364,17 +537,20 @@ async fn handshake(
     Ok((stream, info, client_auth))
 }
 
-/// Tries each address in turn, returning the first that connects.
+/// Tries each address in turn, returning the first that connects. `host`
+/// names it in an error, such as "`example.com`", and `role` says what it
+/// is, such as "server".
 async fn connect_any(
     addresses: &[SocketAddr],
     host: &str,
+    role: &str,
     limit: Duration,
 ) -> Result<TcpStream, SendError> {
     let mut last = None;
     for address in addresses {
         match tokio::time::timeout(limit, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => return Ok(stream),
-            Ok(Err(err)) => last = Some(connect_reason(&err)),
+            Ok(Err(err)) => last = Some(connect_reason(&err, role)),
             Err(_) => last = Some(format!("no answer within {}", format_duration(limit))),
         }
     }
@@ -387,7 +563,7 @@ async fn connect_any(
     };
     Err(SendError::new(
         kind,
-        format!("could not connect to `{host}` on port {port}: {reason}"),
+        format!("could not connect to {host} on port {port}: {reason}"),
     ))
 }
 
@@ -436,10 +612,12 @@ fn dns_reason(err: &io::Error) -> String {
     }
 }
 
-fn connect_reason(err: &io::Error) -> String {
+/// Why connecting failed; `role` is what was connected to, such as
+/// "server".
+fn connect_reason(err: &io::Error, role: &str) -> String {
     match err.kind() {
         io::ErrorKind::ConnectionRefused => {
-            "the connection was refused; is the server running?".into()
+            format!("the connection was refused; is the {role} running?")
         }
         io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable => {
             "the host can't be reached from this network".into()

@@ -32,18 +32,11 @@ pub(super) async fn send(
         connect,
         tls,
         http2: _,
+        forward,
     } = connected;
     let host = url.host_str().unwrap_or_default();
 
-    let headers = headers_to_send(url, request);
-    let mut head = format!("{} {} HTTP/1.1\r\n", request.method, target(url));
-    for (name, value) in &headers {
-        head.push_str(name);
-        head.push_str(": ");
-        head.push_str(value);
-        head.push_str("\r\n");
-    }
-    head.push_str("\r\n");
+    let (headers, head) = request_head(url, request, forward.as_ref());
 
     let write_start = Instant::now();
     let io_err = |doing: &str, e: io::Error| {
@@ -128,6 +121,40 @@ pub(super) async fn send(
         connection: info,
     };
     Ok((hop, reusable.then_some(stream)))
+}
+
+/// The headers sent and the request's head, request line and all. A proxy
+/// is given the whole URL, and its sign-in unless the request has one of
+/// its own.
+fn request_head(
+    url: &Url,
+    request: &HttpRequest,
+    forward: Option<&connect::Forward>,
+) -> (Vec<(String, String)>, String) {
+    let mut headers = headers_to_send(url, request);
+    let target = match forward {
+        Some(forward) => {
+            if let Some(authorization) = &forward.authorization {
+                if !headers
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case("proxy-authorization"))
+                {
+                    headers.push(("Proxy-Authorization".to_owned(), authorization.clone()));
+                }
+            }
+            url[..url::Position::AfterQuery].to_owned()
+        }
+        None => target(url),
+    };
+    let mut head = format!("{} {target} HTTP/1.1\r\n", request.method);
+    for (name, value) in &headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    (headers, head)
 }
 
 /// Whether the server leaves the connection open after this response.

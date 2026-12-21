@@ -15,9 +15,11 @@ mod h1;
 mod h2;
 mod identity;
 mod pkcs12;
+mod proxy;
 mod trust;
 
 pub use identity::{ClientIdentity, IdentityError, host_pattern};
+pub use proxy::{Proxy, ProxyKind, ProxyRules};
 pub use trust::CertificateInfo;
 
 use std::fmt;
@@ -263,9 +265,13 @@ pub struct Timing {
 /// The connection a hop used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {
+    /// The address connected to: the proxy's, when there is one.
     pub remote: SocketAddr,
     pub local: SocketAddr,
     pub tls: Option<TlsInfo>,
+    /// The proxy the request went through, without its password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
 }
 
 /// Details of a TLS connection.
@@ -322,6 +328,10 @@ pub struct SendError {
     /// was set for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_certificate_wanted: Option<String>,
+    /// The proxy (without its password), when the failure is its own or
+    /// happened on the way to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
 }
 
 /// A certificate a server presented.
@@ -349,6 +359,7 @@ impl SendError {
             hops: Vec::new(),
             certificate: None,
             client_certificate_wanted: None,
+            proxy: None,
         }
     }
 
@@ -383,6 +394,7 @@ impl std::error::Error for CertificateError {}
 #[derive(Debug, Clone)]
 pub struct Client {
     trust: Arc<trust::Trust>,
+    proxies: Arc<ProxyRules>,
 }
 
 impl Default for Client {
@@ -398,6 +410,7 @@ impl Client {
         trust.add(rustls_native_certs::load_native_certs().certs);
         Self {
             trust: Arc::new(trust),
+            proxies: Arc::default(),
         }
     }
 
@@ -405,6 +418,7 @@ impl Client {
     pub fn without_system_roots() -> Self {
         Self {
             trust: Arc::new(trust::Trust::default()),
+            proxies: Arc::default(),
         }
     }
 
@@ -442,6 +456,17 @@ impl Client {
     /// see [`host_pattern`]). The closest match is used.
     pub fn use_client_certificate(&mut self, hosts: &str, identity: ClientIdentity) {
         Arc::make_mut(&mut self.trust).identify(hosts, identity);
+    }
+
+    /// Sends requests through the proxies `rules` give, in place of those
+    /// set before. A new client uses none.
+    pub fn use_proxies(&mut self, rules: ProxyRules) {
+        self.proxies = Arc::new(rules);
+    }
+
+    /// The proxies requests go through.
+    pub fn proxies(&self) -> &ProxyRules {
+        &self.proxies
     }
 
     /// Stops checking certificates for `authority` (`host:port`).
@@ -560,16 +585,19 @@ impl Client {
         validate(request)?;
         let reuse = reuse
             .filter(|kept| Url::parse(&kept.url).is_ok_and(|from| from.origin() == url.origin()));
-        let connected = match reuse {
-            Some(kept) => connect::Connected {
+        let proxy = self.proxies.for_url(&url);
+        let connected = if let Some(kept) = reuse {
+            connect::Connected {
                 stream: kept.stream,
                 info: kept.connection,
                 dns: Duration::ZERO,
                 connect: Duration::ZERO,
                 tls: Duration::ZERO,
                 http2: false,
-            },
-            None => connect::open(&url, options, &self.trust).await?,
+                forward: connect::forward(&url, proxy),
+            }
+        } else {
+            connect::open(&url, options, &self.trust, proxy).await?
         };
         let (mut hop, stream) = if connected.http2 {
             (

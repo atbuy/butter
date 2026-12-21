@@ -8,7 +8,8 @@ use std::time::Instant;
 use butter_core::capture;
 use butter_core::collection::{Collection, Folder, RequestEntry};
 use butter_core::http::{
-    Client, ClientIdentity, Exchange, HttpRequest, HttpVersion, IdentityError, Options, SendError,
+    Client, ClientIdentity, Exchange, HttpRequest, HttpVersion, IdentityError, Options, Proxy,
+    ProxyRules, SendError,
 };
 use butter_core::local::LocalSettings;
 use butter_core::model::Environment;
@@ -91,6 +92,13 @@ pub async fn run(args: RunArgs) -> Outcome {
         }
     };
     let client = with_local_settings(&plan.collection.root, client, identity);
+    let client = match with_proxy_options(&args, client) {
+        Ok(client) => client,
+        Err(message) => {
+            report::usage_error(&message);
+            return Outcome::Usage;
+        }
+    };
     let options = Options {
         follow_redirects: !args.no_follow,
         max_redirects: args.max_redirects,
@@ -205,6 +213,7 @@ async fn send_one(
     ran.warnings
         .extend(prepared.issues.iter().map(ToString::to_string));
     ran.secrets = prepared.secrets.clone();
+    ran.secrets.extend(client.proxies().secrets());
     ran.method.clone_from(&prepared.request.method);
 
     let result = client.send(&prepared.request, options).await;
@@ -261,6 +270,11 @@ fn with_local_settings(root: &Path, client: Client, identity: Option<ClientIdent
             report::warning(&format!(
                 "the collection's settings for this machine are left out: {message}"
             ));
+            let mut client = client;
+            match butter_core::local::system_proxies() {
+                Ok(rules) => client.use_proxies(rules),
+                Err(why) => report::warning(&format!("the system's proxy setting {why}")),
+            }
             client
         }
     };
@@ -268,6 +282,31 @@ fn with_local_settings(root: &Path, client: Client, identity: Option<ClientIdent
         client.use_client_certificate("*", identity);
     }
     client
+}
+
+/// `client` with the proxy of `--proxy`, its password from
+/// `BUTTER_PROXY_PASSWORD` when the URL has none, and the hosts of
+/// `--no-proxy` reached directly.
+fn with_proxy_options(args: &RunArgs, mut client: Client) -> Result<Client, String> {
+    let mut rules = match &args.proxy {
+        Some(url) => {
+            let mut proxy =
+                Proxy::parse(url).map_err(|why| format!("--proxy can't be used: {why}"))?;
+            if let Some(username) = proxy.username().map(str::to_owned) {
+                if !proxy.has_password() {
+                    let password = std::env::var("BUTTER_PROXY_PASSWORD").ok();
+                    proxy = proxy.with_credentials(&username, password.as_deref());
+                }
+            }
+            ProxyRules::all(proxy)
+        }
+        None => client.proxies().clone(),
+    };
+    if let Some(list) = &args.no_proxy {
+        rules.set_bypass(list);
+    }
+    client.use_proxies(rules);
+    Ok(client)
 }
 
 /// The client certificate of `--cert`, with its password from

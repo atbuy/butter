@@ -12,12 +12,19 @@ use serde::{Deserialize, Serialize};
 
 use rustls::pki_types::pem::PemObject as _;
 
-use crate::http::{CertificateInfo, Client, ClientIdentity, IdentityError, ServerCertificate};
+use crate::http::{
+    CertificateInfo, Client, ClientIdentity, IdentityError, Proxy, ProxyRules, ServerCertificate,
+};
 use crate::secrets::{LOCAL_DIR, SecretStore, ensure_ignored};
 
 /// Where the passwords of client certificates are kept in the collection's
 /// secret store, in place of an environment: by the hosts they are for.
 pub const CLIENT_CERTIFICATE_SECRETS: &str = ".client-certificates";
+
+/// Where the proxy's password is kept in the collection's secret store, in
+/// place of an environment, under the name [`PROXY_PASSWORD`].
+pub const PROXY_SECRETS: &str = ".proxy";
+pub const PROXY_PASSWORD: &str = "password";
 
 const FILE: &str = "local.json";
 
@@ -41,9 +48,75 @@ pub struct LocalSettings {
     /// Servers (`host:port`) whose certificates aren't checked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     skip_certificate_checks: Vec<String>,
+    /// The proxy requests go through.
+    #[serde(default, skip_serializing_if = "ProxySetting::is_default")]
+    proxy: ProxySetting,
     /// Keys of later versions, kept on save.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Which proxy requests go through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProxyMode {
+    /// The one the environment sets (`HTTPS_PROXY`, `NO_PROXY` and the
+    /// rest), if any.
+    #[default]
+    System,
+    /// None: every server is reached directly.
+    Off,
+    /// The one set here.
+    Custom,
+}
+
+/// The proxy requests go through. Its password, if it has one, is kept in
+/// the secret store (see [`PROXY_SECRETS`]). The custom proxy is kept
+/// while another mode is chosen, to come back to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxySetting {
+    #[serde(default)]
+    pub mode: ProxyMode,
+    /// The proxy's address, such as `http://proxy.example.com:3128`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// Hosts reached directly, as `NO_PROXY` lists them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub no_proxy: String,
+    /// The username it wants, if any.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub username: String,
+}
+
+impl ProxySetting {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The rules for the custom proxy, signed in with `password`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the address can't be used.
+    pub fn custom_rules(&self, password: Option<&str>) -> Result<ProxyRules, String> {
+        let mut proxy = Proxy::parse(&self.url)?;
+        if !self.username.is_empty() {
+            proxy = proxy.with_credentials(&self.username, password);
+        }
+        let mut rules = ProxyRules::all(proxy);
+        rules.set_bypass(&self.no_proxy);
+        Ok(rules)
+    }
+}
+
+/// The proxies the environment sets, as [`ProxyRules::from_env`] reads them.
+///
+/// # Errors
+///
+/// Returns the variable and why its value isn't usable.
+pub fn system_proxies() -> Result<ProxyRules, String> {
+    ProxyRules::from_env(|name| std::env::var(name).ok())
 }
 
 /// A server's certificate, trusted as it is for that server only.
@@ -230,6 +303,14 @@ impl LocalSettings {
     }
 
     /// The files of certificate authorities trusted for the collection.
+    pub fn proxy(&self) -> &ProxySetting {
+        &self.proxy
+    }
+
+    pub fn set_proxy(&mut self, proxy: ProxySetting) {
+        self.proxy = proxy;
+    }
+
     pub fn ca_files(&self) -> &[String] {
         &self.ca_certificates
     }
@@ -302,6 +383,31 @@ impl LocalSettings {
         }
         for server in &self.skip_certificate_checks {
             client.skip_checks_for(server);
+        }
+        let rules = match self.proxy.mode {
+            ProxyMode::System => {
+                system_proxies().map_err(|why| format!("the system's proxy setting {why}"))
+            }
+            ProxyMode::Off => Ok(ProxyRules::none()),
+            ProxyMode::Custom => {
+                let password = if self.proxy.username.is_empty() {
+                    None
+                } else {
+                    if store.is_none() {
+                        store = secrets.take().map(|open| open());
+                    }
+                    store
+                        .as_ref()
+                        .and_then(|s| s.get(PROXY_SECRETS, PROXY_PASSWORD).ok().flatten())
+                };
+                self.proxy
+                    .custom_rules(password.as_deref())
+                    .map_err(|why| format!("the proxy isn't used: {why}"))
+            }
+        };
+        match rules {
+            Ok(rules) => client.use_proxies(rules),
+            Err(problem) => problems.push(problem),
         }
         (client, problems)
     }
