@@ -424,10 +424,12 @@ fn read_options(words: &[Word]) -> (Command, Vec<String>, Vec<String>) {
             let Some(option) = option else {
                 // Not knowing whether it takes a value, take the next word
                 // as its value unless it looks like a URL or an option.
-                if let Some(next) = words.get(i).map(Word::literal) {
-                    if !next.starts_with('-') && !next.contains("://") && !next.contains('.') {
-                        i += 1;
-                    }
+                if let Some(next) = words.get(i).map(Word::literal)
+                    && !next.starts_with('-')
+                    && !next.contains("://")
+                    && !next.contains('.')
+                {
+                    i += 1;
                 }
                 cmd.note(
                     Level::Lost,
@@ -972,17 +974,15 @@ pub(super) fn text_body(text: &str, json: bool, headers: &mut Vec<KeyValue>) -> 
 fn graphql_or_json(text: &str) -> Body {
     if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text) {
         let only_query = map.keys().all(|k| k == "query" || k == "variables");
-        if only_query {
-            if let Some(serde_json::Value::String(query)) = map.get("query") {
-                let variables = match map.get("variables") {
-                    None | Some(serde_json::Value::Null) => String::new(),
-                    Some(v) => serde_json::to_string_pretty(v).unwrap_or_default(),
-                };
-                return Body::GraphQl {
-                    query: query.clone(),
-                    variables,
-                };
-            }
+        if only_query && let Some(serde_json::Value::String(query)) = map.get("query") {
+            let variables = match map.get("variables") {
+                None | Some(serde_json::Value::Null) => String::new(),
+                Some(v) => serde_json::to_string_pretty(v).unwrap_or_default(),
+            };
+            return Body::GraphQl {
+                query: query.clone(),
+                variables,
+            };
         }
     }
     Body::Json(text.to_owned())

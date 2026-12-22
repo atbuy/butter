@@ -565,8 +565,7 @@ impl Planner<'_> {
         let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let stem = path
             .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|s| s.to_string_lossy().into_owned());
         self.scripts_beside(&dir, &stem, &at);
         let new_path = path.with_extension(self.to.extension());
         let text = match request_text(self.to, &self.root().join(&new_path), request) {
@@ -699,13 +698,12 @@ impl Planner<'_> {
         let (body_mode, auth_mode) = match kind {
             Kind::Request => bru_map::method_block(&doc)
                 .and_then(|(_, b)| b.as_dict())
-                .map(|d| {
+                .map_or_default(|d| {
                     (
                         d.get("body").unwrap_or("none").to_owned(),
                         d.get("auth").unwrap_or("none").to_owned(),
                     )
-                })
-                .unwrap_or_default(),
+                }),
             _ => (
                 String::new(),
                 doc.block("auth")
@@ -1250,12 +1248,12 @@ impl Conversion {
         let mut left = Vec::new();
         let mut first = None;
         for rel in &self.replaced {
-            if let Err(err) = fs::remove_file(self.source.join(rel)) {
-                if err.kind() != io::ErrorKind::NotFound {
-                    left.push(rel.clone());
-                    first.get_or_insert(err);
-                    continue;
-                }
+            if let Err(err) = fs::remove_file(self.source.join(rel))
+                && err.kind() != io::ErrorKind::NotFound
+            {
+                left.push(rel.clone());
+                first.get_or_insert(err);
+                continue;
             }
             done.replaced += 1;
         }

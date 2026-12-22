@@ -299,7 +299,7 @@ impl CertificateInfo {
             .subject_alternative_name()
             .ok()
             .flatten()
-            .map(|san| {
+            .map_or_default(|san| {
                 san.value
                     .general_names
                     .iter()
@@ -309,8 +309,7 @@ impl CertificateInfo {
                         _ => None,
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let common_name = |name: &x509_parser::x509::X509Name<'_>| {
             name.iter_common_name()
                 .next()

@@ -339,10 +339,10 @@ pub fn check_folder(dir: &Path, known: &[Known]) -> io::Result<Vec<Finding>> {
                 if !name.starts_with('.') && name != "node_modules" {
                     walk(&entry.path(), &path, known, out)?;
                 }
-            } else if kind.is_file() {
-                if let Some(text) = readable(&entry.path()) {
-                    out.extend(check_text(&path, &text, known));
-                }
+            } else if kind.is_file()
+                && let Some(text) = readable(&entry.path())
+            {
+                out.extend(check_text(&path, &text, known));
             }
         }
         Ok(())
@@ -770,8 +770,7 @@ fn secret_in_environment(
     let path = collection.root.join(rel);
     let environment = rel
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string_lossy().into_owned());
     let holding = |text: &str| -> Option<Variable> {
         read_environment(&path, text)?
             .variables

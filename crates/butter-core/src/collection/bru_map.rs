@@ -17,7 +17,7 @@ pub(super) const METHOD_BLOCKS: [&str; 9] = [
 fn pairs(doc: &Document, block: &str) -> Vec<KeyValue> {
     doc.block(block)
         .and_then(|b| b.as_dict())
-        .map(|dict| {
+        .map_or_default(|dict| {
             dict.entries()
                 .map(|e| KeyValue {
                     name: e.key().to_owned(),
@@ -26,7 +26,6 @@ fn pairs(doc: &Document, block: &str) -> Vec<KeyValue> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// The text of a text block, or `None` when it is missing or empty.
@@ -142,14 +141,13 @@ fn body(doc: &Document, mode: &str) -> Body {
 fn form_part(pair: KeyValue) -> FormPart {
     let mut rest = pair.value.trim();
     let mut content_type = None;
-    if let Some(at) = rest.rfind("@contentType(") {
-        if let Some(inner) = rest[at..]
+    if let Some(at) = rest.rfind("@contentType(")
+        && let Some(inner) = rest[at..]
             .strip_prefix("@contentType(")
             .and_then(|s| s.strip_suffix(')'))
-        {
-            content_type = Some(inner.to_owned());
-            rest = rest[..at].trim_end();
-        }
+    {
+        content_type = Some(inner.to_owned());
+        rest = rest[..at].trim_end();
     }
     let value = match rest
         .strip_prefix("@file(")

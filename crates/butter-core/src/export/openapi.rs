@@ -620,10 +620,10 @@ impl Writer {
 
     /// JSON text as an example value; as text, noted, when it isn't JSON.
     fn json_example(&mut self, text: &str, at: &str) -> Value {
-        if serde_json::from_str::<serde_json::Value>(text).is_ok() {
-            if let Ok(value) = structured::parse(text) {
-                return value;
-            }
+        if serde_json::from_str::<serde_json::Value>(text).is_ok()
+            && let Ok(value) = structured::parse(text)
+        {
+            return value;
         }
         self.report.add(
             Level::Changed,
@@ -783,11 +783,11 @@ impl Writer {
                 }
             }
         }
-        if found.is_empty() {
-            if let Some(url) = collection(&base).filter(|u| !u.trim().is_empty()) {
-                let (url, vars) = server_url(&url, &collection);
-                found.push((None, url, vars));
-            }
+        if found.is_empty()
+            && let Some(url) = collection(&base).filter(|u| !u.trim().is_empty())
+        {
+            let (url, vars) = server_url(&url, &collection);
+            found.push((None, url, vars));
         }
         if found.is_empty() {
             self.report.add(

@@ -128,10 +128,7 @@ impl Field {
         let plain = |text: &Option<String>| text.clone().unwrap_or_default();
         match self {
             Field::Name => request.name.clone(),
-            Field::Method => request
-                .method
-                .map(|m| m.as_str().to_owned())
-                .unwrap_or_default(),
+            Field::Method => request.method.map_or_default(|m| m.as_str().to_owned()),
             Field::Url => request.url.clone(),
             Field::PreRequestScript => plain(&request.script_pre_request),
             Field::PostResponseScript => plain(&request.script_post_response),
@@ -144,8 +141,7 @@ impl Field {
                 };
                 self.copy(request, &mut only);
                 write_request(Path::new("x.butter"), "", &only)
-                    .map(|t| t.trim().to_owned())
-                    .unwrap_or_default()
+                    .map_or_default(|t| t.trim().to_owned())
             }
         }
     }

@@ -243,13 +243,13 @@ impl Document {
             }
         } else if index > 0 && index == self.items.len() {
             // The block was last: drop the blank line that separated it.
-            if let Some(Item::Trivia(trivia)) = self.items.get_mut(index - 1) {
-                if let Some(rest) = strip_trailing_blank_line(trivia) {
-                    if rest.is_empty() {
-                        self.items.remove(index - 1);
-                    } else {
-                        *trivia = rest.to_owned();
-                    }
+            if let Some(Item::Trivia(trivia)) = self.items.get_mut(index - 1)
+                && let Some(rest) = strip_trailing_blank_line(trivia)
+            {
+                if rest.is_empty() {
+                    self.items.remove(index - 1);
+                } else {
+                    *trivia = rest.to_owned();
                 }
             }
         }
@@ -771,12 +771,12 @@ impl List {
         self.lines
             .retain(|line| !matches!(line, ListLine::Item(item) if item.value == value));
         let count = before - self.lines.len();
-        if count > 0 && removed_last_without_comma {
-            if let Some(last) = self.last_item_mut() {
-                if let Some(i) = last.after.find(',') {
-                    last.after.remove(i);
-                }
-            }
+        if count > 0
+            && removed_last_without_comma
+            && let Some(last) = self.last_item_mut()
+            && let Some(i) = last.after.find(',')
+        {
+            last.after.remove(i);
         }
         count
     }
@@ -786,17 +786,17 @@ impl List {
     pub fn set_enabled(&mut self, value: &str, enabled: bool) -> usize {
         let mut count = 0;
         for line in &mut self.lines {
-            if let ListLine::Item(item) = line {
-                if item.value == value {
-                    count += 1;
-                    if item.enabled != enabled {
-                        item.enabled = enabled;
-                        item.value_raw = if enabled {
-                            item.value.clone()
-                        } else {
-                            format!("~{}", item.value)
-                        };
-                    }
+            if let ListLine::Item(item) = line
+                && item.value == value
+            {
+                count += 1;
+                if item.enabled != enabled {
+                    item.enabled = enabled;
+                    item.value_raw = if enabled {
+                        item.value.clone()
+                    } else {
+                        format!("~{}", item.value)
+                    };
                 }
             }
         }

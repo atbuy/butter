@@ -55,14 +55,13 @@ pub fn parse(notation: &str) -> Vec<Key> {
     let mut keys = Vec::new();
     let mut rest = notation;
     while let Some(c) = rest.chars().next() {
-        if c == '<' {
-            if let Some(end) = rest.find('>') {
-                if let Some(key) = named(&rest[1..end]) {
-                    keys.push(key);
-                    rest = &rest[end + 1..];
-                    continue;
-                }
-            }
+        if c == '<'
+            && let Some(end) = rest.find('>')
+            && let Some(key) = named(&rest[1..end])
+        {
+            keys.push(key);
+            rest = &rest[end + 1..];
+            continue;
         }
         keys.push(Key::Char(c));
         rest = &rest[c.len_utf8()..];

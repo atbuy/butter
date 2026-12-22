@@ -373,10 +373,10 @@ pub fn host_pattern(text: &str) -> Result<String, String> {
         return Ok(text);
     }
     let (host, port) = split_pattern(&text);
-    if let Some(port) = port {
-        if port.parse::<u16>().map_or(true, |p| p == 0) {
-            return Err(format!("`{port}` is not a port"));
-        }
+    if let Some(port) = port
+        && port.parse::<u16>().map_or(true, |p| p == 0)
+    {
+        return Err(format!("`{port}` is not a port"));
     }
     let name = host.strip_prefix("*.").unwrap_or(host);
     let valid = if name.starts_with('[') {

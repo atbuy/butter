@@ -527,21 +527,22 @@ impl Client {
                     return Err(err);
                 }
             };
-            if answers < 2 && !own_authorization {
-                if let Some(answer) = answer_challenge(&current, &hop) {
-                    // The `401` stays in the exchange as a hop of its own.
-                    answers += 1;
-                    if answer.same_connection {
-                        kept = stream.map(|stream| Kept {
-                            url: hop.request.url.clone(),
-                            stream,
-                            connection: hop.connection.clone(),
-                        });
-                    }
-                    hops.push(hop);
-                    current = answer.request;
-                    continue;
+            if answers < 2
+                && !own_authorization
+                && let Some(answer) = answer_challenge(&current, &hop)
+            {
+                // The `401` stays in the exchange as a hop of its own.
+                answers += 1;
+                if answer.same_connection {
+                    kept = stream.map(|stream| Kept {
+                        url: hop.request.url.clone(),
+                        stream,
+                        connection: hop.connection.clone(),
+                    });
                 }
+                hops.push(hop);
+                current = answer.request;
+                continue;
             }
             let next = options
                 .follow_redirects

@@ -309,8 +309,7 @@ impl Reader {
             params
                 .iter()
                 .find(|(k, _)| k == name)
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default()
+                .map_or_default(|(_, v)| v.clone())
         };
         match kind {
             "noauth" => Auth::None,

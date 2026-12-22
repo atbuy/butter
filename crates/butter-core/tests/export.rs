@@ -46,8 +46,7 @@ fn places(report: &Report, message: &str) -> Vec<String> {
         .notes()
         .into_iter()
         .find(|n| n.message == message)
-        .map(|n| n.places.clone())
-        .unwrap_or_default()
+        .map_or_default(|n| n.places.clone())
 }
 
 fn folder<'a>(items: &'a [Item], name: &str) -> &'a [Item] {

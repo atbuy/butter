@@ -399,10 +399,10 @@ fn butter_file(file: &mut TomlFile, old: &Request, new: &Request) {
     if old.name != new.name {
         file.set("name", new.name.as_str());
     }
-    if old.method != new.method {
-        if let Some(method) = new.method {
-            file.set("method", method.as_str());
-        }
+    if old.method != new.method
+        && let Some(method) = new.method
+    {
+        file.set("method", method.as_str());
     }
     if old.url != new.url {
         file.set("url", new.url.as_str());

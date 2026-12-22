@@ -332,13 +332,12 @@ impl Vim {
         self.search
             .as_ref()
             .and_then(|(p, _)| Pattern::new(p, false).ok())
-            .map(|p| {
+            .map_or_default(|p| {
                 p.matches(text)
                     .into_iter()
                     .filter(|m| !m.is_empty())
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     /// The text of a register, as `:registers` shows it.
@@ -475,15 +474,16 @@ impl Vim {
         self.run(cmd, buf, host);
 
         let typing = matches!(self.mode, Mode::Insert | Mode::Replace);
-        if !self.repeating && !in_one_command {
-            if let Some(change) = dot {
-                if typing {
-                    if let Some(session) = &mut self.insert {
-                        session.dot = Some(change);
-                    }
-                } else if !self.failed {
-                    self.last_change = Some(change);
+        if !self.repeating
+            && !in_one_command
+            && let Some(change) = dot
+        {
+            if typing {
+                if let Some(session) = &mut self.insert {
+                    session.dot = Some(change);
                 }
+            } else if !self.failed {
+                self.last_change = Some(change);
             }
         }
         if self.depth == 0 {
@@ -1574,10 +1574,10 @@ impl Vim {
         let own = self.typing || self.depth > 0 || self.mode == Mode::Replace;
         if self.insert_register {
             self.insert_register = false;
-            if let Some(c) = key.char() {
-                if let Some(value) = self.read_register(c, host) {
-                    self.type_text(&value.text, buf);
-                }
+            if let Some(c) = key.char()
+                && let Some(value) = self.read_register(c, host)
+            {
+                self.type_text(&value.text, buf);
             }
             return false;
         }
@@ -1679,10 +1679,10 @@ impl Vim {
                 };
                 buf.text.insert_str(at, &format!("\n{ind}"));
                 buf.cursor = at + 1 + ind.len();
-                if let Some(session) = &mut self.insert {
-                    if !ind.is_empty() {
-                        session.auto_indent = Some(at + 1);
-                    }
+                if let Some(session) = &mut self.insert
+                    && !ind.is_empty()
+                {
+                    session.auto_indent = Some(at + 1);
                 }
             }
             Key::Backspace => self.backspace(buf),
@@ -1821,28 +1821,28 @@ impl Vim {
         buf.cursor = clamp_normal(&buf.text, buf.cursor);
         self.mode = Mode::Normal;
         self.last_inserted.clone_from(&inserted);
-        if let Some(mut change) = session.dot {
-            if !self.repeating {
-                change.insert = Some(Inserted {
-                    deleted_before,
-                    text: inserted,
-                    replace: session.replace,
-                });
-                self.last_change = Some(change);
-            }
+        if let Some(mut change) = session.dot
+            && !self.repeating
+        {
+            change.insert = Some(Inserted {
+                deleted_before,
+                text: inserted,
+                replace: session.replace,
+            });
+            self.last_change = Some(change);
         }
-        if self.depth == 0 {
-            if let Some((before, cursor)) = self.change_start.take() {
-                // Where typing began, unless the command opened a new line.
-                let same_line = line_of(&before, cursor.min(before.len()))
-                    == line_of(&session.start_text, session.start_cursor);
-                let cursor = if same_line {
-                    session.start_cursor
-                } else {
-                    cursor
-                };
-                self.record(&before, &buf.text, cursor);
-            }
+        if self.depth == 0
+            && let Some((before, cursor)) = self.change_start.take()
+        {
+            // Where typing began, unless the command opened a new line.
+            let same_line = line_of(&before, cursor.min(before.len()))
+                == line_of(&session.start_text, session.start_cursor);
+            let cursor = if same_line {
+                session.start_cursor
+            } else {
+                cursor
+            };
+            self.record(&before, &buf.text, cursor);
         }
     }
 
@@ -1881,21 +1881,21 @@ impl Vim {
             command: change.command.clone(),
         };
         self.run(cmd, buf, host);
-        if let Some(ins) = &change.insert {
-            if matches!(self.mode, Mode::Insert | Mode::Replace) {
-                for _ in 0..ins.deleted_before {
-                    self.backspace(buf);
-                }
-                if ins.replace {
-                    for c in ins.text.chars() {
-                        self.type_char(c, buf);
-                    }
-                } else {
-                    buf.text.insert_str(buf.cursor, &ins.text);
-                    buf.cursor += ins.text.len();
-                }
-                self.finish_insert(buf, false);
+        if let Some(ins) = &change.insert
+            && matches!(self.mode, Mode::Insert | Mode::Replace)
+        {
+            for _ in 0..ins.deleted_before {
+                self.backspace(buf);
             }
+            if ins.replace {
+                for c in ins.text.chars() {
+                    self.type_char(c, buf);
+                }
+            } else {
+                buf.text.insert_str(buf.cursor, &ins.text);
+                buf.cursor += ins.text.len();
+            }
+            self.finish_insert(buf, false);
         }
         self.depth -= 1;
         self.repeating = false;
@@ -2441,10 +2441,10 @@ impl Vim {
                 b.saturating_sub(n)
             });
         }
-        if let Some(b) = base {
-            if b > last {
-                return Err("E16: Invalid range".to_owned());
-            }
+        if let Some(b) = base
+            && b > last
+        {
+            return Err("E16: Invalid range".to_owned());
         }
         Ok((base, rest))
     }
@@ -2478,8 +2478,7 @@ impl Vim {
         let previous = self
             .last_substitution
             .as_ref()
-            .map(|s| s.replacement.clone())
-            .unwrap_or_default();
+            .map_or_default(|s| s.replacement.clone());
         let replacement = expand_tilde(&replacement, &previous);
         let sub = Substitution {
             pattern,

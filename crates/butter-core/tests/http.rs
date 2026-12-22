@@ -992,8 +992,7 @@ async fn serve_h2(io: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin 
             let echoed = request
                 .headers()
                 .get("x-echo")
-                .map(|v| v.to_str().unwrap().to_owned())
-                .unwrap_or_default();
+                .map_or_default(|v| v.to_str().unwrap().to_owned());
             Ok::<_, std::convert::Infallible>(
                 hyper::Response::builder()
                     .header("X-Echoed", echoed)

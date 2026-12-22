@@ -313,6 +313,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::duration_suboptimal_units)] // a Unix time reads best in seconds
     fn at_example_time() -> SystemTime {
         // 2015-08-30T12:36:00Z
         UNIX_EPOCH + Duration::from_secs(1_440_938_160)

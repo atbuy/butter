@@ -134,13 +134,12 @@ fn request_head(
     let mut headers = headers_to_send(url, request);
     let target = match forward {
         Some(forward) => {
-            if let Some(authorization) = &forward.authorization {
-                if !headers
+            if let Some(authorization) = &forward.authorization
+                && !headers
                     .iter()
                     .any(|(n, _)| n.eq_ignore_ascii_case("proxy-authorization"))
-                {
-                    headers.push(("Proxy-Authorization".to_owned(), authorization.clone()));
-                }
+            {
+                headers.push(("Proxy-Authorization".to_owned(), authorization.clone()));
             }
             url[..url::Position::AfterQuery].to_owned()
         }

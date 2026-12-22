@@ -55,8 +55,7 @@ impl EnvironmentFile {
     pub fn name(&self) -> String {
         self.path()
             .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|s| s.to_string_lossy().into_owned())
     }
 
     /// The environment as it currently stands, including unsaved edits.

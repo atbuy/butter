@@ -56,8 +56,7 @@ impl CommandLog {
     pub fn entries(&self) -> Vec<Logged> {
         self.entries
             .lock()
-            .map(|e| e.iter().cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|e| e.iter().cloned().collect())
     }
 
     /// How many commands were ever logged.

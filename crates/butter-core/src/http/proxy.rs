@@ -193,10 +193,10 @@ impl Proxy {
         if let Some(password) = self.password.clone().filter(|p| !p.is_empty()) {
             secrets.push(password);
         }
-        if self.password.is_some() {
-            if let Some(authorization) = self.authorization() {
-                secrets.push(authorization["Basic ".len()..].to_owned());
-            }
+        if self.password.is_some()
+            && let Some(authorization) = self.authorization()
+        {
+            secrets.push(authorization["Basic ".len()..].to_owned());
         }
         secrets
     }

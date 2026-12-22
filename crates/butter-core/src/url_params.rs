@@ -113,7 +113,7 @@ pub fn path_params_from_url(existing: &[KeyValue], url: &str) -> Vec<KeyValue> {
         .map(|name| {
             let kept = existing.iter().find(|p| p.name == name);
             KeyValue {
-                value: kept.map(|p| p.value.clone()).unwrap_or_default(),
+                value: kept.map_or_default(|p| p.value.clone()),
                 enabled: kept.is_none_or(|p| p.enabled),
                 name,
             }

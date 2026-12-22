@@ -76,10 +76,11 @@ impl Collection {
         settings: ImportSettings,
         store: &dyn SecretStore,
     ) -> Result<Added, EditError> {
-        if settings == ImportSettings::Folder && matches!(import.source, Source::OpenApi { .. }) {
-            if let Some(added) = self.sync_import(dir, import, store)? {
-                return Ok(added);
-            }
+        if settings == ImportSettings::Folder
+            && matches!(import.source, Source::OpenApi { .. })
+            && let Some(added) = self.sync_import(dir, import, store)?
+        {
+            return Ok(added);
         }
         let defaults = import.defaults.clone().unwrap_or_default();
         let wrap = settings == ImportSettings::Folder
@@ -104,11 +105,12 @@ impl Collection {
                 let _ = fs::remove_file(this.root.join(this.environment_file(name)));
             }
         };
-        if settings == ImportSettings::Collection && defaults != Defaults::default() {
-            if let Err(err) = self.set_own_settings(&defaults) {
-                undo(self, &[]);
-                return Err(err);
-            }
+        if settings == ImportSettings::Collection
+            && defaults != Defaults::default()
+            && let Err(err) = self.set_own_settings(&defaults)
+        {
+            undo(self, &[]);
+            return Err(err);
         }
         let mut added = Added {
             paths: paths.clone(),

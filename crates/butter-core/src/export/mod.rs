@@ -460,8 +460,7 @@ impl Tree {
     fn note_python(&mut self, path: &Path, at: &str) {
         let stem = path
             .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|s| s.to_string_lossy().into_owned());
         let dir = self.root.join(path.parent().unwrap_or(Path::new("")));
         if ["pre.py", "post.py", "test.py"]
             .iter()

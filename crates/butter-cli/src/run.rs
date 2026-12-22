@@ -354,11 +354,11 @@ fn with_proxy_options(args: &RunArgs, mut client: Client) -> Result<Client, Stri
         Some(url) => {
             let mut proxy =
                 Proxy::parse(url).map_err(|why| format!("--proxy can't be used: {why}"))?;
-            if let Some(username) = proxy.username().map(str::to_owned) {
-                if !proxy.has_password() {
-                    let password = std::env::var("BUTTER_PROXY_PASSWORD").ok();
-                    proxy = proxy.with_credentials(&username, password.as_deref());
-                }
+            if let Some(username) = proxy.username().map(str::to_owned)
+                && !proxy.has_password()
+            {
+                let password = std::env::var("BUTTER_PROXY_PASSWORD").ok();
+                proxy = proxy.with_credentials(&username, password.as_deref());
             }
             ProxyRules::all(proxy)
         }

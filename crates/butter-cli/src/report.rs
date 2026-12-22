@@ -301,20 +301,20 @@ impl Reporter {
                 }
             }
         }
-        if self.show.body {
-            if let RanResult::Response(exchange) = &ran.result {
-                let body = pretty_body(exchange);
-                if !self.quiet {
-                    println!();
-                }
-                if body.ends_with('\n') {
-                    print!("{}", mask(&body));
-                } else {
-                    println!("{}", mask(&body));
-                }
-                if !self.quiet && self.many {
-                    println!();
-                }
+        if self.show.body
+            && let RanResult::Response(exchange) = &ran.result
+        {
+            let body = pretty_body(exchange);
+            if !self.quiet {
+                println!();
+            }
+            if body.ends_with('\n') {
+                print!("{}", mask(&body));
+            } else {
+                println!("{}", mask(&body));
+            }
+            if !self.quiet && self.many {
+                println!();
             }
         }
     }
@@ -415,8 +415,7 @@ fn print_hop(number: usize, hop: &Hop, pad: &str, mask: &dyn Fn(&str) -> String)
     let s = style::status(r.status);
     let location = r
         .header("location")
-        .map(|l| format!(" {DIM}→ {}{DIM:#}", mask(l)))
-        .unwrap_or_default();
+        .map_or_default(|l| format!(" {DIM}→ {}{DIM:#}", mask(l)));
     println!(
         "{pad}{DIM}{number}{DIM:#} {} {}  {s}{} {}{s:#}{location}",
         hop.request.method,
@@ -481,10 +480,8 @@ fn failure_text(ran: &Ran) -> String {
 fn pretty_body(exchange: &Exchange) -> String {
     let r = exchange.response();
     let is_json = r.header("content-type").is_some_and(|t| t.contains("json"));
-    if is_json {
-        if let Ok(value) = serde_json::from_slice::<Value>(&r.body) {
-            return serde_json::to_string_pretty(&value).expect("JSON values always serialize");
-        }
+    if is_json && let Ok(value) = serde_json::from_slice::<Value>(&r.body) {
+        return serde_json::to_string_pretty(&value).expect("JSON values always serialize");
     }
     printable(&r.body)
 }

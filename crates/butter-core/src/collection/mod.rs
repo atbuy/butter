@@ -351,8 +351,7 @@ impl Collection {
         let environments = loader.environments();
         let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
             root.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
+                .map_or_default(|n| n.to_string_lossy().into_owned())
         });
         let problems = loader.problems;
         Ok(Self {
@@ -577,10 +576,9 @@ impl Loader<'_> {
                 .is_some_and(|ext| ext == self.format.extension())
                 && file_name != self.format.folder_file()
                 && !(at_root && file_name == self.format.collection_file())
+                && let Some(entry) = self.request(&rel)
             {
-                if let Some(entry) = self.request(&rel) {
-                    requests.push(entry);
-                }
+                requests.push(entry);
             }
         }
         sort_by_position(&mut folders, |f| (f.seq, f.name.clone()));
@@ -618,8 +616,7 @@ impl Loader<'_> {
         self.attach_scripts(rel, "folder", &mut defaults);
         let dir_name = rel
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|n| n.to_string_lossy().into_owned());
         Folder {
             path: rel.to_path_buf(),
             name: name.filter(|n| !n.trim().is_empty()).unwrap_or(dir_name),
@@ -632,8 +629,7 @@ impl Loader<'_> {
     fn request(&mut self, rel: &Path) -> Option<RequestEntry> {
         let stem = rel
             .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|s| s.to_string_lossy().into_owned());
         let mut request = match self.parse(rel)? {
             Parsed::Bru(doc) => {
                 let request = bru_map::request(&doc, &stem);
@@ -714,8 +710,7 @@ impl Loader<'_> {
             }
             let name = rel
                 .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string_lossy().into_owned());
             match self.parse(&rel) {
                 Some(Parsed::Bru(doc)) => environments.push(bru_map::environment(&doc, &name)),
                 Some(Parsed::Butter(doc)) => {

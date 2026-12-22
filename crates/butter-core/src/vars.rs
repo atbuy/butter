@@ -423,9 +423,7 @@ fn process_env(root: &Path) -> HashMap<String, String> {
 /// The pairs in the collection's `.env` file, in file order. Empty when
 /// there is no such file or it can't be read.
 pub fn dotenv(root: &Path) -> Vec<(String, String)> {
-    dotenvy::from_path_iter(root.join(".env"))
-        .map(|iter| iter.flatten().collect())
-        .unwrap_or_default()
+    dotenvy::from_path_iter(root.join(".env")).map_or_default(|iter| iter.flatten().collect())
 }
 
 /// A `{{name}}` placeholder found in some text.

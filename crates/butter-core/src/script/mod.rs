@@ -841,10 +841,10 @@ impl State {
     }
 
     fn get(&self, scope: &str, name: &str) -> Option<Json> {
-        if matches!(scope, "any" | "runtime") {
-            if let Some(value) = self.runtime.get(name) {
-                return Some(value.clone());
-            }
+        if matches!(scope, "any" | "runtime")
+            && let Some(value) = self.runtime.get(name)
+        {
+            return Some(value.clone());
         }
         match scope {
             "runtime" => None,

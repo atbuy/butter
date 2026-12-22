@@ -408,8 +408,7 @@ impl Collection {
                 Kind::Request => item.file_stem(),
                 Kind::Folder => item.file_name(),
             }
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|s| s.to_string_lossy().into_owned());
             let path = self.free_path_for_stem(dir, &stem, kind, None);
             match kind {
                 Kind::Request => self.move_request_files(item, &path)?,
@@ -549,8 +548,7 @@ impl Collection {
                 // collection still works on case-insensitive file systems.
                 !reserved(stem) && !self.taken(path)
             })
-            .map(|(_, path)| path)
-            .unwrap_or_default()
+            .map_or_default(|(_, path)| path)
     }
 
     /// Whether a file or folder by this name, in any letter case, exists.

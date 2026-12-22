@@ -49,8 +49,7 @@ impl SettingsFile {
             } else {
                 let folder_name = dir
                     .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                    .map_or_default(|n| n.to_string_lossy().into_owned());
                 let seq = match collection.find(dir) {
                     Some(super::Node::Folder(folder)) => folder.seq,
                     _ => None,

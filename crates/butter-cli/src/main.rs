@@ -410,8 +410,7 @@ fn new(args: &NewArgs) -> Outcome {
     let path = std::path::absolute(&args.path).unwrap_or_else(|_| args.path.clone());
     let name = args.name.clone().unwrap_or_else(|| {
         path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|n| n.to_string_lossy().into_owned())
     });
     let format = match args.format {
         FileFormat::Butter => butter_core::collection::Format::Butter,

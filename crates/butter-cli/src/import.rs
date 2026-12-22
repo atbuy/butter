@@ -59,14 +59,14 @@ pub fn import(args: &ImportArgs) -> Outcome {
     };
 
     let report = report_of(&imported, &written);
-    if let Some(path) = &args.report {
-        if let Err(err) = std::fs::write(path, report.to_text()) {
-            usage_error(&format!(
-                "can't write the report to {}: {err}",
-                path.display()
-            ));
-            return Outcome::Usage;
-        }
+    if let Some(path) = &args.report
+        && let Err(err) = std::fs::write(path, report.to_text())
+    {
+        usage_error(&format!(
+            "can't write the report to {}: {err}",
+            path.display()
+        ));
+        return Outcome::Usage;
     }
 
     match args.output {
@@ -134,8 +134,7 @@ fn destination(args: &ImportArgs, imported: &Import) -> Result<Destination, Stri
     let file_name = || {
         first
             .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|s| s.to_string_lossy().into_owned())
     };
     let into = match &args.into {
         Some(into) => into.clone(),
@@ -156,14 +155,14 @@ fn destination(args: &ImportArgs, imported: &Import) -> Result<Destination, Stri
         if let Some(root) = Collection::find_root(&absolute) {
             let collection = Collection::open(&root)
                 .map_err(|e| format!("can't open the collection in {}: {e}", root.display()))?;
-            if let Some(format) = args.format {
-                if file_kind(format) != collection.format {
-                    return Err(format!(
-                        "{} is a collection of {} files; --format only chooses for new collections",
-                        root.display(),
-                        extension(collection.format)
-                    ));
-                }
+            if let Some(format) = args.format
+                && file_kind(format) != collection.format
+            {
+                return Err(format!(
+                    "{} is a collection of {} files; --format only chooses for new collections",
+                    root.display(),
+                    extension(collection.format)
+                ));
             }
             let root = std::fs::canonicalize(&root).unwrap_or(root);
             let here = std::fs::canonicalize(&absolute).unwrap_or(absolute);
@@ -199,8 +198,7 @@ fn destination(args: &ImportArgs, imported: &Import) -> Result<Destination, Stri
             if stdin {
                 absolute
                     .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default()
+                    .map_or_default(|s| s.to_string_lossy().into_owned())
             } else {
                 file_name()
             }

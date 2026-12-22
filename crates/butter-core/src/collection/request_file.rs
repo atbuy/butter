@@ -148,8 +148,7 @@ impl RequestFile {
         let stem = self
             .path
             .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|s| s.to_string_lossy().into_owned());
         match &self.doc {
             Doc::Bru(doc) => bru_map::request(doc, &stem),
             Doc::Butter(file) => {

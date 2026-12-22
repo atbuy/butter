@@ -290,8 +290,7 @@ impl Entry {
             .response
             .as_ref()
             .and_then(|r| r.content.as_ref())
-            .map(|c| c.mime_type.as_str())
-            .unwrap_or_default();
+            .map_or_default(|c| c.mime_type.as_str());
         Kind::from_mime(mime)
     }
 
@@ -605,7 +604,7 @@ fn body(post: &PostData, headers: &mut Vec<KeyValue>, name: &str, report: &mut R
         return Body::None;
     }
     let mime = if post.mime_type.is_empty() {
-        content_type(headers).map(|(m, _)| m).unwrap_or_default()
+        content_type(headers).map_or_default(|(m, _)| m)
     } else {
         post.mime_type
             .split(';')

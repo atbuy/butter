@@ -1094,10 +1094,7 @@ impl<'a> Spec<'a> {
                 let mut vars = Vec::new();
                 for (name, var) in server.get("variables").entries() {
                     let value = if var.get("default").is_null() {
-                        var.array("enum")
-                            .first()
-                            .map(Value::as_text)
-                            .unwrap_or_default()
+                        var.array("enum").first().map_or_default(Value::as_text)
                     } else {
                         var.text("default")
                     };
@@ -1289,12 +1286,11 @@ fn percent_decode(text: &str) -> String {
             && i + 2 < bytes.len()
             && bytes[i + 1].is_ascii_hexdigit()
             && bytes[i + 2].is_ascii_hexdigit()
+            && let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16)
         {
-            if let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
-                out.push(b);
-                i += 3;
-                continue;
-            }
+            out.push(b);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;

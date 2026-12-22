@@ -409,15 +409,16 @@ pub(super) fn classify(value: &Value) -> Option<Source> {
         return Some(Source::Workspace { version });
     }
     // Version 5: `type: collection.<site>/<version>` and a `collection` list.
-    if let Some(kind) = value.str("type") {
-        if kind.starts_with("collection.") && !value.get("collection").is_null() {
-            let version = kind
-                .rsplit_once('/')
-                .and_then(|(_, v)| v.split('.').next())
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0);
-            return Some(Source::Workspace { version });
-        }
+    if let Some(kind) = value.str("type")
+        && kind.starts_with("collection.")
+        && !value.get("collection").is_null()
+    {
+        let version = kind
+            .rsplit_once('/')
+            .and_then(|(_, v)| v.split('.').next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        return Some(Source::Workspace { version });
     }
     // A collection file: `info` with a schema naming the format, and items.
     let info = value.get("info");

@@ -211,10 +211,10 @@ impl Outline {
 
         let (body, content_type) =
             payload(&request.body, &context.collection.root, &fill, &mut headers)?;
-        if let Some(content_type) = content_type {
-            if !has(&headers, "content-type") {
-                headers.push(("Content-Type".to_owned(), content_type.to_owned()));
-            }
+        if let Some(content_type) = content_type
+            && !has(&headers, "content-type")
+        {
+            headers.push(("Content-Type".to_owned(), content_type.to_owned()));
         }
 
         let mut outline = Self {
@@ -352,12 +352,13 @@ impl Outline {
         if let Some(note) = note {
             self.notes.push(note.to_owned());
         }
-        if let Credentials::Aws { profile, .. } = &self.credentials {
-            if !profile.is_empty() && matches!(language, Language::Curl | Language::Python) {
-                self.notes.push(format!(
-                    "The keys come from the AWS profile {profile}: put them in place of the empty ones."
-                ));
-            }
+        if let Credentials::Aws { profile, .. } = &self.credentials
+            && !profile.is_empty()
+            && matches!(language, Language::Curl | Language::Python)
+        {
+            self.notes.push(format!(
+                "The keys come from the AWS profile {profile}: put them in place of the empty ones."
+            ));
         }
     }
 
@@ -594,8 +595,7 @@ fn curl(o: &Outline) -> String {
                 let kind = part
                     .content_type
                     .as_ref()
-                    .map(|t| format!(";type={t}"))
-                    .unwrap_or_default();
+                    .map_or_default(|t| format!(";type={t}"));
                 lines.push(match &part.value {
                     // Taken as it is: no `@file` or `<file` reading.
                     PartData::Text(value) if kind.is_empty() => {
@@ -681,8 +681,7 @@ fn httpie(o: &Outline) -> String {
                 let kind = part
                     .content_type
                     .as_ref()
-                    .map(|t| format!(";type={t}"))
-                    .unwrap_or_default();
+                    .map_or_default(|t| format!(";type={t}"));
                 lines.push(match &part.value {
                     PartData::Text(value) => sh(&format!("{}={value}", httpie_name(&part.name))),
                     PartData::File(path) => sh(&format!(
@@ -749,13 +748,11 @@ fn fetch(o: &Outline) -> String {
                     PartData::File(path) => {
                         let name = path
                             .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
+                            .map_or_default(|n| n.to_string_lossy().into_owned());
                         let kind = part
                             .content_type
                             .as_ref()
-                            .map(|t| format!(", {{ type: {} }}", js(t)))
-                            .unwrap_or_default();
+                            .map_or_default(|t| format!(", {{ type: {} }}", js(t)));
                         let _ = writeln!(
                             out,
                             "form.append({}, await openAsBlob({}{kind}), {});",
@@ -776,13 +773,13 @@ fn fetch(o: &Outline) -> String {
         .iter()
         .map(|(n, v)| format!("    {}: {},", js(n), js(v)))
         .collect();
-    if let Credentials::Basic { username, password } = &o.credentials {
-        if !o.has_header("authorization") {
-            headers.push(format!(
-                "    \"Authorization\": \"Basic \" + btoa({}),",
-                js(&format!("{username}:{password}"))
-            ));
-        }
+    if let Credentials::Basic { username, password } = &o.credentials
+        && !o.has_header("authorization")
+    {
+        headers.push(format!(
+            "    \"Authorization\": \"Basic \" + btoa({}),",
+            js(&format!("{username}:{password}"))
+        ));
     }
     let _ = writeln!(out, "const response = await fetch({}, {{", js(&o.url));
     if o.method != "GET" {
@@ -885,15 +882,13 @@ fn python_body(body: &Payload) -> Option<String> {
                     let kind = part
                         .content_type
                         .as_ref()
-                        .map(|t| format!(", {}", py(t)))
-                        .unwrap_or_default();
+                        .map_or_default(|t| format!(", {}", py(t)));
                     let value = match &part.value {
                         PartData::Text(value) => format!("(None, {}{kind})", py(value)),
                         PartData::File(path) => {
                             let name = path
                                 .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
+                                .map_or_default(|n| n.to_string_lossy().into_owned());
                             format!(
                                 "({}, open({}, \"rb\"){kind})",
                                 py(&name),

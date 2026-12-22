@@ -3,8 +3,7 @@ name = "butter-app"
 description = "Desktop app for Butter, a fast, Git-friendly HTTP client"
 version.workspace = true
 edition.workspace = true
-# gpui needs a much newer compiler than the core and the CLI.
-rust-version = "1.100"
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

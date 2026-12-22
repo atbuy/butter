@@ -160,10 +160,7 @@ fn v4(value: &Value) -> Parts<'_> {
         name: (workspaces.len() == 1)
             .then(|| workspaces[0].text("name").trim().to_owned())
             .filter(|n| !n.is_empty()),
-        description: workspaces
-            .first()
-            .map(|w| w.text("description"))
-            .unwrap_or_default(),
+        description: workspaces.first().map_or_default(|w| w.text("description")),
         items,
         base,
         environments,
@@ -689,20 +686,18 @@ impl Reader {
                     rest = &inner[end + 2..];
                     continue;
                 }
-            } else if let Some(inner) = from.strip_prefix("{%") {
-                if let Some(end) = inner.find("%}") {
-                    let tag = inner[..end].split_whitespace().next().unwrap_or_default();
-                    out.push_str(&from[..end + 4]);
-                    self.report.add(
-                        Level::Lost,
-                        format!(
-                            "The template tag {tag} isn't run by Butter; it is kept as written."
-                        ),
-                        at,
-                    );
-                    rest = &inner[end + 2..];
-                    continue;
-                }
+            } else if let Some(inner) = from.strip_prefix("{%")
+                && let Some(end) = inner.find("%}")
+            {
+                let tag = inner[..end].split_whitespace().next().unwrap_or_default();
+                out.push_str(&from[..end + 4]);
+                self.report.add(
+                    Level::Lost,
+                    format!("The template tag {tag} isn't run by Butter; it is kept as written."),
+                    at,
+                );
+                rest = &inner[end + 2..];
+                continue;
             }
             out.push('{');
             rest = &from[1..];

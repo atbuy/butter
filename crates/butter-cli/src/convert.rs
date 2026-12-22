@@ -106,8 +106,7 @@ fn print_pretty(
     let into = args
         .into
         .as_ref()
-        .map(|p| format!(" in {}", p.display()))
-        .unwrap_or_default();
+        .map_or_default(|p| format!(" in {}", p.display()));
     let written = conversion.written().count();
     if let Some(done) = done {
         let mut parts = vec![plural(done.written, "file written", "files written")];
@@ -200,11 +199,11 @@ fn print_json(
         "replaced": list(&mut conversion.replaced().iter().map(PathBuf::as_path)),
         "copied": list(&mut conversion.copied().iter().map(PathBuf::as_path)),
         "secrets_copied": done.map_or(0, |d| d.secrets),
-        "secrets_not_copied": done.map(|d| d.unstored.iter().map(|(environment, variable, err)| json!({
+        "secrets_not_copied": done.map_or_default(|d| d.unstored.iter().map(|(environment, variable, err)| json!({
             "environment": environment,
             "variable": variable,
             "error": err.to_string(),
-        })).collect::<Vec<_>>()).unwrap_or_default(),
+        })).collect::<Vec<_>>()),
         "complete": conversion.report.is_complete(),
         "notes": notes,
     });
