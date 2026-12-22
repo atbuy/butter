@@ -172,6 +172,23 @@ impl Document {
         self.blocks().find(|block| block.name == name)
     }
 
+    /// The line, from 1, that the first block with this name has its first
+    /// line of contents on: the line after its opening line. Errors in a
+    /// script block point into the file with it.
+    pub fn block_line(&self, name: &str) -> Option<u32> {
+        let mut line = 1;
+        for item in &self.items {
+            match item {
+                Item::Block(block) if block.name == name => {
+                    return u32::try_from(line + 1).ok();
+                }
+                Item::Block(block) => line += block.to_string().matches('\n').count(),
+                Item::Trivia(text) => line += text.matches('\n').count(),
+            }
+        }
+        None
+    }
+
     /// The first block with this name, for editing.
     pub fn block_mut(&mut self, name: &str) -> Option<&mut Block> {
         self.blocks_mut().find(|block| block.name == name)

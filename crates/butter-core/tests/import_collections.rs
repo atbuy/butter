@@ -137,7 +137,9 @@ fn a_collection_file_its_order_and_its_settings() {
                 off("legacy", "x"),
             ],
             vars_post_response: vec![],
-            script_pre_request: Some("console.log('collection');\n".into()),
+            script_pre_request: Some(
+                "console.log('collection');\npm.sendRequest('https://shop.example.test/ping', () => {});\n".into()
+            ),
             script_post_response: None,
             tests: None,
             docs: Some("Orders and users of the shop.\n".into()),
@@ -321,6 +323,7 @@ fn a_collection_files_report() {
             r#"not imported: The file part thumb has no file chosen, so it sends nothing. ["Users / Upload avatar"]"#,
             r#"not imported: Hawk auth isn't supported: its settings are kept, but requests using it won't send until it is. ["Signed"]"#,
             r#"not imported: The method PURGE can't be sent by Butter; the request was imported as GET. ["Purge"]"#,
+            r#"not imported: Scripts use `pm.sendRequest`, which Butter's scripts don't support: they stop with an error there. ["Shop API"]"#,
             r#"not imported: The secret variable signingKey is kept without its value: values marked secret are only kept in environments, where they go to the secret store. ["Shop API"]"#,
             r#"changed: File paths are kept as written: check the files are there on this computer. ["Users / Upload avatar", "Upload file"]"#,
             r#"changed: The multipart Content-Type header is written by Butter, with the boundary of the form it sends. ["Users / Upload avatar"]"#,
@@ -804,7 +807,7 @@ fn butter_collections_keep_scripts_beside_the_files() {
     let root = &collection.root;
     assert_eq!(
         fs::read_to_string(root.join("collection.pre.js")).unwrap(),
-        "console.log('collection');\n"
+        "console.log('collection');\npm.sendRequest('https://shop.example.test/ping', () => {});\n"
     );
     assert_eq!(
         fs::read_to_string(root.join("users/folder.test.js")).unwrap(),

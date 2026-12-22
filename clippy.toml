@@ -1,1 +1,1 @@
-doc-valid-idents = ["OpenAPI", "HTTPie", "cURL", ".."]
+doc-valid-idents = ["OpenAPI", "HTTPie", "cURL", "QuickJS", ".."]

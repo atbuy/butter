@@ -171,7 +171,8 @@ pub(super) fn unsupported_auth(
     }
 }
 
-/// Notes the scripts of a request, folder or collection, if it has any.
+/// Notes the scripts of a request, folder or collection, if it has any, and
+/// what they use that Butter's scripts can't do.
 pub(super) fn note_scripts(scripts: [Option<&String>; 3], report: &mut Report, at: &str) {
     if scripts.iter().flatten().any(|s| !s.trim().is_empty()) {
         report.add(
@@ -179,6 +180,36 @@ pub(super) fn note_scripts(scripts: [Option<&String>; 3], report: &mut Report, a
             "Scripts are kept as they are, but Butter doesn't run scripts yet.",
             at,
         );
+    }
+    let mut unsupported: Vec<String> = Vec::new();
+    for name in scripts
+        .iter()
+        .flatten()
+        .flat_map(|s| crate::script::unsupported(s))
+    {
+        if !unsupported.contains(&name) {
+            unsupported.push(name);
+        }
+    }
+    if !unsupported.is_empty() {
+        let names: Vec<String> = unsupported.iter().map(|n| format!("`{n}`")).collect();
+        report.add(
+            Level::Lost,
+            format!(
+                "Scripts use {}, which Butter's scripts don't support: they stop with an error there.",
+                list(&names)
+            ),
+            at,
+        );
+    }
+}
+
+/// Names joined as in a sentence: `a`, `a and b`, `a, b and c`.
+fn list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 

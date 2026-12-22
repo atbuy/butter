@@ -122,6 +122,18 @@ impl Layer {
         self.values.get(name)
     }
 
+    /// Removes a variable, returning its value.
+    pub fn remove(&mut self, name: &str) -> Option<Value> {
+        self.values.remove(name)
+    }
+
+    /// Every variable in the layer, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.values
+            .iter()
+            .map(|(name, value)| (name.as_str(), value))
+    }
+
     /// The number of variables in the layer.
     pub fn len(&self) -> usize {
         self.values.len()
@@ -236,6 +248,11 @@ impl Variables {
     /// Sets the values `{{process.env.NAME}}` reads.
     pub fn set_process_env(&mut self, values: HashMap<String, String>) {
         self.process_env = values;
+    }
+
+    /// The value `{{process.env.NAME}}` reads.
+    pub fn process_env(&self, name: &str) -> Option<&str> {
+        self.process_env.get(name).map(String::as_str)
     }
 
     /// The value a name resolves to, and the layer it comes from.

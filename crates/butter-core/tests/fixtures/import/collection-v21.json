@@ -15,7 +15,7 @@
     { "key": "legacy", "value": "x", "disabled": true }
   ],
   "event": [
-    { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["console.log('collection');"] } }
+    { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["console.log('collection');", "pm.sendRequest('https://shop.example.test/ping', () => {});"] } }
   ],
   "item": [
     {

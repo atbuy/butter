@@ -19,6 +19,7 @@ pub mod json_format;
 pub mod local;
 pub mod model;
 pub mod prepare;
+pub mod script;
 pub mod secret_check;
 pub mod secrets;
 pub mod snippet;

@@ -1,0 +1,47 @@
+meta {
+  name: Create order
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/orders
+  body: json
+  auth: none
+}
+
+headers {
+  Accept: application/json
+}
+
+body:json {
+  {
+    "item": "tea",
+    "quantity": 2
+  }
+}
+
+script:pre-request {
+  const body = req.getBody();
+  body.quantity = Number(bru.getEnvVar("defaultQuantity"));
+  req.setBody(body);
+  req.setHeader("X-Request-Id", bru.getVar("requestId") ?? "first");
+}
+
+script:post-response {
+  bru.setVar("orderId", res.getBody().id);
+  if (res.getStatus() !== 201) {
+    throw new Error("order not created");
+  }
+}
+
+tests {
+  test("creates the order", function () {
+    expect(res.getStatus()).to.equal(201);
+    expect(res.getBody()).to.have.property("id");
+  });
+
+  test("echoes the quantity", function () {
+    expect(res.getBody().quantity).to.equal(3);
+  });
+}
