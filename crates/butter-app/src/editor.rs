@@ -34,6 +34,7 @@ use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
 use crate::git_panel::{self, GitPanel, GitPanelEvent};
 use crate::history_view::{self, HistoryView, HistoryViewEvent};
 use crate::request_view::{RequestView, RequestViewEvent};
+use crate::runner_view::{self, RunnerEvent, RunnerView};
 use crate::session::Session;
 use crate::settings::TabMode;
 use crate::settings_view::{
@@ -67,6 +68,7 @@ pub enum TabView {
     History(Entity<HistoryView>),
     Git(Entity<GitHistoryView>),
     GitPanel(Entity<GitPanel>),
+    Runner(Entity<RunnerView>),
 }
 
 impl TabView {
@@ -79,6 +81,7 @@ impl TabView {
             TabView::History(view) => history_view::tab_path(view.read(cx).id()),
             TabView::Git(view) => git_history::tab_path(view.read(cx).request_path()),
             TabView::GitPanel(_) => PathBuf::from(git_panel::TAB_PATH),
+            TabView::Runner(view) => view.read(cx).path(),
         }
     }
 
@@ -90,7 +93,7 @@ impl TabView {
                 let view = view.read(cx);
                 (!view.is_collection()).then(|| view.dir().to_owned())
             }
-            TabView::History(_) | TabView::GitPanel(_) => None,
+            TabView::History(_) | TabView::GitPanel(_) | TabView::Runner(_) => None,
             TabView::Git(view) => Some(view.read(cx).request_path().to_owned()),
         }
     }
@@ -102,6 +105,7 @@ impl TabView {
             TabView::History(view) => view.read(cx).name().to_owned(),
             TabView::Git(view) => view.read(cx).name().to_owned(),
             TabView::GitPanel(_) => "Git".to_owned(),
+            TabView::Runner(view) => format!("Run · {}", view.read(cx).name()),
         }
     }
 
@@ -118,7 +122,9 @@ impl TabView {
                     view.read(cx).name()
                 )
             }
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => String::new(),
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {
+                String::new()
+            }
         }
     }
 
@@ -126,7 +132,9 @@ impl TabView {
         match self {
             TabView::Request(view) => view.read(cx).is_dirty(),
             TabView::Settings(view) => view.read(cx).is_dirty(),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => false,
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {
+                false
+            }
         }
     }
 
@@ -134,7 +142,9 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::save),
             TabView::Settings(view) => view.update(cx, SettingsView::save),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => Task::ready(true),
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {
+                Task::ready(true)
+            }
         }
     }
 
@@ -142,7 +152,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.revert(window, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.revert(window, cx)),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {}
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {}
         }
     }
 
@@ -150,7 +160,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.set_path(path, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.set_path(&path, cx)),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {}
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {}
         }
     }
 
@@ -162,7 +172,7 @@ impl TabView {
             TabView::Settings(view) => {
                 view.update(cx, |view, cx| view.set_collection_vars(vars, cx));
             }
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {}
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {}
         }
     }
 
@@ -170,7 +180,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::set_missing),
             TabView::Settings(view) => view.update(cx, SettingsView::set_missing),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {}
+            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {}
         }
     }
 
@@ -181,6 +191,7 @@ impl TabView {
             TabView::History(view) => view.clone().into_any_element(),
             TabView::Git(view) => view.clone().into_any_element(),
             TabView::GitPanel(view) => view.clone().into_any_element(),
+            TabView::Runner(view) => view.clone().into_any_element(),
         }
     }
 }
@@ -245,6 +256,10 @@ impl Editor {
                     let id = view.read(cx).id();
                     !history.iter().any(|s| s.id == id)
                 }
+                TabView::Runner(view) => view
+                    .read(cx)
+                    .past_id()
+                    .is_some_and(|id| !self.session.read(cx).runs().iter().any(|r| r.id == id)),
                 _ => false,
             })
             .map(|t| t.view.clone())
@@ -308,9 +323,11 @@ impl Editor {
     pub fn active_view(&self) -> Option<&Entity<RequestView>> {
         match self.active_tab()? {
             TabView::Request(view) => Some(view),
-            TabView::Settings(_) | TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {
-                None
-            }
+            TabView::Settings(_)
+            | TabView::History(_)
+            | TabView::Git(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_) => None,
         }
     }
 
@@ -318,9 +335,11 @@ impl Editor {
     pub fn active_settings(&self) -> Option<&Entity<SettingsView>> {
         match self.active_tab()? {
             TabView::Settings(view) => Some(view),
-            TabView::Request(_) | TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) => {
-                None
-            }
+            TabView::Request(_)
+            | TabView::History(_)
+            | TabView::Git(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_) => None,
         }
     }
 
@@ -567,6 +586,86 @@ impl Editor {
         self.activate(ix, true, cx);
     }
 
+    /// Shows the runner of the folder at `start` (empty for the
+    /// collection), opening it next to the active tab if it isn't open.
+    pub fn open_runner(
+        &mut self,
+        start: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<RunnerView> {
+        let path = runner_view::tab_path(start);
+        if let Some(ix) = self.position(&path, cx)
+            && let Some(TabView::Runner(view)) = self.tabs.get(ix).map(|t| t.view.clone())
+        {
+            self.activate(ix, true, cx);
+            window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
+            return view;
+        }
+        let session = self.session.clone();
+        let view = cx.new(|cx| RunnerView::new(session, start.to_owned(), window, cx));
+        self.add_runner(&view, window, cx);
+        view
+    }
+
+    /// Shows a run kept in the history.
+    pub fn open_past_run(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let path = runner_view::past_tab_path(id);
+        if let Some(ix) = self.position(&path, cx) {
+            self.activate(ix, true, cx);
+            return;
+        }
+        let session = self.session.read(cx);
+        let (Some(summary), Some(store)) = (
+            session.runs().iter().find(|r| r.id == id).cloned(),
+            session.history_store().cloned(),
+        ) else {
+            return;
+        };
+        let session = self.session.clone();
+        let view = cx.new(|cx| RunnerView::past(session, &summary, store, window, cx));
+        self.add_runner(&view, window, cx);
+    }
+
+    fn add_runner(
+        &mut self,
+        view: &Entity<RunnerView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription =
+            cx.subscribe_in(view, window, |this, _, event, window, cx| match event {
+                RunnerEvent::GoTo(spot) => this.go_to(spot, window, cx),
+                RunnerEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
+                RunnerEvent::RunAgain { start, settings } => {
+                    let view = this.open_runner(start, window, cx);
+                    view.update(cx, |view, cx| {
+                        view.use_settings(settings, window, cx);
+                        view.request_start(window, cx);
+                    });
+                }
+            });
+        let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
+        self.tabs.insert(
+            ix,
+            OpenTab {
+                view: TabView::Runner(view.clone()),
+                preview: false,
+                _subscription: subscription,
+            },
+        );
+        self.activate(ix, true, cx);
+        window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
+    }
+
+    /// The runner in the active tab, when one is shown.
+    pub fn active_runner(&self) -> Option<&Entity<RunnerView>> {
+        match self.active_tab()? {
+            TabView::Runner(view) => Some(view),
+            _ => None,
+        }
+    }
+
     /// Opens the request at `path` and puts `request`, as it was sent
     /// earlier, in its editor as unsaved edits.
     pub fn restore(
@@ -797,6 +896,16 @@ impl Editor {
                     view.update(cx, |view, cx| view.set_collection(&collection, cx));
                     true
                 }
+                TabView::Runner(view) => {
+                    let start = view.read(cx).start_path().to_owned();
+                    let kept = view.read(cx).past_id().is_some() || view.read(cx).is_running();
+                    let there = start.as_os_str().is_empty()
+                        || matches!(self.collection.find(&start), Some(Node::Folder(_)));
+                    if there {
+                        view.update(cx, RunnerView::collection_changed);
+                    }
+                    there || kept
+                }
             };
             if found {
                 continue;
@@ -821,6 +930,13 @@ impl Editor {
                 && let Some(path) = remap(view.read(cx).request_path())
             {
                 view.update(cx, |view, cx| view.set_request_path(path, cx));
+            }
+            if let TabView::Runner(view) = &tab.view
+                && view.read(cx).past_id().is_none()
+                && let Some(start) = remap(view.read(cx).start_path())
+            {
+                view.update(cx, |view, cx| view.set_start(start, cx));
+                continue;
             }
             if let Some(path) = remap(&tab.view.path(cx)) {
                 tab.view.set_path(path, cx);
@@ -848,6 +964,10 @@ impl Editor {
             .iter()
             .filter(|t| match &t.view {
                 TabView::Git(view) => view.read(cx).request_path().starts_with(path),
+                TabView::Runner(view) => {
+                    let view = view.read(cx);
+                    view.past_id().is_none() && view.start_path().starts_with(path)
+                }
                 view => view.path(cx).starts_with(path),
             })
             .map(|t| t.view.clone())
@@ -1015,6 +1135,7 @@ impl Editor {
             TabView::History(_) => tab_icon("icons/history.svg", colors.text_secondary),
             TabView::Git(_) => tab_icon("icons/git-commit-horizontal.svg", colors.text_secondary),
             TabView::GitPanel(_) => tab_icon("icons/git-branch.svg", colors.text_secondary),
+            TabView::Runner(_) => tab_icon("icons/play.svg", colors.text_secondary),
         };
         let group: gpui::SharedString = format!("tab-{ix}").into();
         let element = h_flex()

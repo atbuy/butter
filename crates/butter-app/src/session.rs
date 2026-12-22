@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::Collection;
-use butter_core::history::{Record, Store, Summary};
+use butter_core::history::{Record, RunSummary, Store, Summary};
 use butter_core::http::ServerCertificate;
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
@@ -16,7 +16,7 @@ use butter_core::secrets::SecretStore;
 use butter_core::sending::{Memory, Report};
 use gpui::{AppContext as _, Context, EventEmitter};
 
-use crate::engine::{Job, Outcome, Sent};
+use crate::engine::{Job, Outcome, RunJob, Sent};
 
 pub enum SessionEvent {
     /// Another environment was chosen, or none.
@@ -43,6 +43,8 @@ pub struct Session {
     recording: bool,
     /// The requests sent, newest first.
     sent: Vec<Summary>,
+    /// The collection runs kept, newest first.
+    runs: Vec<RunSummary>,
     /// The secret store, when tests give their own; otherwise the
     /// collection's is opened where needed.
     secrets: Option<Arc<dyn SecretStore>>,
@@ -76,6 +78,7 @@ impl Session {
             history: None,
             recording: true,
             sent: Vec::new(),
+            runs: Vec::new(),
             // Tests never reach this computer's keyring.
             #[cfg(test)]
             secrets: Some(Arc::new(butter_core::secrets::MemoryStore::new())),
@@ -105,12 +108,44 @@ impl Session {
 
     fn reload_history(store: Store, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let list = cx.background_spawn(async move { store.list() }).await;
+            let (list, runs) = cx
+                .background_spawn(async move { (store.list(), store.runs()) })
+                .await;
             this.update(cx, |this, cx| {
                 this.sent = list;
+                this.runs = runs;
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Reads the history again, as after a run kept its sends.
+    pub fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(store) = self.history.clone() {
+            Self::reload_history(store, cx);
+        }
+    }
+
+    /// The collection runs kept, newest first.
+    pub fn runs(&self) -> &[RunSummary] {
+        &self.runs
+    }
+
+    /// Forgets a run and the requests it sent.
+    pub fn forget_run(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(store) = self.history.clone() else {
+            return;
+        };
+        self.runs.retain(|r| r.id != id);
+        self.sent.retain(|s| s.run.as_deref() != Some(id));
+        cx.notify();
+        let id = id.to_owned();
+        cx.background_spawn(async move {
+            if let Err(err) = store.remove_run(&id) {
+                log::warn!("can't remove the run from the history: {err}");
+            }
         })
         .detach();
     }
@@ -162,6 +197,7 @@ impl Session {
                         secrets: &sent.secrets,
                         warnings: &sent.warnings,
                         scripts: Some(&sent.report),
+                        run: None,
                     };
                     if let Err(err) = store.add(&record, &root) {
                         log::warn!("can't keep the request in the history: {err}");
@@ -203,6 +239,7 @@ impl Session {
             return;
         };
         self.sent.clear();
+        self.runs.clear();
         cx.notify();
         cx.background_spawn(async move {
             if let Err(err) = store.clear() {
@@ -332,6 +369,30 @@ impl Session {
             local: self.local.clone(),
             secrets: self.secrets.clone(),
             cancel: Arc::default(),
+        }
+    }
+
+    /// What running the folder at `start` (empty for the collection)
+    /// needs. Its sends are kept when sends are being kept.
+    pub fn run_job(
+        &self,
+        start: &Path,
+        name: &str,
+        settings: butter_core::runner::Settings,
+        data_file: Option<String>,
+    ) -> RunJob {
+        RunJob {
+            collection: Arc::clone(&self.collection),
+            start: start.to_owned(),
+            name: name.to_owned(),
+            environment: self.environment.clone(),
+            memory: self.memory.clone(),
+            local: self.local.clone(),
+            secrets: self.secrets.clone(),
+            settings,
+            data_file,
+            history: self.history.clone().filter(|_| self.recording),
+            run_id: Store::new_run_id(),
         }
     }
 

@@ -7,11 +7,14 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use butter_core::history::{Limits, MASK, Outcome, Record, Store};
+use butter_core::history::{
+    Limits, MASK, Outcome, Record, RunRecord, RunResult, RunSummary, Store,
+};
 use butter_core::http::{
     Connection, ErrorKind, Exchange, Hop, Raw, Response, SendError, SentRequest, Timing,
 };
 use butter_core::model::{KeyValue, Method, Request};
+use butter_core::runner::Verdict;
 
 fn hop(
     url: &str,
@@ -116,6 +119,7 @@ fn add(store: &Store, root: &Path, outcome: &Result<Exchange, SendError>, secret
                 secrets,
                 warnings: &[],
                 scripts: None,
+                run: None,
             },
             root,
         )
@@ -305,6 +309,7 @@ fn script_results_are_kept_with_secrets_masked() {
                 secrets: std::slice::from_ref(&secret),
                 warnings: &[],
                 scripts: Some(&report),
+                run: None,
             },
             &s.root,
         )
@@ -529,4 +534,130 @@ fn each_collection_has_its_own_history() {
     // The same folder however it's written.
     let again = Store::for_collection(&s.base, &s.root.join("."), Limits::default());
     assert_eq!(a.dir(), again.dir());
+}
+
+fn run_record(id: &str, time: u64, entries: &[&str]) -> RunRecord {
+    RunRecord {
+        summary: RunSummary {
+            id: id.to_owned(),
+            time,
+            path: "orders".into(),
+            name: "Orders".into(),
+            environment: Some("prod".into()),
+            rounds: 1,
+            passed: entries.len(),
+            failed: 0,
+            skipped: 0,
+            not_run: 0,
+            tests_passed: 0,
+            tests_failed: 0,
+            assertions_passed: 0,
+            assertions_failed: 0,
+            duration_ms: 30,
+            stopped: None,
+        },
+        iterations: 1,
+        delay_ms: 0,
+        bail: false,
+        data_file: None,
+        partial: false,
+        results: entries
+            .iter()
+            .map(|id| RunResult {
+                iteration: 0,
+                path: "orders/get.bru".into(),
+                name: "Get order".into(),
+                method: "GET".into(),
+                verdict: Verdict::Passed,
+                status: Some(200),
+                error: None,
+                duration_ms: 12,
+                tests_passed: 0,
+                tests_failed: 0,
+                assertions_passed: 0,
+                assertions_failed: 0,
+                entry: Some((*id).to_owned()),
+            })
+            .collect(),
+    }
+}
+
+fn add_in_run(store: &Store, root: &Path, run: Option<&str>) -> String {
+    let request = request("https://shop.example.test/orders/1");
+    let exchange = Exchange {
+        hops: vec![hop(
+            "https://shop.example.test/orders/1",
+            &[],
+            200,
+            b"{}",
+            b"{}",
+        )],
+    };
+    store
+        .add(
+            &Record {
+                path: Path::new("orders/get.bru"),
+                request: &request,
+                environment: Some("prod"),
+                outcome: Ok(&exchange),
+                secrets: &[],
+                warnings: &[],
+                scripts: None,
+                run,
+            },
+            root,
+        )
+        .unwrap()
+        .id
+}
+
+#[test]
+fn a_run_is_kept_as_one_with_its_sends() {
+    let s = setup();
+    let store = Store::for_collection(&s.base, &s.root, Limits::default());
+    let alone = add_in_run(&store, &s.root, None);
+    let run = Store::new_run_id();
+    let first = add_in_run(&store, &s.root, Some(&run));
+    let second = add_in_run(&store, &s.root, Some(&run));
+    let record = run_record(&run, 1, &[&first, &second]);
+    store.add_run(&record, &s.root).unwrap();
+
+    // The sends name their run; the run lists them.
+    let list = store.list();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0].run.as_deref(), Some(run.as_str()));
+    assert_eq!(list[2].run, None);
+    assert_eq!(store.runs(), vec![record.summary.clone()]);
+    assert_eq!(store.load_run(&run).unwrap(), record);
+
+    // Removing the run takes its sends with it, and only them.
+    store.remove_run(&run).unwrap();
+    assert_eq!(store.runs(), Vec::new());
+    assert!(store.load_run(&run).is_err());
+    let left: Vec<String> = store.list().into_iter().map(|s| s.id).collect();
+    assert_eq!(left, [alone]);
+}
+
+#[test]
+fn runs_go_with_the_oldest_sends() {
+    let s = setup();
+    let limits = Limits {
+        entries: 2,
+        ..Limits::default()
+    };
+    let store = Store::for_collection(&s.base, &s.root, limits);
+    let old = Store::new_run_id();
+    let first = add_in_run(&store, &s.root, Some(&old));
+    let started = store.list()[0].time;
+    store
+        .add_run(&run_record(&old, started, &[&first]), &s.root)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    add_in_run(&store, &s.root, None);
+    assert_eq!(store.runs().len(), 1);
+    // A third send pushes out the run's only send, and the run with it.
+    std::thread::sleep(Duration::from_millis(5));
+    add_in_run(&store, &s.root, None);
+    assert_eq!(store.runs(), Vec::new());
+    assert!(store.load_run(&old).is_err());
 }

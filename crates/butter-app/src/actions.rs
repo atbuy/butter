@@ -90,6 +90,11 @@ actions!(
         FocusUrl,
         /// Send the shown request.
         SendRequest,
+        /// Run the selected folder, or the folder of the selected request,
+        /// in the collection runner.
+        RunFolder,
+        /// Open the collection runner, or start the run shown.
+        RunCollection,
         /// Copy the request as a cURL command.
         CopyAsCurl,
         /// Copy the request as an HTTPie command.
@@ -143,6 +148,8 @@ pub const SETTINGS: &str = "Settings";
 pub const RESPONSE_TEXT: &str = "ResponseText";
 /// The key context of the Git panel.
 pub const GIT_PANEL: &str = "GitPanel";
+/// The key context of the collection runner.
+pub const RUNNER: &str = "Runner";
 
 /// Binds the shortcuts, the user's own once read (see [`crate::keymap`]),
 /// and handles the commands that work without a window.

@@ -205,7 +205,7 @@ impl Reporter {
     }
 
     fn print(&mut self, ran: &Ran) {
-        let failed = ran.outcome() != crate::Outcome::Passed;
+        let failed = crate::run::outcome(ran) != crate::Outcome::Passed;
         if self.quiet {
             if failed {
                 usage_error(&format!("{}: {}", ran.name, failure_text(ran)));
@@ -416,7 +416,7 @@ impl Reporter {
             "folders": ran.folders,
             "method": ran.method,
             "url": ran.request.as_ref().map(|r| mask(&r.url)),
-            "passed": ran.outcome() == crate::Outcome::Passed,
+            "passed": crate::run::outcome(ran) == crate::Outcome::Passed,
             "skipped": matches!(ran.result, RanResult::Skipped),
             "response": response,
             "error": error,

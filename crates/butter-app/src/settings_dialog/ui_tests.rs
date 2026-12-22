@@ -196,7 +196,13 @@ fn search_finds_by_name_and_by_key(cx: &mut TestAppContext) {
         ids("environment", cx),
         ["chooseEnvironment", "editEnvironments"]
     );
-    assert_eq!(ids("ctrl+shift+e", cx), ["editEnvironments"]);
+    // Keys match as they are typed: Ctrl+Shift+E is on the way to
+    // Ctrl+Shift+Enter.
+    assert_eq!(
+        ids("ctrl+shift+e", cx),
+        ["editEnvironments", "runCollection", "runFolder"]
+    );
+    assert_eq!(ids("ctrl+shift+enter", cx), ["runCollection", "runFolder"]);
     assert_eq!(ids("f2", cx), ["renameItem"]);
     assert_eq!(ids("nothing like it", cx), [] as [&str; 0]);
 }

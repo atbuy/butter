@@ -82,6 +82,7 @@ fn with_send<T>(
         overrides: None,
         limits: Limits::default(),
         cancel,
+        iteration: None,
     };
     f(&send)
 }
@@ -381,6 +382,7 @@ fn unsaved_script_edits_run_and_saving_writes_them_beside_the_file() {
         overrides: None,
         limits: Limits::default(),
         cancel: &cancel,
+        iteration: None,
     };
     send.before(&send.scripts(), &mut Memory::new(), &mut report)
         .unwrap();

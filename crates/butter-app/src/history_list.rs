@@ -2,7 +2,7 @@
 //! in the sidebar's History view. A search narrows them by name, URL,
 //! method or status.
 
-use butter_core::history::Summary;
+use butter_core::history::{RunSummary, Summary};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -31,6 +31,8 @@ use crate::theme;
 pub enum HistoryListEvent {
     /// Show this sent request.
     Open(String),
+    /// Show this collection run.
+    OpenRun(String),
     /// Put this sent request back in its editor.
     Restore(String),
 }
@@ -38,6 +40,19 @@ pub enum HistoryListEvent {
 enum Row {
     Day(SharedString),
     Sent(Box<Summary>),
+    /// A collection run, in place of the requests it sent.
+    Run(Box<RunSummary>),
+}
+
+impl Row {
+    /// The entry's or run's id; none for a day's heading.
+    fn id(&self) -> Option<&str> {
+        match self {
+            Row::Day(_) => None,
+            Row::Sent(summary) => Some(&summary.id),
+            Row::Run(run) => Some(&run.id),
+        }
+    }
 }
 
 pub struct HistoryList {
@@ -90,18 +105,40 @@ impl HistoryList {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
+        let session = self.session.read(cx);
+        let runs = session.runs();
+        // A run's sends are shown as the run; sends of a run that wasn't
+        // kept, as after a crash, are shown on their own.
+        let sent = session.history().iter().filter(|s| {
+            s.run
+                .as_deref()
+                .is_none_or(|id| !runs.iter().any(|r| r.id == id))
+        });
+        let mut items: Vec<Row> = sent
+            .filter(|s| matches(s, &words))
+            .map(|s| Row::Sent(Box::new(s.clone())))
+            .chain(
+                runs.iter()
+                    .filter(|r| run_matches(r, &words))
+                    .map(|r| Row::Run(Box::new(r.clone()))),
+            )
+            .collect();
+        // Newest first; ids sort by time.
+        items.sort_by(|a, b| b.id().cmp(&a.id()));
         let mut rows = Vec::new();
         let mut day = None;
-        for summary in self.session.read(cx).history() {
-            if !matches(summary, &words) {
-                continue;
-            }
-            let when = local(summary);
+        for item in items {
+            let millis = match &item {
+                Row::Sent(s) => s.time,
+                Row::Run(r) => r.time,
+                Row::Day(_) => continue,
+            };
+            let when = local_millis(millis);
             if day != Some(when.date()) {
                 day = Some(when.date());
                 rows.push(Row::Day(day_label(&when, &now).into()));
             }
-            rows.push(Row::Sent(Box::new(summary.clone())));
+            rows.push(item);
         }
         self.rows = rows;
         if self.selected_row().is_none() {
@@ -112,22 +149,20 @@ impl HistoryList {
 
     fn selected_row(&self) -> Option<usize> {
         let id = self.selected.as_ref()?;
-        self.rows
-            .iter()
-            .position(|r| matches!(r, Row::Sent(s) if &s.id == id))
+        self.rows.iter().position(|r| r.id() == Some(id.as_str()))
     }
 
     fn entry_rows(&self) -> impl Iterator<Item = usize> + '_ {
         self.rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| matches!(r, Row::Sent(_)))
+            .filter(|(_, r)| r.id().is_some())
             .map(|(ix, _)| ix)
     }
 
     fn select_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(Row::Sent(summary)) = self.rows.get(ix) {
-            self.selected = Some(summary.id.clone());
+        if let Some(id) = self.rows.get(ix).and_then(Row::id) {
+            self.selected = Some(id.to_owned());
             // Its day heading comes into view with the first entry.
             let top = if ix > 0 && matches!(self.rows[ix - 1], Row::Day(_)) {
                 ix - 1
@@ -140,8 +175,13 @@ impl HistoryList {
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selected.clone() {
-            cx.emit(HistoryListEvent::Open(id));
+        let Some(ix) = self.selected_row() else {
+            return;
+        };
+        match &self.rows[ix] {
+            Row::Sent(s) => cx.emit(HistoryListEvent::Open(s.id.clone())),
+            Row::Run(r) => cx.emit(HistoryListEvent::OpenRun(r.id.clone())),
+            Row::Day(_) => {}
         }
     }
 
@@ -205,12 +245,16 @@ impl HistoryList {
             .entry_rows()
             .find(|r| *r > ix)
             .or_else(|| self.entry_rows().filter(|r| *r < ix).last())
-            .and_then(|r| match &self.rows[r] {
-                Row::Sent(s) => Some(s.id.clone()),
-                Row::Day(_) => None,
-            });
+            .and_then(|r| self.rows[r].id().map(str::to_owned));
+        let is_run = matches!(self.rows[ix], Row::Run(_));
         self.selected = next;
-        self.session.update(cx, |s, cx| s.forget(&id, cx));
+        self.session.update(cx, |s, cx| {
+            if is_run {
+                s.forget_run(&id, cx);
+            } else {
+                s.forget(&id, cx);
+            }
+        });
     }
 
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -244,6 +288,7 @@ impl HistoryList {
         let colors = theme::colors(cx);
         let summary = match &self.rows[ix] {
             Row::Day(label) => return day_heading(ix, label.clone(), colors.text_secondary),
+            Row::Run(run) => return self.render_run(ix, run, cx),
             Row::Sent(summary) => summary,
         };
         let selected = self.selected.as_ref() == Some(&summary.id);
@@ -333,6 +378,133 @@ impl HistoryList {
     }
 }
 
+impl HistoryList {
+    fn render_run(&self, ix: usize, run: &RunSummary, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let colors = theme::colors(cx);
+        let selected = self.selected.as_deref() == Some(run.id.as_str());
+        let ran = run.passed + run.failed;
+        let (count_color, outcome) = if run.failed > 0 {
+            (
+                colors.status_server_error,
+                format!("{} of {ran} failed", run.failed),
+            )
+        } else {
+            (colors.status_success, format!("{} passed", run.passed))
+        };
+        let time = local_millis(run.time).strftime("%H:%M").to_string();
+        let id = run.id.clone();
+        let tooltip: SharedString = if run.path.is_empty() {
+            "Collection run".into()
+        } else {
+            format!("Run of {}", run.path).into()
+        };
+        let focus = self.focus.clone();
+        div()
+            .id(("run", ix))
+            .role(gpui::Role::ListItem)
+            .aria_label(format!("Run {}", run.name))
+            .aria_description(format!("{outcome}, {time}"))
+            .aria_selected(selected)
+            .h(px(ROW_HEIGHT))
+            .px(px(6.0))
+            .child(
+                h_flex()
+                    .size_full()
+                    .pl(px(8.0))
+                    .pr(px(8.0))
+                    .gap(px(6.0))
+                    .rounded(theme.radius)
+                    .text_color(if selected {
+                        theme.foreground
+                    } else {
+                        colors.text_secondary
+                    })
+                    .when(selected, |d| d.bg(colors.selected))
+                    .when(!selected, |d| d.hover(|s| s.bg(colors.raised)))
+                    .child(
+                        div().w(px(26.0)).flex_none().child(
+                            Icon::empty()
+                                .path("icons/play.svg")
+                                .xsmall()
+                                .text_color(colors.accent_text),
+                        ),
+                    )
+                    .child(
+                        mono(10.5, colors.text_secondary)
+                            .w(px(34.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("RUN"),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(run.name.clone()))
+                    .child(mono(11.0, count_color).child(format!("{}/{ran}", run.passed)))
+                    .child(mono(11.0, colors.text_secondary).child(time)),
+            )
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener({
+                    let id = id.clone();
+                    move |this, _: &MouseDownEvent, window, cx| {
+                        this.selected = Some(id.clone());
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.selected = Some(id.clone());
+                cx.emit(HistoryListEvent::OpenRun(id.clone()));
+                cx.notify();
+            }))
+            .context_menu({
+                let id = run.id.clone();
+                let this = cx.entity().downgrade();
+                move |menu, _, _| run_menu(menu, &focus, &id, &this)
+            })
+            .into_any_element()
+    }
+}
+
+/// Open or remove a run.
+fn run_menu(
+    menu: PopupMenu,
+    focus: &FocusHandle,
+    id: &str,
+    this: &WeakEntity<HistoryList>,
+) -> PopupMenu {
+    let (id, this) = (id.to_owned(), this.clone());
+    menu.action_context(focus.clone())
+        .item(PopupMenuItem::new("Open").on_click(
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                this.update(cx, |_, cx| cx.emit(HistoryListEvent::OpenRun(id.clone())))
+                    .ok();
+            },
+        ))
+        .separator()
+        .item(
+            PopupMenuItem::new("Remove from history")
+                .icon(Icon::empty().path("icons/trash.svg"))
+                .action(Box::new(DeleteItem)),
+        )
+}
+
+/// Whether every word of the search is in the run's name, folder or
+/// environment, or is "run".
+fn run_matches(run: &RunSummary, words: &[String]) -> bool {
+    let text = format!(
+        "run {} {} {}",
+        run.name,
+        run.path,
+        run.environment.as_deref().unwrap_or_default(),
+    )
+    .to_lowercase();
+    words.iter().all(|w| text.contains(w.as_str()))
+}
+
 /// A cell of fixed-width text in an entry's row.
 fn mono(size: f32, color: Hsla) -> Div {
     div()
@@ -408,7 +580,12 @@ fn matches(summary: &Summary, words: &[String]) -> bool {
 
 /// When it was sent, in this machine's time zone.
 pub(crate) fn local(summary: &Summary) -> Zoned {
-    let millis = i64::try_from(summary.time).unwrap_or(i64::MAX);
+    local_millis(summary.time)
+}
+
+/// A time in milliseconds since 1970, in this machine's time zone.
+pub(crate) fn local_millis(time: u64) -> Zoned {
+    let millis = i64::try_from(time).unwrap_or(i64::MAX);
     Timestamp::from_millisecond(millis)
         .unwrap_or(Timestamp::UNIX_EPOCH)
         .to_zoned(TimeZone::system())
@@ -603,6 +780,7 @@ mod tests {
             size: 0,
             environment: Some("staging".into()),
             bytes: 0,
+            run: None,
         };
         let search = |q: &str| {
             let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();

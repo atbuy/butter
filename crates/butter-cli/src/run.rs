@@ -8,67 +8,29 @@ use std::time::Instant;
 
 use butter_core::collection::{Collection, Folder, RequestEntry};
 use butter_core::http::{
-    Client, ClientIdentity, Exchange, HttpRequest, HttpVersion, IdentityError, Options, Proxy,
-    ProxyRules, SendError,
+    Client, ClientIdentity, HttpVersion, IdentityError, Options, Proxy, ProxyRules,
 };
 use butter_core::local::LocalSettings;
 use butter_core::model::Environment;
 use butter_core::prepare::Context;
+use butter_core::runner::{self, Event, Runner, Settings, Verdict};
 use butter_core::script::Limits;
 use butter_core::secrets::{self, MemoryStore, SecretStore};
-use butter_core::sending::{Memory, NotReady, Report, Send};
+use butter_core::sending::Memory;
 use butter_core::snippet;
 use butter_core::vars::{Layer, Source, Variables};
 
 use crate::report::{self, Reporter};
 use crate::{Outcome, RunArgs};
 
-/// What happened to one request.
-pub struct Ran {
-    pub name: String,
-    /// The request file, relative to the collection.
-    pub file: PathBuf,
-    pub method: String,
-    /// Folder names from the run's starting folder down to the request.
-    pub folders: Vec<String>,
-    /// The request as prepared, when it could be.
-    pub request: Option<HttpRequest>,
-    pub result: RanResult,
-    /// Things worth knowing that didn't stop the request.
-    pub warnings: Vec<String>,
-    /// Values to hide in anything printed.
-    pub secrets: Vec<String>,
-    /// What the request's scripts did.
-    pub report: Report,
-}
+pub use butter_core::runner::{Ran, RanResult};
 
-pub enum RanResult {
-    Response(Exchange),
-    /// A pre-request script asked for it not to be sent.
-    Skipped,
-    /// The request couldn't be built, such as a missing body file.
-    NotPrepared(String),
-    /// No response arrived.
-    NotSent(SendError),
-}
-
-impl Ran {
-    /// How this request affects the exit code.
-    pub fn outcome(&self) -> Outcome {
-        match &self.result {
-            // A request with assertions or tests is judged by them alone.
-            RanResult::Response(_) if self.report.checked() || !self.report.ok() => {
-                if self.report.ok() {
-                    Outcome::Passed
-                } else {
-                    Outcome::Failed
-                }
-            }
-            RanResult::Response(exchange) if exchange.response().status >= 400 => Outcome::Failed,
-            RanResult::Response(_) | RanResult::Skipped => Outcome::Passed,
-            RanResult::NotSent(err) if err.is_network() => Outcome::Network,
-            RanResult::NotPrepared(_) | RanResult::NotSent(_) => Outcome::Failed,
-        }
+/// How a request affects the exit code.
+pub fn outcome(ran: &Ran) -> Outcome {
+    match ran.verdict() {
+        Verdict::Passed | Verdict::Skipped => Outcome::Passed,
+        Verdict::Failed => Outcome::Failed,
+        Verdict::Unreachable => Outcome::Network,
     }
 }
 
@@ -127,176 +89,45 @@ pub async fn run(args: RunArgs) -> Outcome {
 
     let secrets = plan.secret_store();
     let cancel = Arc::new(AtomicBool::new(false));
+    let settings = Settings {
+        bail: args.bail,
+        ..Settings::default()
+    };
+    let runner = Runner {
+        collection,
+        start: &plan.start,
+        environment: plan.environment(),
+        secrets: secrets.as_ref(),
+        overrides: Some(&plan.overrides),
+        client: &client,
+        options: &options,
+        limits: Limits::default(),
+        settings: &settings,
+        cancel: &cancel,
+    };
     let mut memory = Memory::new();
-    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
-    let (mut tests_passed, mut tests_failed) = (0, 0);
-    let (mut assertions_passed, mut assertions_failed) = (0, 0);
-    let mut sent = 0;
-    let mut i = 0;
-    while let Some((folders, entry)) = items.get(i) {
-        let ran = send_one(
-            &plan,
-            folders,
-            entry,
-            &client,
-            &options,
-            secrets.as_ref(),
-            &mut memory,
-            &cancel,
-        )
+    let totals = runner
+        .run(&mut memory, |event| match event {
+            Event::Sending { .. } => {}
+            Event::Done(ran) => {
+                outcome = outcome.max(self::outcome(&ran));
+                reporter.request(&ran);
+            }
+            Event::Warning(message) => report::warning(&message),
+        })
         .await;
-        sent += 1;
-        let this = ran.outcome();
-        if matches!(ran.result, RanResult::Skipped) {
-            skipped += 1;
-        } else if this == Outcome::Passed {
-            passed += 1;
-        } else {
-            failed += 1;
-        }
-        tests_passed += ran.report.passed();
-        tests_failed += ran.report.failed();
-        let assertions = &ran.report.assertions;
-        let passing = assertions.iter().filter(|a| a.passed).count();
-        assertions_passed += passing;
-        assertions_failed += assertions.len() - passing;
-        outcome = outcome.max(this);
-        reporter.request(&ran);
-        let control = &ran.report.control;
-        let rest = items.len() - i - 1;
-        if (args.bail && this != Outcome::Passed) || control.stop {
-            skipped += rest;
-            break;
-        }
-        i = next_index(&items, i, control.next_request.as_deref());
-        // A script can send the run back to an earlier request; stop once
-        // it can't be going anywhere new.
-        if sent >= MAX_SENDS {
-            report::warning(&format!(
-                "stopped after {MAX_SENDS} requests: scripts kept choosing the next request"
-            ));
-            break;
-        }
-    }
     reporter.finish(&Summary {
-        passed,
-        failed,
-        skipped,
-        tests_passed,
-        tests_failed,
-        assertions_passed,
-        assertions_failed,
+        passed: totals.passed,
+        failed: totals.failed,
+        skipped: totals.skipped + totals.not_run,
+        tests_passed: totals.tests_passed,
+        tests_failed: totals.tests_failed,
+        assertions_passed: totals.assertions_passed,
+        assertions_failed: totals.assertions_failed,
         broken: plan.broken.len(),
         elapsed: started.elapsed(),
     });
     outcome
-}
-
-/// Where a run goes after request `i`: the request a script named, or the
-/// next one.
-fn next_index(items: &[(Vec<&Folder>, &RequestEntry)], i: usize, named: Option<&str>) -> usize {
-    let Some(name) = named else {
-        return i + 1;
-    };
-    if let Some(next) = items.iter().position(|(_, e)| e.request.name == name) {
-        return next;
-    }
-    report::warning(&format!(
-        "a script asked to run `{name}` next, but no request in this run has that name: the run goes on in order"
-    ));
-    i + 1
-}
-
-/// The most requests one run sends, when scripts choose the next one.
-const MAX_SENDS: usize = 10_000;
-
-#[allow(clippy::too_many_arguments)]
-async fn send_one(
-    plan: &Plan,
-    folders: &[&Folder],
-    entry: &RequestEntry,
-    client: &Client,
-    options: &Options,
-    secrets: &dyn SecretStore,
-    memory: &mut Memory,
-    cancel: &Arc<AtomicBool>,
-) -> Ran {
-    let collection = &plan.collection;
-    let request = &entry.request;
-    let send = Send {
-        collection,
-        folders,
-        path: &entry.path,
-        request,
-        environment: plan.environment(),
-        secrets,
-        overrides: Some(&plan.overrides),
-        limits: Limits::default(),
-        cancel,
-    };
-
-    let mut ran = Ran {
-        name: request.name.clone(),
-        file: entry.path.clone(),
-        method: request.method.map_or("GET", |m| m.as_str()).to_owned(),
-        folders: folders
-            .iter()
-            .filter(|f| !plan.start.starts_with(&f.path))
-            .map(|f| f.name.clone())
-            .collect(),
-        request: None,
-        result: RanResult::NotPrepared(String::new()),
-        warnings: Vec::new(),
-        secrets: Vec::new(),
-        report: Report::default(),
-    };
-
-    let scripts = send.scripts();
-    // Scripts run here, on the run's only thread: nothing else is waiting.
-    let ready = send.before(&scripts, memory, &mut ran.report);
-    let ready = match ready {
-        Ok(ready) => ready,
-        Err(NotReady::Skipped) => {
-            ran.result = RanResult::Skipped;
-            return ran;
-        }
-        Err(NotReady::Script(_)) => {
-            // The report has the error and where it is.
-            ran.result = RanResult::NotPrepared("the pre-request script failed".to_owned());
-            return ran;
-        }
-        Err(other) => {
-            ran.result = RanResult::NotPrepared(other.to_string());
-            return ran;
-        }
-    };
-    let prepared = &ready.prepared;
-    ran.warnings
-        .extend(prepared.issues.iter().map(ToString::to_string));
-    ran.secrets.clone_from(&prepared.secrets);
-    ran.secrets.extend(client.proxies().secrets());
-    ran.method.clone_from(&prepared.request.method);
-
-    let result = client
-        .send(&prepared.request, &ready.options(options))
-        .await;
-    ran.request = Some(prepared.request.clone());
-    ran.result = match result {
-        Ok(exchange) => {
-            let warnings = send.after(
-                &scripts,
-                &ready.request,
-                exchange.response(),
-                exchange.total_time(),
-                memory,
-                &mut ran.report,
-            );
-            ran.warnings.extend(warnings);
-            RanResult::Response(exchange)
-        }
-        Err(err) => RanResult::NotSent(err),
-    };
-    ran
 }
 
 /// `--print`: each request as code, in place of sending it.
@@ -572,11 +403,7 @@ impl Plan {
 
     /// The requests to send, in collection order.
     fn items(&self) -> Vec<(Vec<&Folder>, &RequestEntry)> {
-        self.collection
-            .requests()
-            .into_iter()
-            .filter(|(_, entry)| entry.path.starts_with(&self.start))
-            .collect()
+        runner::requests(&self.collection, &self.start, None)
     }
 
     /// Where secret values come from: only opened when the environment has secrets.

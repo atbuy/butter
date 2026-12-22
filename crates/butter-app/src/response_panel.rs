@@ -151,6 +151,13 @@ impl ResponsePanel {
         cx.notify();
     }
 
+    /// Shows nothing, as before a first send.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.state = State::Idle;
+        self.work = Task::ready(());
+        cx.notify();
+    }
+
     pub fn set_cancelled(&mut self, cx: &mut Context<Self>) {
         if let State::Sending { started } = self.state {
             self.state = State::Cancelled {
@@ -1667,6 +1674,8 @@ impl Render for ResponsePanel {
                     .overflow_hidden(),
             );
         let shown = match &self.state {
+            // A panel that only shows has nothing to offer before then.
+            State::Idle if !self.certificate_actions => return panel,
             State::Idle => return panel.child(Self::render_idle(cx)),
             State::Sending { started } => {
                 let elapsed = started.elapsed();

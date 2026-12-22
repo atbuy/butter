@@ -52,6 +52,8 @@ pub enum Source {
     Environment(String),
     Folder(PathBuf),
     Request,
+    /// The row of a data file a collection run is on.
+    Data,
     Runtime,
     /// Values given on the command line or by the caller.
     Override,
@@ -64,6 +66,7 @@ impl fmt::Display for Source {
             Source::Environment(name) => write!(f, "environment {name}"),
             Source::Folder(path) => write!(f, "folder {}", path.display()),
             Source::Request => f.write_str("request"),
+            Source::Data => f.write_str("data file"),
             Source::Runtime => f.write_str("runtime"),
             Source::Override => f.write_str("override"),
         }
@@ -236,6 +239,15 @@ impl Variables {
     /// The layers, lowest priority first.
     pub fn layers(&self) -> &[Layer] {
         &self.layers
+    }
+
+    /// Adds a layer just below the one with source `below`, or on top when
+    /// there is none.
+    pub fn insert_below(&mut self, below: &Source, layer: Layer) {
+        match self.layers.iter().position(|l| &l.source == below) {
+            Some(ix) => self.layers.insert(ix, layer),
+            None => self.layers.push(layer),
+        }
     }
 
     /// The layer with this source, if there is one, for editing.

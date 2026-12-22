@@ -39,8 +39,8 @@ use crate::http::{Options, Response};
 use crate::model::{Defaults, Environment, Request, Variable};
 use crate::prepare::{self, Context, PrepareError, Prepared};
 use crate::script::{
-    self, Control, Info, Input, Limits, Location, Log, Phase, Script, ScriptError, ScriptRequest,
-    TestResult, json_text,
+    self, Control, Info, Input, IterationInfo, Limits, Location, Log, Phase, Script, ScriptError,
+    ScriptRequest, TestResult, json_text,
 };
 use crate::secrets::SecretStore;
 use crate::vars::{Layer, Source, Variables, mask_secrets};
@@ -70,6 +70,20 @@ pub struct Send<'a> {
     pub limits: Limits,
     /// Set from another thread to stop the scripts running.
     pub cancel: &'a Arc<AtomicBool>,
+    /// The round of a collection run this send is in, when a run sends it.
+    pub iteration: Option<Iteration<'a>>,
+}
+
+/// One round of a collection run: which it is, and the data file's row it
+/// uses. The row's values fill `{{placeholders}}` over every layer but the
+/// runtime values scripts set.
+#[derive(Debug, Clone, Copy)]
+pub struct Iteration<'a> {
+    /// Counted from 0.
+    pub index: usize,
+    pub count: usize,
+    /// Column names and values, in the file's order; empty without a file.
+    pub data: &'a [(String, String)],
 }
 
 /// The scripts that run around one send, each list in the order it runs.
@@ -518,6 +532,13 @@ impl Send<'_> {
             self.secrets,
         );
         memory.apply(&mut vars);
+        if let Some(iteration) = self.iteration.filter(|i| !i.data.is_empty()) {
+            let mut layer = Layer::new(Source::Data);
+            for (name, value) in iteration.data {
+                layer.set(name, value, false);
+            }
+            vars.insert_below(&Source::Runtime, layer);
+        }
         if let Some(overrides) = self.overrides {
             vars.push(overrides.clone());
         }
@@ -694,6 +715,11 @@ impl Send<'_> {
                 collection_name: self.collection.name.clone(),
                 collection_dir: self.collection.root.clone(),
                 environment: self.environment.map(|e| e.name.clone()),
+                iteration: self.iteration.map(|i| IterationInfo {
+                    index: i.index,
+                    count: i.count,
+                    data: i.data.to_vec(),
+                }),
             },
         };
         let outcome = script::run(scripts, &input, self.limits, self.cancel);

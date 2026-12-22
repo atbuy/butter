@@ -80,6 +80,9 @@ pub struct Summary {
     pub environment: Option<String>,
     /// The entry file's size.
     pub bytes: u64,
+    /// The collection run that sent it, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 impl Summary {
@@ -137,6 +140,186 @@ pub struct Record<'a> {
     pub warnings: &'a [String],
     /// What the scripts did, when any ran.
     pub scripts: Option<&'a crate::sending::Report>,
+    /// The collection run sending it, from [`Store::new_run_id`].
+    pub run: Option<&'a str>,
+}
+
+/// A collection run, as a list of sent requests shows it: one line of
+/// `runs.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSummary {
+    /// Unique, and sorts in the order the runs started.
+    pub id: String,
+    /// When the run started, in milliseconds since 1970.
+    pub time: u64,
+    /// The folder run, relative to the collection with `/` between
+    /// folders; empty for the whole collection.
+    pub path: String,
+    /// The folder's or the collection's name.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    pub rounds: usize,
+    pub passed: usize,
+    pub failed: usize,
+    #[serde(default)]
+    pub skipped: usize,
+    #[serde(default)]
+    pub not_run: usize,
+    #[serde(default)]
+    pub tests_passed: usize,
+    #[serde(default)]
+    pub tests_failed: usize,
+    #[serde(default)]
+    pub assertions_passed: usize,
+    #[serde(default)]
+    pub assertions_failed: usize,
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<crate::runner::Stopped>,
+}
+
+impl RunSummary {
+    /// The summary of run `id`, started at `time`, of the folder at `path`
+    /// (empty for the collection) called `name`, from its totals.
+    pub fn new(
+        id: &str,
+        time: SystemTime,
+        path: &Path,
+        name: &str,
+        environment: Option<&str>,
+        rounds: usize,
+        totals: &crate::runner::Totals,
+    ) -> Self {
+        Self {
+            id: id.to_owned(),
+            time: millis_since_1970(time),
+            path: slash_path(path),
+            name: name.to_owned(),
+            environment: environment.map(str::to_owned),
+            rounds,
+            passed: totals.passed,
+            failed: totals.failed,
+            skipped: totals.skipped,
+            not_run: totals.not_run,
+            tests_passed: totals.tests_passed,
+            tests_failed: totals.tests_failed,
+            assertions_passed: totals.assertions_passed,
+            assertions_failed: totals.assertions_failed,
+            duration_ms: u64::try_from(totals.elapsed.as_millis()).unwrap_or(u64::MAX),
+            stopped: totals.stopped,
+        }
+    }
+
+    pub fn started_at(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(self.time)
+    }
+}
+
+/// Everything kept about a collection run: how it was set up and how each
+/// request went. The sends themselves are history entries of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRecord {
+    pub summary: RunSummary,
+    /// Rounds asked for, when there was no data file.
+    pub iterations: usize,
+    #[serde(default)]
+    pub delay_ms: u64,
+    /// Whether the run stopped on the first failure.
+    #[serde(default)]
+    pub bail: bool,
+    /// The data file's name, when one was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_file: Option<String>,
+    /// Whether only some requests ran, such as the ones that failed before.
+    #[serde(default)]
+    pub partial: bool,
+    pub results: Vec<RunResult>,
+}
+
+impl RunResult {
+    /// How `ran` went, its history entry `entry`, with secrets masked.
+    pub fn new(ran: &crate::runner::Ran, entry: Option<String>) -> Self {
+        use crate::runner::RanResult;
+        let secrets = sorted_secrets(&ran.secrets);
+        let mask = |text: &str| crate::vars::mask_secrets(text, &secrets, MASK);
+        let (status, error, duration) = match &ran.result {
+            RanResult::Response(exchange) => (
+                Some(exchange.response().status),
+                None,
+                exchange.total_time(),
+            ),
+            RanResult::Skipped => (None, None, Duration::ZERO),
+            RanResult::NotPrepared(message) => (None, Some(mask(message)), Duration::ZERO),
+            RanResult::NotSent(err) => (
+                None,
+                Some(mask(&err.message)),
+                err.hops.iter().map(|h| h.timing.total).sum(),
+            ),
+        };
+        let (assertions_passed, assertions_failed) = ran.assertion_counts();
+        Self {
+            iteration: ran.iteration,
+            path: slash_path(&ran.file),
+            name: ran.name.clone(),
+            method: ran.method.clone(),
+            verdict: ran.verdict(),
+            status,
+            error,
+            duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+            tests_passed: ran.report.passed(),
+            tests_failed: ran.report.failed(),
+            assertions_passed,
+            assertions_failed,
+            entry,
+        }
+    }
+}
+
+/// A path relative to the collection, with `/` between folders.
+fn slash_path(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn millis_since_1970(time: SystemTime) -> u64 {
+    u64::try_from(
+        time.duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+/// How one request of a run went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunResult {
+    /// The round, counted from 0.
+    pub iteration: usize,
+    /// The request's file, relative to the collection, with `/`.
+    pub path: String,
+    pub name: String,
+    pub method: String,
+    pub verdict: crate::runner::Verdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// Why no response came, or why the request wasn't sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub tests_passed: usize,
+    #[serde(default)]
+    pub tests_failed: usize,
+    #[serde(default)]
+    pub assertions_passed: usize,
+    #[serde(default)]
+    pub assertions_failed: usize,
+    /// The history entry of the send, when it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
 
 /// The history of one collection.
@@ -169,6 +352,107 @@ impl Store {
 
     fn entry_path(&self, id: &str) -> PathBuf {
         self.dir.join("entries").join(format!("{id}.json"))
+    }
+
+    fn runs_index(&self) -> PathBuf {
+        self.dir.join("runs.jsonl")
+    }
+
+    fn run_path(&self, id: &str) -> PathBuf {
+        self.dir.join("runs").join(format!("{id}.json"))
+    }
+
+    /// An id for a run starting now, to give its sends before the run is
+    /// kept with [`Store::add_run`].
+    pub fn new_run_id() -> String {
+        new_id(now_ms())
+    }
+
+    /// Keeps a finished run. Its sends are kept on their own, with
+    /// [`Record::run`] naming it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the files can't be written.
+    pub fn add_run(&self, run: &RunRecord, root: &Path) -> io::Result<()> {
+        fs::create_dir_all(self.dir.join("runs"))?;
+        let marker = self.dir.join("collection");
+        if !marker.exists() {
+            fs::write(&marker, format!("{}\n", root.display()))?;
+        }
+        let text = serde_json::to_string(run).map_err(io::Error::other)?;
+        write_atomically(&self.run_path(&run.summary.id), &text)?;
+        let mut line = serde_json::to_string(&run.summary).map_err(io::Error::other)?;
+        line.push('\n');
+        let mut index = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(self.runs_index())?;
+        if ends_mid_line(&mut index)? {
+            line.insert(0, '\n');
+        }
+        index.write_all(line.as_bytes())
+    }
+
+    /// The runs kept, newest first. Lines that can't be read are skipped.
+    pub fn runs(&self) -> Vec<RunSummary> {
+        let mut list = self.read_runs();
+        list.reverse();
+        list
+    }
+
+    fn read_runs(&self) -> Vec<RunSummary> {
+        let Ok(file) = fs::File::open(self.runs_index()) else {
+            return Vec::new();
+        };
+        BufReader::new(file)
+            .lines()
+            .map_while(Result::ok)
+            .filter_map(|line| serde_json::from_str::<RunSummary>(&line).ok())
+            .collect()
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the run is gone or can't be read.
+    pub fn load_run(&self, id: &str) -> io::Result<RunRecord> {
+        let text = fs::read_to_string(self.run_path(id))?;
+        serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    /// Forgets a run and every send it made.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the indexes can't be rewritten.
+    pub fn remove_run(&self, id: &str) -> io::Result<()> {
+        let (gone, kept): (Vec<Summary>, Vec<Summary>) = self
+            .read_index()
+            .into_iter()
+            .partition(|s| s.run.as_deref() == Some(id));
+        if !gone.is_empty() {
+            self.write_index(&kept)?;
+            for summary in &gone {
+                remove_if_there(&self.entry_path(&summary.id))?;
+            }
+        }
+        let runs: Vec<RunSummary> = self
+            .read_runs()
+            .into_iter()
+            .filter(|r| r.id != id)
+            .collect();
+        self.write_runs(&runs)?;
+        remove_if_there(&self.run_path(id))
+    }
+
+    fn write_runs(&self, runs: &[RunSummary]) -> io::Result<()> {
+        let mut text = String::new();
+        for run in runs {
+            text.push_str(&serde_json::to_string(run).map_err(io::Error::other)?);
+            text.push('\n');
+        }
+        write_atomically(&self.runs_index(), &text)
     }
 
     /// Keeps a send, then drops the oldest entries over the limits.
@@ -295,6 +579,18 @@ impl Store {
         for old in &summaries[..drop] {
             remove_if_there(&self.entry_path(&old.id))?;
         }
+        // Runs go with the sends they made: those that started before the
+        // oldest send kept.
+        let oldest = summaries[drop].time;
+        let runs = self.read_runs();
+        if runs.iter().any(|r| r.time < oldest) {
+            let (old, kept): (Vec<RunSummary>, Vec<RunSummary>) =
+                runs.into_iter().partition(|r| r.time < oldest);
+            self.write_runs(&kept)?;
+            for run in &old {
+                remove_if_there(&self.run_path(&run.id))?;
+            }
+        }
         Ok(())
     }
 }
@@ -325,7 +621,7 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
             .as_millis(),
     )
     .unwrap_or(u64::MAX);
-    let id = format!("{time:013}-{}", crate::auth::random_hex(6));
+    let id = new_id(time);
     let mask = Masker {
         secrets: sorted_secrets(record.secrets),
         limit: limits.body,
@@ -380,12 +676,7 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
         summary: Summary {
             id,
             time,
-            path: record
-                .path
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/"),
+            path: slash_path(record.path),
             name: record.request.name.clone(),
             method,
             url: first_url,
@@ -395,6 +686,7 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
             size,
             environment: record.environment.map(str::to_owned),
             bytes: 0,
+            run: record.run.map(str::to_owned),
         },
         request: mask.text(&crate::butter::write::request(record.request)),
         outcome,
@@ -405,6 +697,15 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
             .map(|r| r.masked(&mask.secrets, MASK)),
         shortened,
     }
+}
+
+/// An id that is unique and sorts by `time`, in milliseconds since 1970.
+fn new_id(time: u64) -> String {
+    format!("{time:013}-{}", crate::auth::random_hex(6))
+}
+
+fn now_ms() -> u64 {
+    millis_since_1970(SystemTime::now())
 }
 
 fn sorted_secrets(secrets: &[String]) -> Vec<String> {

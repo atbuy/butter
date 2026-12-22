@@ -27,9 +27,9 @@ use crate::actions::{
     self, ChooseEnvironment, CloseTab, CollectionSettings, ConvertCollection, CopyAsCurl,
     CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance, EditEnvironments, ExportCollection,
     FocusUrl, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest,
-    NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab, SaveRequest,
-    SendRequest, ShowGitPanel, ShowHistory, ShowRequests, ToggleCopySecrets, ToggleCopyVariables,
-    ToggleHistory, ToggleSidebar,
+    NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab, RunCollection,
+    SaveRequest, SendRequest, ShowGitPanel, ShowHistory, ShowRequests, ToggleCopySecrets,
+    ToggleCopyVariables, ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -574,6 +574,11 @@ impl Workspace {
                 self.with_editor(cx, |editor, cx| editor.open_settings(dir, window, cx));
             }
             SidebarEvent::Export(path) => self.export(Some(path.clone()), window, cx),
+            SidebarEvent::Run(path) => {
+                self.with_editor(cx, |editor, cx| {
+                    editor.open_runner(path, window, cx);
+                });
+            }
             SidebarEvent::GitHistory(path) => self.git_history(Some(path.clone()), window, cx),
             SidebarEvent::CopyAs { path, language } => {
                 self.copy_as(*language, Some(path.clone()), window, cx);
@@ -591,6 +596,9 @@ impl Workspace {
         match event {
             HistoryListEvent::Open(id) => {
                 self.with_editor(cx, |editor, cx| editor.open_history(id, window, cx));
+            }
+            HistoryListEvent::OpenRun(id) => {
+                self.with_editor(cx, |editor, cx| editor.open_past_run(id, window, cx));
             }
             HistoryListEvent::Restore(id) => self.restore(id.clone(), window, cx),
         }
@@ -698,6 +706,21 @@ impl Workspace {
     }
 
     /// Runs `f` on the open collection's editor, if there is one.
+    /// Starts the run shown, or opens the collection's runner.
+    fn run_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, |editor, cx| {
+            if let Some(view) = editor.active_runner().cloned() {
+                view.update(cx, |view, cx| {
+                    if !view.is_running() {
+                        view.request_start(window, cx);
+                    }
+                });
+            } else {
+                editor.open_runner(Path::new(""), window, cx);
+            }
+        });
+    }
+
     fn with_editor(
         &self,
         cx: &mut Context<Self>,
@@ -1885,6 +1908,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowGitPanel, window, cx| {
                 this.git_panel(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunCollection, window, cx| {
+                this.run_collection(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CopyAsCurl, window, cx| {
                 this.copy_as(Language::Curl, None, window, cx);

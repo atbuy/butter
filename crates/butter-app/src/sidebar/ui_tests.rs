@@ -57,6 +57,9 @@ impl Harness {
                 SidebarEvent::Export(path) => {
                     this.events.push(format!("export {}", path.display()));
                 }
+                SidebarEvent::Run(path) => {
+                    this.events.push(format!("run {}", path.display()));
+                }
                 SidebarEvent::GitHistory(path) => {
                     this.events.push(format!("git history {}", path.display()));
                 }
@@ -477,6 +480,26 @@ fn folders_open_their_settings(cx: &mut TestAppContext) {
     cx.dispatch_action(crate::actions::FolderSettings);
     cx.run_until_parked();
     assert_eq!(f.events(cx), ["settings orders"]);
+}
+
+#[gpui::test]
+fn ctrl_shift_enter_runs_the_folder_or_the_request_s_folder(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down down down");
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("orders")));
+    cx.simulate_keystrokes("ctrl-shift-enter");
+    cx.run_until_parked();
+    assert_eq!(f.events(cx), ["run orders"]);
+    // On a request, its folder runs.
+    cx.simulate_keystrokes("down down");
+    let request = f.selected(cx).unwrap();
+    cx.dispatch_action(crate::actions::RunFolder);
+    cx.run_until_parked();
+    let folder = request.parent().unwrap().display().to_string();
+    assert_eq!(
+        f.events(cx),
+        ["run orders".to_owned(), format!("run {folder}")]
+    );
 }
 
 #[gpui::test]

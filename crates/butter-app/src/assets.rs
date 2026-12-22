@@ -57,6 +57,39 @@ const FILES: &[(&str, &[u8])] = &[
         "icons/trash.svg",
         include_bytes!("../assets/icons/trash.svg"),
     ),
+    ("icons/play.svg", include_bytes!("../assets/icons/play.svg")),
+    (
+        "icons/square.svg",
+        include_bytes!("../assets/icons/square.svg"),
+    ),
+    (
+        "icons/circle-check.svg",
+        include_bytes!("../assets/icons/circle-check.svg"),
+    ),
+    (
+        "icons/circle-x.svg",
+        include_bytes!("../assets/icons/circle-x.svg"),
+    ),
+    (
+        "icons/circle-minus.svg",
+        include_bytes!("../assets/icons/circle-minus.svg"),
+    ),
+    (
+        "icons/circle-dashed.svg",
+        include_bytes!("../assets/icons/circle-dashed.svg"),
+    ),
+    (
+        "icons/loader-circle.svg",
+        include_bytes!("../assets/icons/loader-circle.svg"),
+    ),
+    (
+        "icons/file-spreadsheet.svg",
+        include_bytes!("../assets/icons/file-spreadsheet.svg"),
+    ),
+    (
+        "icons/list-restart.svg",
+        include_bytes!("../assets/icons/list-restart.svg"),
+    ),
     (
         "icons/history.svg",
         include_bytes!("../assets/icons/history.svg"),

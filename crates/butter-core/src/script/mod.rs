@@ -134,6 +134,18 @@ pub struct Info {
     pub collection_dir: PathBuf,
     /// The selected environment.
     pub environment: Option<String>,
+    /// Where a collection run is, when the request is sent by one.
+    pub iteration: Option<IterationInfo>,
+}
+
+/// Which round of a collection run a request is sent in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IterationInfo {
+    /// Counted from 0.
+    pub index: usize,
+    pub count: usize,
+    /// The data file's row for this round, in the file's column order.
+    pub data: Vec<(String, String)>,
 }
 
 /// What the scripts of one run start from.
@@ -688,6 +700,11 @@ fn input_json(input: &Input<'_>) -> String {
             "collectionDir": input.info.collection_dir.display().to_string(),
             "environment": input.info.environment,
         },
+        "iteration": input.info.iteration.as_ref().map(|i| serde_json::json!({
+            "index": i.index,
+            "count": i.count,
+            "data": i.data.iter().map(|(n, v)| (n.clone(), Json::String(v.clone()))).collect::<serde_json::Map<_, _>>(),
+        })),
     })
     .to_string()
 }

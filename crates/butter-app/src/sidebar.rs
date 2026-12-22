@@ -31,8 +31,8 @@ use gpui_component::{
 
 use crate::actions::{
     self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, ExportFolder, FolderSettings,
-    GitHistory, ImportFile, NewFolder, NewRequest, RenameItem, RevealItem, SelectFirst, SelectLast,
-    SelectNext, SelectPrevious, ToggleFolder,
+    GitHistory, ImportFile, NewFolder, NewRequest, RenameItem, RevealItem, RunCollection,
+    RunFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious, ToggleFolder,
 };
 use crate::theme::{self, Colors};
 
@@ -57,6 +57,8 @@ pub enum SidebarEvent {
     OpenSettings(PathBuf),
     /// Export this folder to another format.
     Export(PathBuf),
+    /// Open the runner of this folder; empty for the collection.
+    Run(PathBuf),
     /// Show the Git history of this request.
     GitHistory(PathBuf),
     /// Copy this request as code.
@@ -644,6 +646,22 @@ impl Sidebar {
         }
     }
 
+    /// Opens the runner of the selected folder, or of the folder the
+    /// selected request is in.
+    fn on_run_folder(&mut self, _: &RunFolder, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected_row() else {
+            cx.emit(SidebarEvent::Run(PathBuf::new()));
+            return;
+        };
+        let row = &self.rows[ix];
+        let folder = if row.kind == RowKind::Folder {
+            row.path.clone()
+        } else {
+            row.path.parent().map_or_default(Path::to_path_buf)
+        };
+        cx.emit(SidebarEvent::Run(folder));
+    }
+
     /// Copies the selected request as code, if a request is selected.
     fn copy_as(&mut self, language: butter_core::snippet::Language, cx: &mut Context<Self>) {
         let Some(ix) = self.selected_row() else {
@@ -1001,6 +1019,20 @@ impl Sidebar {
                         window.dispatch_action(Box::new(NewFolder), cx);
                     }),
             )
+            .child(
+                Button::new("run-collection")
+                    .ghost()
+                    .small()
+                    .icon(Icon::empty().path("icons/play.svg"))
+                    .tooltip_with_action(
+                        "Run the collection",
+                        &RunCollection,
+                        Some(actions::WORKSPACE),
+                    )
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(RunCollection), cx);
+                    }),
+            )
             .text_color(theme.foreground)
     }
 
@@ -1233,6 +1265,11 @@ fn row_menu(
         .separator();
     let menu = if kind == RowKind::Folder {
         menu.item(
+            PopupMenuItem::new("Run")
+                .icon(Icon::empty().path("icons/play.svg"))
+                .action(Box::new(RunFolder)),
+        )
+        .item(
             PopupMenuItem::new("Settings")
                 .icon(Icon::empty().path("icons/settings-2.svg"))
                 .action(Box::new(FolderSettings)),
@@ -1445,6 +1482,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::on_reveal))
             .on_action(cx.listener(Self::on_folder_settings))
             .on_action(cx.listener(Self::on_export_folder))
+            .on_action(cx.listener(Self::on_run_folder))
             .on_action(cx.listener(Self::on_git_history))
             .on_action(cx.listener(|this, _: &crate::actions::CopyAsCurl, _, cx| {
                 this.copy_as(butter_core::snippet::Language::Curl, cx);

@@ -96,6 +96,7 @@ fn input(phase: Phase, response: Option<&Response>) -> Input<'_> {
             collection_name: "Shop".into(),
             collection_dir: PathBuf::from("/c"),
             environment: Some("local".into()),
+            iteration: None,
         },
     }
 }

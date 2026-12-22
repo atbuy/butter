@@ -30,8 +30,9 @@ use crate::actions::{
     EditEnvironments, ExpandOrChild, ExportCollection, FindInText, FindNext, FindPrevious,
     FocusUrl, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder,
     NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem,
-    ReopenClosedTab, SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext,
-    SelectPrevious, SendRequest, ShowGitPanel, ToggleFolder, ToggleHistory, ToggleSidebar,
+    ReopenClosedTab, RunCollection, RunFolder, SaveRequest, SelectAllText, SelectFirst, SelectLast,
+    SelectNext, SelectPrevious, SendRequest, ShowGitPanel, ToggleFolder, ToggleHistory,
+    ToggleSidebar,
 };
 use crate::paths;
 use crate::settings::SettingsError;
@@ -213,6 +214,22 @@ pub const COMMANDS: &[Command] = &[
         ["ctrl-enter"]
     ),
     command!(
+        "runCollection",
+        "Run the collection, or the run shown",
+        Requests,
+        Window,
+        RunCollection,
+        ["ctrl-shift-enter"]
+    ),
+    command!(
+        "runFolder",
+        "Run the selected folder",
+        Requests,
+        Tree,
+        RunFolder,
+        ["ctrl-shift-enter"]
+    ),
+    command!(
         "saveRequest",
         "Save",
         Requests,
@@ -381,6 +398,10 @@ fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("right", ExpandOrChild, Some(actions::SIDEBAR)),
         KeyBinding::new("enter", ToggleFolder, Some(actions::SIDEBAR)),
         KeyBinding::new("space", ToggleFolder, Some(actions::SIDEBAR)),
+        KeyBinding::new("up", SelectPrevious, Some(actions::RUNNER)),
+        KeyBinding::new("down", SelectNext, Some(actions::RUNNER)),
+        KeyBinding::new("home", SelectFirst, Some(actions::RUNNER)),
+        KeyBinding::new("end", SelectLast, Some(actions::RUNNER)),
     ]
 }
 

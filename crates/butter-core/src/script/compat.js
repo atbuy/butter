@@ -5,6 +5,9 @@
 // imported collections. They all work on the same request, response and
 // variables as Butter's own API.
 
+// The data file's row a collection run is on, when there is one.
+const rowData = input.iteration?.data ?? {};
+
 function nextRequest(name) {
   if (name === null) call('control', 'stop');
   else call('control', 'next', String(name));
@@ -170,12 +173,17 @@ const pm = {
   variables: scope('any', 'runtime'),
   // There is no global layer: globals are runtime variables.
   globals: scope('runtime', 'runtime'),
-  iterationData: { get: () => undefined, has: () => false, toObject: () => ({}) },
+  iterationData: {
+    get: (name) => (hasOwn(rowData, name) ? rowData[name] : undefined),
+    has: (name) => hasOwn(rowData, name),
+    toObject: () => ({ ...rowData }),
+    toJSON: () => ({ ...rowData }),
+  },
   info: {
     requestName: request.name,
     eventName: input.phase === 'pre-request' ? 'prerequest' : 'test',
-    iteration: 0,
-    iterationCount: 1,
+    iteration: input.iteration?.index ?? 0,
+    iterationCount: input.iteration?.count ?? 1,
   },
   request: pmRequest,
   response: pmResponse,
