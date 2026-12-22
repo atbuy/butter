@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::{Collection, Folder, Node};
+use butter_core::dynamic;
 use butter_core::model::{Defaults, KeyValue, Request};
 use butter_core::vars::{dotenv, placeholders};
 use gpui::{App, HighlightStyle, Hsla, SharedString, UnderlineStyle, px};
@@ -35,6 +36,21 @@ pub struct Definition {
     pub value: Option<String>,
     /// `false` for an environment that isn't chosen: shown, but not used.
     pub active: bool,
+    /// A dynamic value such as `$uuid`, made new each send; `source` says
+    /// what it gives.
+    pub dynamic: bool,
+}
+
+impl Definition {
+    /// The value for menus and hovers: the value, or when it isn't known
+    /// yet, why not.
+    pub fn shown_value(&self) -> String {
+        match &self.value {
+            Some(value) => short_value(value),
+            None if self.dynamic => "new each send".to_owned(),
+            None => "set while running".to_owned(),
+        }
+    }
 }
 
 /// What a collection contributes to every request in it. Made once per
@@ -243,6 +259,7 @@ impl VarScope {
                 source,
                 value,
                 active,
+                dynamic: false,
             });
         };
         let collection = &shared.collection;
@@ -346,9 +363,20 @@ impl VarScope {
                 source: source.into(),
                 value: Some(MASK.to_owned()),
                 active: true,
+                dynamic: false,
             }];
         }
-        self.vars.get(name).cloned().unwrap_or_default()
+        if let Some(defs) = self.vars.get(name) {
+            return defs.clone();
+        }
+        dynamic::find(name).map_or_else(Vec::new, |d| {
+            vec![Definition {
+                source: d.description.into(),
+                value: None,
+                active: true,
+                dynamic: true,
+            }]
+        })
     }
 
     /// `text` with each placeholder whose value is known put in, for
@@ -385,7 +413,15 @@ impl VarScope {
             .dotenv
             .iter()
             .map(|n| format!("{PROCESS_ENV}{n}"));
-        let names: Vec<String> = self.vars.keys().cloned().chain(dotenv).collect();
+        // Dynamic values come last, after the collection's own names.
+        let dynamic = dynamic::ALL.iter().map(|d| d.name.to_owned());
+        let names: Vec<String> = self
+            .vars
+            .keys()
+            .cloned()
+            .chain(dotenv)
+            .chain(dynamic)
+            .collect();
         let mut starts = Vec::new();
         let mut contains = Vec::new();
         let mut seen = HashSet::new();
@@ -479,10 +515,10 @@ pub fn hover_markdown(name: &str, scope: &VarScope) -> String {
     }
     let used = winner(&defs);
     for def in &defs {
-        let value = def.value.as_deref().map_or_else(
-            || "set while running".to_owned(),
-            |v| format!("`{}`", short_value(v)),
-        );
+        let value = match &def.value {
+            Some(v) => format!("`{}`", short_value(v)),
+            None => def.shown_value(),
+        };
         let note =
             if def.active && def.value.is_some() && used.is_some_and(|w| !std::ptr::eq(w, def)) {
                 " (overridden)"
@@ -629,6 +665,35 @@ mod tests {
         let names: Vec<String> = scope.complete("p").into_iter().map(|(n, _)| n).collect();
         assert_eq!(&names[..2], ["pageSize", "password"]);
         assert!(names[2..].contains(&"apiVersion".to_owned()));
+    }
+
+    #[test]
+    fn dynamic_values_are_known_and_completed_with_what_they_give() {
+        let (vars, collection) = shop();
+        let health = request(&collection, "health.butter");
+        let scope = VarScope::new(
+            vars,
+            Path::new("health.butter"),
+            &health,
+            Some("local"),
+            &BTreeMap::new(),
+        );
+        assert!(scope.is_known("$uuid"));
+        assert!(!scope.is_known("$nope"));
+        let found = scope.complete("$uu");
+        let (name, def) = &found[0];
+        assert_eq!(name, "$uuid");
+        assert_eq!(def.shown_value(), "new each send");
+        assert_eq!(def.source.as_ref(), "A random UUID (version 4)");
+        // The collection's own names come before them.
+        let names: Vec<String> = scope.complete("a").into_iter().map(|(n, _)| n).collect();
+        let first_dynamic = names.iter().position(|n| n.starts_with('$')).unwrap();
+        assert!(names[first_dynamic..].iter().all(|n| n.starts_with('$')));
+        assert!(first_dynamic > 0);
+        assert_eq!(
+            hover_markdown("$timestamp", &scope),
+            "**$timestamp**\n\n- The Unix time now, in seconds: new each send\n"
+        );
     }
 
     #[test]

@@ -1148,6 +1148,35 @@ fn missing_variables_are_listed_with_the_response(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dynamic_values_are_sent_and_shown_in_the_timeline(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply("{}")));
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    f.show(HEALTH, true, cx);
+    f.set_url(&format!("http://127.0.0.1:{}/health", server.port), cx);
+    f.section(Section::Headers, cx);
+    f.type_in_table(2, 0, false, "X-Request-Id", cx);
+    f.type_in_table(2, 0, true, "{{$uuid}}", cx);
+    let view = f.view(cx);
+    view.update_in(cx, |v, _, cx| v.send(cx));
+    f.wait_for_response(cx);
+
+    let response = f.response(cx);
+    let timeline = cx.read_entity(&response, |r, cx| r.lines(View::Timeline, cx));
+    let line = timeline
+        .iter()
+        .find(|l| l.starts_with("$uuid "))
+        .unwrap_or_else(|| panic!("{timeline:?}"));
+    let id = &line["$uuid ".len()..];
+    assert_eq!(id.len(), 36);
+    let head = server.requests.lock().unwrap()[0].clone();
+    assert!(head.contains(&format!("X-Request-Id: {id}\r\n")), "{head}");
+    // The editor keeps the placeholder, for a new value next time.
+    assert_eq!(f.draft(cx).headers[0].value, "{{$uuid}}");
+}
+
+#[gpui::test]
 fn scripts_run_around_a_send_and_what_they_set_is_kept(cx: &mut TestAppContext) {
     let server = serve(|_| Some(json_reply(r#"{"id":7}"#)));
     let (f, cx) = open(TabMode::Tabs, cx);

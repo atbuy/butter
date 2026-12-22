@@ -245,11 +245,7 @@ impl VarInput {
             .map(|(name, def)| Suggestion {
                 insert: format!("{name}}}}}"),
                 label: name.into(),
-                detail: Some(
-                    def.value
-                        .as_deref()
-                        .map_or_else(|| "set while running".into(), |v| short_value(v).into()),
-                ),
+                detail: Some(def.shown_value().into()),
                 note: Some(def.source),
             })
             .collect();
@@ -519,7 +515,7 @@ impl VarInput {
                             .child(short_value(value)),
                         None => div()
                             .text_color(colors.text_secondary)
-                            .child("set while running"),
+                            .child(def.shown_value()),
                     })
             }))
     }

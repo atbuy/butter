@@ -481,6 +481,12 @@ Scripts and tests:
   saved to the environment's file. Scripts can also stop the run or choose
   the request that runs next. Python scripts don't run yet.
 
+Dynamic values:
+  {{$uuid}}, {{$timestamp}}, {{$isoTimestamp}}, {{$randomInt}},
+  {{$randomEmail}} and others are made new wherever they appear, each send.
+  A variable with the same name is used instead. --timeline and JSON output
+  list the values each request was sent with.
+
 Authentication:
   Each request uses its own auth, or its folder's or collection's.
   Basic, Bearer, API key  set a header or a query parameter
@@ -555,7 +561,7 @@ struct RunArgs {
     #[arg(long)]
     raw: bool,
 
-    /// Print every hop with its timing and connection
+    /// Print every hop with its timing, and the dynamic values sent
     #[arg(long)]
     timeline: bool,
 

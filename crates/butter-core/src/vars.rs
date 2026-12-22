@@ -12,6 +12,10 @@
 //! `{{process.env.NAME}}` reads the collection's `.env` file, falling back to
 //! the environment Butter was started in.
 //!
+//! `{{$uuid}}`, `{{$timestamp}}` and the other [dynamic values](crate::dynamic)
+//! are made new each time they are filled in, unless a variable has that
+//! name. The values made are listed in [`Resolved::generated`].
+//!
 //! A variable's value may itself contain placeholders; they are resolved too.
 //!
 //! ```
@@ -175,6 +179,8 @@ pub struct Resolved {
     pub issues: Vec<Issue>,
     /// The secret values that went into `text`, so they can be hidden.
     pub secrets: Vec<String>,
+    /// The dynamic values made, name (with its `$`) and value, in order.
+    pub generated: Vec<(String, String)>,
 }
 
 impl Resolved {
@@ -309,6 +315,10 @@ impl Variables {
             return value;
         }
         let Some((value, _)) = self.get(name) else {
+            if let Some(value) = crate::dynamic::generate(name) {
+                out.generated.push((name.to_owned(), value.clone()));
+                return Some(value);
+            }
             note(out, Issue::Missing(name.to_owned()));
             return None;
         };

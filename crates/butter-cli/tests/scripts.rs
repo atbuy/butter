@@ -386,3 +386,55 @@ fn assertions_decide_whether_a_request_passed_even_for_a_404() {
     assert_eq!(assertions[0]["passed"], true);
     assert_eq!(json["summary"]["assertions"]["passed"], 3);
 }
+
+#[test]
+fn dynamic_values_are_sent_and_listed() {
+    let base = server();
+    let dir = tempfile::tempdir().unwrap();
+    write_files(
+        dir.path(),
+        &[
+            (
+                "collection.butter",
+                "format = 1\nname = \"Dynamic\"\n".to_owned(),
+            ),
+            (
+                "make.butter",
+                format!(
+                    "name = \"Make\"\nmethod = \"GET\"\nurl = \"{base}/items/{{{{$randomInt}}}}\"\nheaders = [\n  {{ name = \"X-Id\", value = \"{{{{$uuid}}}}\" }},\n]\nassertions = [\n  {{ check = \"res.body.headers.x-id\", expect = \"matches ^[0-9a-f-]{{36}}$\" }},\n]\n"
+                ),
+            ),
+        ],
+    );
+    let output = butter(dir.path(), &["run", "make.butter", "--output", "json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let request = &json["requests"][0];
+    let generated = request["generated"].as_array().unwrap();
+    assert_eq!(generated[0]["name"], "$randomInt");
+    assert_eq!(generated[1]["name"], "$uuid");
+    let id = generated[1]["value"].as_str().unwrap();
+    assert_eq!(request["response"]["status"], 200);
+    assert!(request["scripts"].get("generated").is_none());
+    // The server echoed the header: the value listed is the one sent.
+    assert_eq!(
+        request["scripts"]["assertions"][0]["actual"],
+        format!("\"{id}\"")
+    );
+    let url = request["url"].as_str().unwrap();
+    assert!(
+        url.ends_with(&format!(
+            "/items/{}",
+            generated[0]["value"].as_str().unwrap()
+        )),
+        "{url}"
+    );
+
+    let output = butter(
+        dir.path(),
+        &["run", "make.butter", "--timeline", "--color", "never"],
+    );
+    let out = stdout(&output);
+    assert!(out.contains("  $uuid "), "{out}");
+    assert!(out.contains("  $randomInt "), "{out}");
+}

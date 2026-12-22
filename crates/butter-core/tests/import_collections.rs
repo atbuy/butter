@@ -319,7 +319,6 @@ fn a_collection_files_report() {
     assert_eq!(
         report(&import),
         [
-            r#"not imported: {{$guid}} is a built-in value Butter doesn't fill in; it is kept as written. ["Users / Create user"]"#,
             r#"not imported: The file part thumb has no file chosen, so it sends nothing. ["Users / Upload avatar"]"#,
             r#"not imported: Hawk auth isn't supported: its settings are kept, but requests using it won't send until it is. ["Signed"]"#,
             r#"not imported: The method PURGE can't be sent by Butter; the request was imported as GET. ["Purge"]"#,

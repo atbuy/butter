@@ -86,7 +86,8 @@ pub(super) fn tidy_content_type(
 }
 
 /// Makes the request consistent once its parts are in: GraphQL bodies make
-/// a GraphQL request, and built-in random values are pointed out.
+/// a GraphQL request, and built-in values Butter doesn't make are pointed
+/// out.
 pub(super) fn finish(request: &mut Request, report: &mut Report, at: &str) {
     if matches!(request.body, Body::GraphQl { .. }) {
         request.kind = RequestKind::GraphQl;
@@ -95,19 +96,15 @@ pub(super) fn finish(request: &mut Request, report: &mut Report, at: &str) {
     note_dynamic(&request_strings(request), report, at);
 }
 
-/// Notes built-in values written as `{{$name}}`, which Butter doesn't fill.
+/// Notes built-in values written as `{{$name}}` that aren't among Butter's
+/// [dynamic values](crate::dynamic), so stay as written.
 pub(super) fn note_dynamic(texts: &[&str], report: &mut Report, at: &str) {
     let mut found: Vec<String> = Vec::new();
-    for text in texts {
-        let mut rest = *text;
-        while let Some(start) = rest.find("{{$") {
-            let after = &rest[start + 2..];
-            let Some(end) = after.find("}}") else { break };
-            let name = after[..end].trim();
-            if !found.iter().any(|f| f == name) {
-                found.push(name.to_owned());
-            }
-            rest = &after[end..];
+    for placeholder in texts.iter().flat_map(|t| crate::vars::placeholders(t)) {
+        let name = placeholder.name;
+        if name.starts_with('$') && crate::dynamic::find(&name).is_none() && !found.contains(&name)
+        {
+            found.push(name);
         }
     }
     for name in found {
@@ -245,10 +242,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn built_in_values_are_noted_once_each() {
+    fn unknown_built_in_values_are_noted_once_each() {
         let mut report = Report::default();
         note_dynamic(
-            &["{{$guid}}-{{$timestamp}}", "{{ $guid }}", "{{plain}}"],
+            &[
+                "{{$guid}}-{{$timestamp}}",
+                "{{$randomBankAccount}} {{ $randomJobTitle }}",
+                "{{ $randomBankAccount }}",
+                "{{plain}}",
+            ],
             &mut report,
             "R",
         );
@@ -256,8 +258,8 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "{{$guid}} is a built-in value Butter doesn't fill in; it is kept as written.",
-                "{{$timestamp}} is a built-in value Butter doesn't fill in; it is kept as written."
+                "{{$randomBankAccount}} is a built-in value Butter doesn't fill in; it is kept as written.",
+                "{{$randomJobTitle}} is a built-in value Butter doesn't fill in; it is kept as written."
             ]
         );
     }

@@ -28,6 +28,9 @@ pub struct Prepared {
     pub issues: Vec<Issue>,
     /// Secret values in the request, in every form they appear in.
     pub secrets: Vec<String>,
+    /// The dynamic values made for it, such as `$uuid`, with their values,
+    /// in the order they were filled in.
+    pub generated: Vec<(String, String)>,
 }
 
 /// Why a request can't be prepared.
@@ -142,6 +145,7 @@ fn prepare_with(
         vars,
         issues: Vec::new(),
         secrets: Vec::new(),
+        generated: Vec::new(),
     };
 
     let url = out.fill(&request.url);
@@ -200,6 +204,7 @@ fn prepare_with(
         request: http,
         issues: out.issues,
         secrets: with_encoded_forms(out.secrets),
+        generated: out.generated,
     })
 }
 
@@ -241,6 +246,7 @@ struct Filler<'a> {
     vars: &'a Variables,
     issues: Vec<Issue>,
     secrets: Vec<String>,
+    generated: Vec<(String, String)>,
 }
 
 impl Filler<'_> {
@@ -249,7 +255,9 @@ impl Filler<'_> {
             text,
             issues,
             secrets,
+            generated,
         } = self.vars.resolve(text);
+        self.generated.extend(generated);
         for issue in issues {
             if !self.issues.contains(&issue) {
                 self.issues.push(issue);

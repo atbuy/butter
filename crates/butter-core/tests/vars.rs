@@ -245,3 +245,25 @@ fn the_placeholder_being_typed_is_found_at_the_caret() {
     assert_eq!(at("{{a}}|"), None);
     assert_eq!(at("é{{é|"), Some(("é".into(), "é".into())));
 }
+
+#[test]
+fn dynamic_values_are_new_each_time_and_a_variable_of_that_name_wins() {
+    let mut vars = Variables::new();
+    vars.push(Layer::new(Source::Collection).with("id", "{{$uuid}}"));
+    let resolved = vars.resolve("{{$uuid}} {{id}} {{$timestamp}} {{$nope}}");
+    let parts: Vec<&str> = resolved.text.split(' ').collect();
+    assert_eq!(parts[0].len(), 36);
+    assert_eq!(parts[1].len(), 36);
+    assert_ne!(parts[0], parts[1]);
+    assert!(parts[2].parse::<u64>().is_ok());
+    assert_eq!(parts[3], "{{$nope}}");
+    assert_eq!(resolved.missing(), ["$nope"]);
+    let names: Vec<&str> = resolved.generated.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["$uuid", "$uuid", "$timestamp"]);
+    assert_eq!(resolved.generated[0].1, parts[0]);
+
+    vars.push(Layer::new(Source::Request).with("$uuid", "fixed"));
+    let resolved = vars.resolve("{{$uuid}}");
+    assert_eq!(resolved.text, "fixed");
+    assert_eq!(resolved.generated, Vec::<(String, String)>::new());
+}

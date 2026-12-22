@@ -248,6 +248,10 @@ pub struct PhaseRun {
 /// What one send's scripts did, kept with the send.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
+    /// The dynamic values made for the request, such as `$uuid`, with the
+    /// values sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated: Vec<(String, String)>,
     /// Post-response variables that got a value, in the order set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub captured: Vec<(String, String)>,
@@ -574,6 +578,7 @@ impl Send<'_> {
                 prepared.secrets.push(secret);
             }
         }
+        report.generated.clone_from(&prepared.generated);
         Ok(Ready {
             prepared,
             request,

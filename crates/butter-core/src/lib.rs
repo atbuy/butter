@@ -11,6 +11,7 @@ pub mod butter;
 pub mod capture;
 pub mod collection;
 pub mod cookies;
+pub mod dynamic;
 pub mod export;
 pub mod git;
 pub mod history;

@@ -562,9 +562,14 @@ impl ResponsePanel {
         let Some(exchange) = self.exchange() else {
             return Vec::new();
         };
-        let logs: Vec<String> = self.report().map_or_else(Vec::new, |r| {
-            r.logs().map(|(_, log)| log.text.clone()).collect()
-        });
+        let report = self.report().unwrap_or_default();
+        let generated = report
+            .generated
+            .iter()
+            .map(|(name, value)| format!("{name} {value}"));
+        let logs: Vec<String> = generated
+            .chain(report.logs().map(|(_, log)| log.text.clone()))
+            .collect();
         let mut rows: Vec<String> = exchange
             .hops
             .iter()
@@ -1148,6 +1153,7 @@ impl ResponsePanel {
     }
 
     fn render_timeline(&self, exchange: &Exchange, cx: &App) -> AnyElement {
+        let generated = self.report().map_or_else(Vec::new, |r| r.generated);
         let logs: Vec<(Phase, butter_core::script::Log)> =
             self.report().map_or_else(Vec::new, |r| {
                 r.logs().map(|(p, l)| (p, l.clone())).collect()
@@ -1177,6 +1183,18 @@ impl ResponsePanel {
                     .children(timeline_timing(exchange.last(), cx))
                     .child(section_title("Connection", cx))
                     .children(timeline_connection(exchange.last(), cx))
+                    .when(!generated.is_empty(), |list| {
+                        list.child(section_title("Dynamic values", cx)).children(
+                            generated.into_iter().map(|(name, value)| {
+                                timeline_row(
+                                    None,
+                                    &name,
+                                    div().font_family("JetBrains Mono").child(value),
+                                    cx,
+                                )
+                            }),
+                        )
+                    })
                     .when(!logs.is_empty(), |list| {
                         list.child(section_title("Logs", cx))
                             .children(timeline_logs(&logs, cx))

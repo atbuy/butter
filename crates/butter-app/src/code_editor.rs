@@ -32,7 +32,7 @@ use lsp_types::{
 
 use crate::actions::{LeaveEditor, RevertEditor, SaveRequest};
 use crate::theme;
-use crate::var_scope::{self, VarScope, short_value};
+use crate::var_scope::{self, VarScope};
 use crate::vim_mode;
 
 pub enum CodeEditorEvent {
@@ -424,11 +424,7 @@ impl CompletionProvider for VarCompletions {
             .into_iter()
             .map(|(name, def)| CompletionItem {
                 kind: Some(CompletionItemKind::VARIABLE),
-                detail: Some(
-                    def.value
-                        .as_deref()
-                        .map_or_else(|| "set while running".to_owned(), short_value),
-                ),
+                detail: Some(def.shown_value()),
                 documentation: Some(Documentation::String(def.source.to_string())),
                 text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                     range,

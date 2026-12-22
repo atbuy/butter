@@ -331,6 +331,10 @@ impl Reporter {
             for (i, hop) in hops.iter().enumerate() {
                 print_hop(i + 1, hop, &indent(depth), &mask);
             }
+            // The dynamic values the request was sent with.
+            for (name, value) in &ran.report.generated {
+                println!("{}  {DIM}{name}{DIM:#} {}", indent(depth), mask(value));
+            }
         }
         if self.show.raw {
             for hop in hops {
@@ -417,8 +421,13 @@ impl Reporter {
             "response": response,
             "error": error,
             "warnings": ran.warnings,
-            "scripts": serde_json::to_value(ran.report.masked(&ran.secrets, MASK))
-                .expect("reports always serialize"),
+            "generated": ran
+                .report
+                .generated
+                .iter()
+                .map(|(name, value)| json!({ "name": name, "value": mask(value) }))
+                .collect::<Vec<_>>(),
+            "scripts": scripts_json(&ran.report.masked(&ran.secrets, MASK)),
             "hops": hops.iter().map(|h| self.hop_json(h, &mask)).collect::<Vec<_>>(),
         })
     }
@@ -462,6 +471,16 @@ impl Reporter {
         }
         value
     }
+}
+
+/// What the scripts did, as JSON. The dynamic values are listed with the
+/// request instead.
+fn scripts_json(report: &Report) -> Value {
+    let mut value = serde_json::to_value(report).expect("reports always serialize");
+    if let Some(object) = value.as_object_mut() {
+        object.remove("generated");
+    }
+    value
 }
 
 fn print_hop(number: usize, hop: &Hop, pad: &str, mask: &dyn Fn(&str) -> String) {

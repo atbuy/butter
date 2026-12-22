@@ -481,3 +481,32 @@ fn a_location_leads_back_to_its_script_or_assertion() {
     );
     assert_eq!(locate(root, &at("api/thing.bru", 2)), None);
 }
+
+#[test]
+fn a_send_keeps_the_dynamic_values_it_made() {
+    let (_dir, collection) = collection(&[(
+        "api/ping.butter",
+        "name = \"Ping\"\nmethod = \"GET\"\nurl = \"{{base}}/ping/{{$randomInt}}\"\nheaders = [\n  { name = \"X-Request-Id\", value = \"{{$uuid}}\" },\n]\n",
+    )]);
+    let store = MemoryStore::new();
+    let cancel = Arc::default();
+    let mut report = Report::default();
+    let ready = with_send(&collection, &store, &cancel, |send| {
+        send.before(&send.scripts(), &mut Memory::new(), &mut report)
+            .unwrap()
+    });
+    let names: Vec<&str> = report.generated.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["$randomInt", "$uuid"]);
+    let request = &ready.prepared.request;
+    assert!(
+        request
+            .url
+            .ends_with(&format!("/ping/{}", report.generated[0].1))
+    );
+    assert!(
+        request
+            .headers
+            .iter()
+            .any(|(n, v)| n == "X-Request-Id" && *v == report.generated[1].1)
+    );
+}
