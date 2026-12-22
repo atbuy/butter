@@ -1592,7 +1592,7 @@ mod tests {
             request: None,
             secrets: vec!["t0ps3cret".into()],
             warnings: Vec::new(),
-            captured: Vec::new(),
+            report: butter_core::sending::Report::default(),
         };
         let panel = cx.new(|_| ResponsePanel::new());
         panel.update(cx, |p, cx| p.set_sent(sent, cx));

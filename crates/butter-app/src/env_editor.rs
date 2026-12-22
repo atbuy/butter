@@ -431,6 +431,10 @@ impl EnvEditor {
                 for (draft, result) in results {
                     match result {
                         Ok(()) => {
+                            // What scripts set in it without saving gives
+                            // way to what was saved here.
+                            this.session
+                                .update(cx, |s, _| s.forget_environment_values(draft.name()));
                             if let Some(ix) = this.position(draft.name()) {
                                 this.drafts[ix].saved = draft.edited;
                             }

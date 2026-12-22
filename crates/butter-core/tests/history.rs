@@ -115,6 +115,7 @@ fn add(store: &Store, root: &Path, outcome: &Result<Exchange, SendError>, secret
                 outcome: outcome.as_ref(),
                 secrets,
                 warnings: &[],
+                scripts: None,
             },
             root,
         )
@@ -259,6 +260,70 @@ fn secrets_never_reach_the_disk() {
         &format!(r#"{{"echo":"{MASK}"}}"#)
     ));
     assert!(!entry.shortened);
+}
+
+#[test]
+fn script_results_are_kept_with_secrets_masked() {
+    use butter_core::script::{Failure, Log, LogLevel, Phase, TestResult};
+    use butter_core::sending::{PhaseRun, Report};
+
+    let s = setup();
+    let store = Store::for_collection(&s.base, &s.root, Limits::default());
+    let secret = "hunter2-very-secret".to_owned();
+    let report = Report {
+        runs: vec![PhaseRun {
+            phase: Phase::Tests,
+            logs: vec![Log {
+                level: LogLevel::Log,
+                text: format!("token {secret}"),
+            }],
+            tests: vec![TestResult {
+                name: "token".into(),
+                failure: Some(Failure {
+                    message: format!("expected '{secret}' to equal 'x'"),
+                    expected: Some("'x'".into()),
+                    actual: Some(format!("'{secret}'")),
+                    location: None,
+                }),
+            }],
+            set: Vec::new(),
+            error: None,
+        }],
+        ..Report::default()
+    };
+    let exchange = Exchange {
+        hops: vec![hop("http://h/a", &[], 200, b"{}", b"{}")],
+    };
+    let request = request("http://h/a");
+    store
+        .add(
+            &Record {
+                path: Path::new("a.butter"),
+                request: &request,
+                environment: None,
+                outcome: Ok(&exchange),
+                secrets: std::slice::from_ref(&secret),
+                warnings: &[],
+                scripts: Some(&report),
+            },
+            &s.root,
+        )
+        .unwrap();
+
+    assert!(!contains(&everything(store.dir()), &secret));
+    let entry = store.load(&store.list()[0].id).unwrap();
+    let kept = entry.scripts.expect("the scripts' results are kept");
+    assert_eq!(kept.runs[0].logs[0].text, format!("token {MASK}"));
+    let failure = kept.runs[0].tests[0].failure.as_ref().unwrap();
+    assert_eq!(
+        failure.actual.as_deref(),
+        Some(format!("'{MASK}'").as_str())
+    );
+
+    // A send without scripts keeps nothing for them.
+    add(&store, &s.root, &Ok(exchange), &[]);
+    let entry = store.load(&store.list()[0].id).unwrap();
+    assert!(entry.scripts.is_none());
 }
 
 #[test]

@@ -27,7 +27,7 @@ use rquickjs::promise::PromiseState;
 use rquickjs::{
     CatchResultExt, CaughtError, Context, Ctx, Exception, Function, Promise, Runtime, Value,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 pub use request::{NewBody, ScriptRequest};
@@ -92,7 +92,8 @@ pub struct Script {
 }
 
 /// When scripts run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Phase {
     PreRequest,
     PostResponse,
@@ -100,7 +101,7 @@ pub enum Phase {
 }
 
 impl Phase {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Phase::PreRequest => "pre-request",
             Phase::PostResponse => "post-response",
@@ -151,13 +152,14 @@ pub struct Input<'a> {
 }
 
 /// A line written with `console`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Log {
     pub level: LogLevel,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LogLevel {
     Log,
     Info,
@@ -167,7 +169,7 @@ pub enum LogLevel {
 }
 
 /// A line in a script's file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
     pub file: PathBuf,
     /// From 1.
@@ -181,10 +183,11 @@ impl fmt::Display for Location {
 }
 
 /// A `test(name, fn)` and how it went.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestResult {
     pub name: String,
     /// Why it failed; `None` when it passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
 }
 
@@ -195,12 +198,15 @@ impl TestResult {
 }
 
 /// Why a test failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub message: String,
     /// The expected and actual values of a failed `expect`, as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<Location>,
 }
 
@@ -235,7 +241,8 @@ pub struct Control {
 }
 
 /// Why a run stopped early.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     /// The script threw, or didn't compile.
     Thrown,
@@ -245,10 +252,11 @@ pub enum ErrorKind {
 }
 
 /// A script that failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptError {
     pub kind: ErrorKind,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<Location>,
 }
 
@@ -637,7 +645,7 @@ fn describe<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> String {
 }
 
 /// A value as variable text: strings as they are, anything else as JSON.
-fn json_text(value: &Json) -> String {
+pub fn json_text(value: &Json) -> String {
     match value {
         Json::String(s) => s.clone(),
         other => other.to_string(),

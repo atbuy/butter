@@ -283,10 +283,8 @@ fn a_collection_file_with_its_environment() {
         stdout.starts_with("Imported 12 requests in 1 folder and 1 environment from a set of files into the new collection shop-api/ (.butter files)\n"),
         "{stdout}"
     );
-    assert!(
-        stdout.contains("\nkept, not used yet  Scripts are kept as they are, but Butter doesn't run scripts yet.\n"),
-        "{stdout}"
-    );
+    // Scripts run, so they aren't reported.
+    assert!(!stdout.contains("Scripts are kept"), "{stdout}");
     assert!(
         stdout.contains("\nnot imported        The method PURGE"),
         "{stdout}"
@@ -330,7 +328,7 @@ fn a_workspace_into_an_existing_collection() {
         .iter()
         .map(|n| n["level"].as_str().unwrap())
         .collect();
-    assert_eq!(levels, ["lost", "skipped", "inactive"]);
+    assert_eq!(levels, ["lost", "skipped"]);
     // The workspace's own settings are in its folder.
     let folder = fs::read_to_string(dir.path().join("mine/shop/folder.bru")).unwrap();
     assert!(

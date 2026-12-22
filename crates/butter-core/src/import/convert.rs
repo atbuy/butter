@@ -171,16 +171,9 @@ pub(super) fn unsupported_auth(
     }
 }
 
-/// Notes the scripts of a request, folder or collection, if it has any, and
-/// what they use that Butter's scripts can't do.
+/// Notes what the scripts of a request, folder or collection use that
+/// Butter's scripts can't do.
 pub(super) fn note_scripts(scripts: [Option<&String>; 3], report: &mut Report, at: &str) {
-    if scripts.iter().flatten().any(|s| !s.trim().is_empty()) {
-        report.add(
-            Level::Inactive,
-            "Scripts are kept as they are, but Butter doesn't run scripts yet.",
-            at,
-        );
-    }
     let mut unsupported: Vec<String> = Vec::new();
     for name in scripts
         .iter()

@@ -1,11 +1,11 @@
 //! `butter run`: sending a request, or every request in a folder.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use butter_core::capture;
 use butter_core::collection::{Collection, Folder, RequestEntry};
 use butter_core::http::{
     Client, ClientIdentity, Exchange, HttpRequest, HttpVersion, IdentityError, Options, Proxy,
@@ -13,8 +13,10 @@ use butter_core::http::{
 };
 use butter_core::local::LocalSettings;
 use butter_core::model::Environment;
-use butter_core::prepare::{Context, prepare};
+use butter_core::prepare::Context;
+use butter_core::script::Limits;
 use butter_core::secrets::{self, MemoryStore, SecretStore};
+use butter_core::sending::{Memory, NotReady, Report, Send};
 use butter_core::snippet;
 use butter_core::vars::{Layer, Source, Variables};
 
@@ -36,10 +38,14 @@ pub struct Ran {
     pub warnings: Vec<String>,
     /// Values to hide in anything printed.
     pub secrets: Vec<String>,
+    /// What the request's scripts did.
+    pub report: Report,
 }
 
 pub enum RanResult {
     Response(Exchange),
+    /// A pre-request script asked for it not to be sent.
+    Skipped,
     /// The request couldn't be built, such as a missing body file.
     NotPrepared(String),
     /// No response arrived.
@@ -51,7 +57,8 @@ impl Ran {
     pub fn outcome(&self) -> Outcome {
         match &self.result {
             RanResult::Response(exchange) if exchange.response().status >= 400 => Outcome::Failed,
-            RanResult::Response(_) => Outcome::Passed,
+            RanResult::Response(_) if !self.report.ok() => Outcome::Failed,
+            RanResult::Response(_) | RanResult::Skipped => Outcome::Passed,
             RanResult::NotSent(err) if err.is_network() => Outcome::Network,
             RanResult::NotPrepared(_) | RanResult::NotSent(_) => Outcome::Failed,
         }
@@ -62,8 +69,11 @@ impl Ran {
 pub struct Summary {
     pub passed: usize,
     pub failed: usize,
-    /// Requests not run because of `--bail`.
+    /// Requests not run because of `--bail` or a script.
     pub skipped: usize,
+    /// Tests that passed and failed, over every request.
+    pub tests_passed: usize,
+    pub tests_failed: usize,
     /// Broken request files, which were not run.
     pub broken: usize,
     pub elapsed: std::time::Duration,
@@ -81,40 +91,14 @@ pub async fn run(args: RunArgs) -> Outcome {
     if let Some(language) = args.print {
         return print_code(&plan, &args, language);
     }
-    let client = match client(&args) {
+    let client = match configured_client(&args, &plan.collection.root) {
         Ok(client) => client,
         Err(message) => {
             report::usage_error(&message);
             return Outcome::Usage;
         }
     };
-    let identity = match client_identity(&args) {
-        Ok(identity) => identity,
-        Err(message) => {
-            report::usage_error(&message);
-            return Outcome::Usage;
-        }
-    };
-    let client = with_local_settings(&plan.collection.root, client, identity);
-    let client = match with_proxy_options(&args, client) {
-        Ok(client) => client,
-        Err(message) => {
-            report::usage_error(&message);
-            return Outcome::Usage;
-        }
-    };
-    let options = Options {
-        follow_redirects: !args.no_follow,
-        max_redirects: args.max_redirects,
-        timeout: args.timeout,
-        insecure: args.insecure,
-        version: if args.http1 {
-            HttpVersion::Http1
-        } else {
-            HttpVersion::Auto
-        },
-        ..Options::default()
-    };
+    let options = send_options(&args);
 
     let collection = &plan.collection;
     let items = plan.items();
@@ -132,9 +116,13 @@ pub async fn run(args: RunArgs) -> Outcome {
     }
 
     let secrets = plan.secret_store();
-    let mut runtime: HashMap<String, String> = HashMap::new();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut memory = Memory::new();
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
-    for (i, (folders, entry)) in items.iter().enumerate() {
+    let (mut tests_passed, mut tests_failed) = (0, 0);
+    let mut sent = 0;
+    let mut i = 0;
+    while let Some((folders, entry)) = items.get(i) {
         let ran = send_one(
             &plan,
             folders,
@@ -142,19 +130,36 @@ pub async fn run(args: RunArgs) -> Outcome {
             &client,
             &options,
             secrets.as_ref(),
-            &mut runtime,
+            &mut memory,
+            &cancel,
         )
         .await;
+        sent += 1;
         let this = ran.outcome();
-        if this == Outcome::Passed {
+        if matches!(ran.result, RanResult::Skipped) {
+            skipped += 1;
+        } else if this == Outcome::Passed {
             passed += 1;
         } else {
             failed += 1;
         }
+        tests_passed += ran.report.passed();
+        tests_failed += ran.report.failed();
         outcome = outcome.max(this);
         reporter.request(&ran);
-        if args.bail && this != Outcome::Passed {
-            skipped = items.len() - i - 1;
+        let control = &ran.report.control;
+        let rest = items.len() - i - 1;
+        if (args.bail && this != Outcome::Passed) || control.stop {
+            skipped += rest;
+            break;
+        }
+        i = next_index(&items, i, control.next_request.as_deref());
+        // A script can send the run back to an earlier request; stop once
+        // it can't be going anywhere new.
+        if sent >= MAX_SENDS {
+            report::warning(&format!(
+                "stopped after {MAX_SENDS} requests: scripts kept choosing the next request"
+            ));
             break;
         }
     }
@@ -162,12 +167,33 @@ pub async fn run(args: RunArgs) -> Outcome {
         passed,
         failed,
         skipped,
+        tests_passed,
+        tests_failed,
         broken: plan.broken.len(),
         elapsed: started.elapsed(),
     });
     outcome
 }
 
+/// Where a run goes after request `i`: the request a script named, or the
+/// next one.
+fn next_index(items: &[(Vec<&Folder>, &RequestEntry)], i: usize, named: Option<&str>) -> usize {
+    let Some(name) = named else {
+        return i + 1;
+    };
+    if let Some(next) = items.iter().position(|(_, e)| e.request.name == name) {
+        return next;
+    }
+    report::warning(&format!(
+        "a script asked to run `{name}` next, but no request in this run has that name: the run goes on in order"
+    ));
+    i + 1
+}
+
+/// The most requests one run sends, when scripts choose the next one.
+const MAX_SENDS: usize = 10_000;
+
+#[allow(clippy::too_many_arguments)]
 async fn send_one(
     plan: &Plan,
     folders: &[&Folder],
@@ -175,18 +201,22 @@ async fn send_one(
     client: &Client,
     options: &Options,
     secrets: &dyn SecretStore,
-    runtime: &mut HashMap<String, String>,
+    memory: &mut Memory,
+    cancel: &Arc<AtomicBool>,
 ) -> Ran {
     let collection = &plan.collection;
     let request = &entry.request;
-    let mut vars =
-        Variables::for_request(collection, folders, request, plan.environment(), secrets);
-    if let Some(layer) = vars.layer_mut(&Source::Runtime) {
-        for (name, value) in runtime.iter() {
-            layer.set(name, value, false);
-        }
-    }
-    vars.push(plan.overrides.clone());
+    let send = Send {
+        collection,
+        folders,
+        path: &entry.path,
+        request,
+        environment: plan.environment(),
+        secrets,
+        overrides: Some(&plan.overrides),
+        limits: Limits::default(),
+        cancel,
+    };
 
     let mut ran = Ran {
         name: request.name.clone(),
@@ -201,33 +231,56 @@ async fn send_one(
         result: RanResult::NotPrepared(String::new()),
         warnings: Vec::new(),
         secrets: Vec::new(),
+        report: Report::default(),
     };
 
-    let context = Context {
-        collection,
-        folders,
-    };
-    let prepared = match prepare(request, context, &vars) {
-        Ok(prepared) => prepared,
-        Err(err) => {
-            ran.result = RanResult::NotPrepared(err.to_string());
+    let scripts = match send.scripts() {
+        Ok(scripts) => scripts,
+        Err(message) => {
+            ran.result = RanResult::NotPrepared(message);
             return ran;
         }
     };
+    // Scripts run here, on the run's only thread: nothing else is waiting.
+    let ready = send.before(&scripts, memory, &mut ran.report);
+    let ready = match ready {
+        Ok(ready) => ready,
+        Err(NotReady::Skipped) => {
+            ran.result = RanResult::Skipped;
+            return ran;
+        }
+        Err(NotReady::Script(_)) => {
+            // The report has the error and where it is.
+            ran.result = RanResult::NotPrepared("the pre-request script failed".to_owned());
+            return ran;
+        }
+        Err(other) => {
+            ran.result = RanResult::NotPrepared(other.to_string());
+            return ran;
+        }
+    };
+    let prepared = &ready.prepared;
     ran.warnings
         .extend(prepared.issues.iter().map(ToString::to_string));
-    ran.secrets = prepared.secrets.clone();
+    ran.secrets.clone_from(&prepared.secrets);
     ran.secrets.extend(client.proxies().secrets());
     ran.method.clone_from(&prepared.request.method);
 
-    let result = client.send(&prepared.request, options).await;
-    ran.request = Some(prepared.request);
+    let result = client
+        .send(&prepared.request, &ready.options(options))
+        .await;
+    ran.request = Some(prepared.request.clone());
     ran.result = match result {
         Ok(exchange) => {
-            let captured =
-                capture::post_response(collection, folders, request, exchange.response());
-            runtime.extend(captured.values);
-            ran.warnings.extend(captured.warnings);
+            let warnings = send.after(
+                &scripts,
+                &ready.request,
+                exchange.response(),
+                exchange.total_time(),
+                memory,
+                &mut ran.report,
+            );
+            ran.warnings.extend(warnings);
             RanResult::Response(exchange)
         }
         Err(err) => RanResult::NotSent(err),
@@ -291,6 +344,31 @@ fn print_code(plan: &Plan, args: &RunArgs, language: snippet::Language) -> Outco
         }
     }
     outcome
+}
+
+/// How each request is sent, from the options.
+fn send_options(args: &RunArgs) -> Options {
+    Options {
+        follow_redirects: !args.no_follow,
+        max_redirects: args.max_redirects,
+        timeout: args.timeout,
+        insecure: args.insecure,
+        version: if args.http1 {
+            HttpVersion::Http1
+        } else {
+            HttpVersion::Auto
+        },
+        ..Options::default()
+    }
+}
+
+/// The client the options ask for: certificates, the collection's
+/// settings for this machine, and the proxy.
+fn configured_client(args: &RunArgs, root: &Path) -> Result<Client, String> {
+    let client = client(args)?;
+    let identity = client_identity(args)?;
+    let client = with_local_settings(root, client, identity);
+    with_proxy_options(args, client)
 }
 
 fn client(args: &RunArgs) -> Result<Client, String> {

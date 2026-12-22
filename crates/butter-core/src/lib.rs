@@ -22,6 +22,7 @@ pub mod prepare;
 pub mod script;
 pub mod secret_check;
 pub mod secrets;
+pub mod sending;
 pub mod snippet;
 pub mod url_params;
 pub mod vars;

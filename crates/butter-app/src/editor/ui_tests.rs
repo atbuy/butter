@@ -1148,6 +1148,73 @@ fn missing_variables_are_listed_with_the_response(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn scripts_run_around_a_send_and_what_they_set_is_kept(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply(r#"{"id":7}"#)));
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    std::fs::write(
+        f.root.join("health.pre.js"),
+        "req.setHeader(\"X-Trace\", \"from-script\");\nvars.set(\"traced\", true);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        f.root.join("health.post.js"),
+        "vars.set(\"lastId\", res.body.id);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        f.root.join("health.test.js"),
+        "test(\"ok\", () => expect(res.status).to.equal(200));\ntest(\"wrong id\", () => expect(res.body.id).to.equal(8));\n",
+    )
+    .unwrap();
+    f.show(HEALTH, true, cx);
+    f.set_url(&format!("http://127.0.0.1:{}/health", server.port), cx);
+    let view = f.view(cx);
+    view.update_in(cx, |v, _, cx| v.send(cx));
+    f.wait_for_response(cx);
+
+    assert!(f.summary(cx).starts_with("200 OK"));
+    let head = server.requests.lock().unwrap()[0].clone();
+    assert!(head.contains("X-Trace: from-script\r\n"), "{head}");
+    let response = f.response(cx);
+    assert_eq!(
+        cx.read_entity(&response, |r, _| r.warnings()),
+        ["Test “wrong id” failed: expected 7 to equal 8"]
+    );
+    // Values scripts set are there for the next send.
+    let captured = cx.read_entity(&f.session, |s, _| s.captured().clone());
+    assert_eq!(captured.get("lastId").map(String::as_str), Some("7"));
+    assert_eq!(captured.get("traced").map(String::as_str), Some("true"));
+}
+
+#[gpui::test]
+fn a_failed_pre_request_script_stops_the_send(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply("{}")));
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    std::fs::write(
+        f.root.join("health.pre.js"),
+        "// sign the request\nthrow new Error(\"no key\");\n",
+    )
+    .unwrap();
+    f.show(HEALTH, true, cx);
+    f.set_url(&format!("http://127.0.0.1:{}/health", server.port), cx);
+    let view = f.view(cx);
+    view.update_in(cx, |v, _, cx| v.send(cx));
+    f.wait_for_response(cx);
+
+    let summary = f.summary(cx);
+    assert!(
+        summary.starts_with("Not sent · The pre-request script failed: health.pre.js:2: "),
+        "{summary}"
+    );
+    assert!(summary.contains("no key"), "{summary}");
+    assert!(server.requests.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
 fn a_server_that_isn_t_there_is_explained(cx: &mut TestAppContext) {
     // A port that was free a moment ago and has nothing listening now.
     let port = TcpListener::bind("127.0.0.1:0")

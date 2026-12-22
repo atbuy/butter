@@ -462,6 +462,23 @@ Printing requests:
   as their {{name}} unless --show-secrets is given. Anything the language
   can't send, such as Digest auth in fetch, is noted in a comment.
 
+Scripts and tests:
+  JavaScript scripts run around each request, in a sandbox with no file,
+  network or process access, each phase limited to 10 seconds and 256 MiB:
+  pre-request    collection, then folders from the outside in, then the
+                 request; they can change it, or skip it
+  post-response  the request's, then its folders' from the inside out, then
+                 the collection's, after its post-response variables
+  tests          collection, folders, request; each test(...) is listed
+                 with its result, and failed ones with what was expected
+  Scripts are the <name>.pre.js, .post.js and .test.js files beside a
+  .butter file (collection.* and folder.* for those), or the script and
+  tests blocks of a .bru file. Console output is shown under the request.
+  Values scripts and post-response variables set carry over to the next
+  requests of the run; an environment value set with { persist: true } is
+  saved to the environment's file. Scripts can also stop the run or choose
+  the request that runs next. Python scripts don't run yet.
+
 Authentication:
   Each request uses its own auth, or its folder's or collection's.
   Basic, Bearer, API key  set a header or a query parameter
@@ -503,8 +520,9 @@ Proxies:
   socks5h://  a SOCKS5 proxy that looks the host up itself
 
 Exit codes:
-  0  every request got a 1xx, 2xx or 3xx response
-  1  a request got a 4xx or 5xx response, or could not be prepared
+  0  every request got a 1xx, 2xx or 3xx response and passed its tests
+  1  a request got a 4xx or 5xx response, failed a test, could not be
+     prepared, or one of its scripts failed
   2  wrong usage, or the collection or environment can't be used
   3  a request got no response: DNS, connection, TLS or timeout";
 

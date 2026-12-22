@@ -332,7 +332,6 @@ fn a_collection_files_report() {
             r#"left out: Saved OAuth 2.0 access tokens are left out; a new one is fetched when needed. ["Token"]"#,
             r#"left out: OAuth 2.0 settings Butter doesn't have are left out: audience. ["Token"]"#,
             r#"left out: A body that was turned off is left out. ["Purge"]"#,
-            r#"kept, not used yet: Scripts are kept as they are, but Butter doesn't run scripts yet. ["Users", "Users / Create user", "Shop API"]"#,
             r#"kept, not used yet: OAuth 2.0 settings are kept, but Butter doesn't fetch OAuth 2.0 tokens yet: these requests are sent without one. ["Token"]"#,
         ]
     );
@@ -577,7 +576,6 @@ fn a_version_4_workspaces_bodies_auth_and_environments() {
             "left out: API design documents are left out. []",
             r#"left out: Request settings are left out (follow redirects: off). ["Create order"]"#,
             r#"left out: OAuth 2.0 settings Butter doesn't have are left out: audience. ["Sign in"]"#,
-            r#"kept, not used yet: Scripts are kept as they are, but Butter doesn't run scripts yet. ["Documents", "Create order"]"#,
             r#"kept, not used yet: OAuth 2.0 settings are kept, but Butter doesn't fetch OAuth 2.0 tokens yet: these requests are sent without one. ["Sign in"]"#,
         ]
     );
@@ -681,7 +679,6 @@ fn a_version_5_workspace() {
         [
             r#"not imported: gRPC requests are left out: Butter sends HTTP and GraphQL requests. ["Orders stream"]"#,
             r#"left out: Request settings are left out (store cookies: off). ["Documents / List documents"]"#,
-            r#"kept, not used yet: Scripts are kept as they are, but Butter doesn't run scripts yet. ["Documents", "Create order"]"#,
         ]
     );
 }

@@ -1,6 +1,6 @@
 //! What sending depends on beyond the request itself, shared by every open
-//! request of a collection: the chosen environment, the values captured
-//! from responses so far, which environments ask before sending, and the
+//! request of a collection: the chosen environment, the values responses
+//! and scripts set so far, which environments ask before sending, and the
 //! requests sent so far.
 
 use std::collections::BTreeMap;
@@ -13,6 +13,7 @@ use butter_core::http::ServerCertificate;
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
 use butter_core::secrets::SecretStore;
+use butter_core::sending::{Memory, Report};
 use gpui::{AppContext as _, Context, EventEmitter};
 
 use crate::engine::{Job, Outcome, Sent};
@@ -26,8 +27,10 @@ pub struct Session {
     collection: Arc<Collection>,
     /// The chosen environment's name as the collection writes it.
     environment: Option<String>,
-    /// Values captured from responses, by name. They last until Butter
-    /// closes or the collection is closed.
+    /// What responses and scripts set. It lasts until Butter closes or the
+    /// collection is closed.
+    memory: Memory,
+    /// The runtime values in `memory` as text, for completion and hover.
     captured: BTreeMap<String, String>,
     /// The collection's settings for this machine.
     local: LocalSettings,
@@ -66,6 +69,7 @@ impl Session {
         Self {
             collection,
             environment,
+            memory: Memory::new(),
             captured: BTreeMap::new(),
             local,
             local_error,
@@ -157,6 +161,7 @@ impl Session {
                         outcome,
                         secrets: &sent.secrets,
                         warnings: &sent.warnings,
+                        scripts: Some(&sent.report),
                     };
                     if let Err(err) = store.add(&record, &root) {
                         log::warn!("can't keep the request in the history: {err}");
@@ -300,13 +305,20 @@ impl Session {
         &self.captured
     }
 
-    /// Keeps values captured from a response.
-    pub fn capture(&mut self, values: Vec<(String, String)>, cx: &mut Context<Self>) {
-        if values.is_empty() {
-            return;
+    /// Keeps what a send's responses and scripts set, for the sends after.
+    pub fn remember(&mut self, report: &Report, cx: &mut Context<Self>) {
+        let before = self.memory.clone();
+        self.memory.record(report, self.environment.as_deref());
+        if self.memory != before {
+            self.captured = self.memory.runtime_text();
+            cx.notify();
         }
-        self.captured.extend(values);
-        cx.notify();
+    }
+
+    /// Forgets the values scripts set in `environment` without saving
+    /// them, so its saved values count again.
+    pub fn forget_environment_values(&mut self, environment: &str) {
+        self.memory.forget_environment(environment);
     }
 
     /// What sending `request`, at `path` in the collection, needs.
@@ -316,9 +328,10 @@ impl Session {
             path: path.to_owned(),
             request,
             environment: self.environment.clone(),
-            runtime: self.captured.clone(),
+            memory: self.memory.clone(),
             local: self.local.clone(),
             secrets: self.secrets.clone(),
+            cancel: Arc::default(),
         }
     }
 

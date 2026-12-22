@@ -1,0 +1,814 @@
+//! Sending a request with its scripts: the steps the app and the command
+//! line share, so a request behaves the same in both.
+//!
+//! 1. [`Send::scripts`] finds the request's scripts and those of its folders
+//!    and collection: sidecar `.js` files beside `.butter` files, blocks in
+//!    `.bru` files.
+//! 2. [`Send::before`] runs the pre-request scripts (collection, folders from
+//!    the outside in, request) on the request with the collection's and
+//!    folders' headers merged in, and prepares what they leave.
+//! 3. The caller sends it; the HTTP client is async, this module isn't.
+//! 4. [`Send::after`] captures the post-response variables, runs the
+//!    post-response scripts (request, folders from the inside out,
+//!    collection), then the tests (collection, folders, request).
+//!
+//! Scripts block while they run, so call [`Send::before`] and
+//! [`Send::after`] off the UI thread. What scripts and captures set lasts in
+//! a [`Memory`] the caller keeps from one send to the next; everything that
+//! happened is in a [`Report`], kept with the send.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+
+use crate::bru::Document;
+use crate::capture;
+use crate::collection::{Collection, EnvironmentFile, Folder, Format};
+use crate::http::{Options, Response};
+use crate::model::{Defaults, Environment, Request, Variable};
+use crate::prepare::{self, Context, PrepareError, Prepared};
+use crate::script::{
+    self, Control, Info, Input, Limits, Log, Phase, Script, ScriptError, ScriptRequest, TestResult,
+    json_text,
+};
+use crate::secrets::SecretStore;
+use crate::vars::{Layer, Source, Variables, mask_secrets};
+
+/// The sidecar files a `.butter` file's scripts are kept in, by phase.
+const JS_SIDECARS: [(Phase, &str); 3] = [
+    (Phase::PreRequest, "pre.js"),
+    (Phase::PostResponse, "post.js"),
+    (Phase::Tests, "test.js"),
+];
+const PY_SIDECARS: [&str; 3] = ["pre.py", "post.py", "test.py"];
+
+/// One request to send, and everything around it.
+#[derive(Clone, Copy)]
+pub struct Send<'a> {
+    pub collection: &'a Collection,
+    /// The request's folders, outermost first.
+    pub folders: &'a [&'a Folder],
+    /// The request's file, relative to the collection.
+    pub path: &'a Path,
+    /// The request as edited, saved or not.
+    pub request: &'a Request,
+    pub environment: Option<&'a Environment>,
+    pub secrets: &'a dyn SecretStore,
+    /// Values that win over every other, such as the command line's.
+    pub overrides: Option<&'a Layer>,
+    pub limits: Limits,
+    /// Set from another thread to stop the scripts running.
+    pub cancel: &'a Arc<AtomicBool>,
+}
+
+/// The scripts that run around one send, each list in the order it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scripts {
+    pub pre_request: Vec<Script>,
+    pub post_response: Vec<Script>,
+    pub tests: Vec<Script>,
+    /// Script files that are there but don't run, such as Python ones.
+    pub not_run: Vec<PathBuf>,
+}
+
+impl Scripts {
+    pub fn is_empty(&self) -> bool {
+        self.pre_request.is_empty() && self.post_response.is_empty() && self.tests.is_empty()
+    }
+}
+
+/// What scripts and post-response variables set, kept from one send to the
+/// next: runtime values, and environment and collection values that weren't
+/// saved to their files.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Memory {
+    /// Runtime variables. Scripts can keep any JSON value in one.
+    pub runtime: BTreeMap<String, Json>,
+    /// Environment values set for this session, by environment; `None`
+    /// when removed.
+    environments: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// Collection values set for this session; `None` when removed.
+    collection: BTreeMap<String, Option<String>>,
+}
+
+impl Memory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The runtime values as text, as they fill `{{placeholders}}`.
+    pub fn runtime_text(&self) -> BTreeMap<String, String> {
+        self.runtime
+            .iter()
+            .map(|(name, value)| (name.clone(), json_text(value)))
+            .collect()
+    }
+
+    /// Environment values set for this session in `environment`: the value,
+    /// or `None` when a script removed it.
+    pub fn environment(&self, environment: &str) -> &BTreeMap<String, Option<String>> {
+        static EMPTY: BTreeMap<String, Option<String>> = BTreeMap::new();
+        self.environments.get(environment).unwrap_or(&EMPTY)
+    }
+
+    /// Collection values set for this session.
+    pub fn collection(&self) -> &BTreeMap<String, Option<String>> {
+        &self.collection
+    }
+
+    /// Forgets the session's values for `environment`, such as after it was
+    /// edited and saved.
+    pub fn forget_environment(&mut self, environment: &str) {
+        self.environments.remove(environment);
+    }
+
+    /// Takes in what a send set, in the order it happened: values captured
+    /// from the response, then each script's changes.
+    pub fn record(&mut self, report: &Report, environment: Option<&str>) {
+        for (name, value) in &report.captured {
+            self.runtime
+                .insert(name.clone(), Json::String(value.clone()));
+        }
+        for run in &report.runs {
+            for set in &run.set {
+                self.set(set, environment);
+            }
+        }
+    }
+
+    fn set(&mut self, set: &SetVar, environment: Option<&str>) {
+        let text = set.value.as_ref().map(json_text);
+        match set.scope {
+            VarScope::Runtime => match &set.value {
+                Some(value) => {
+                    self.runtime.insert(set.name.clone(), value.clone());
+                }
+                None => {
+                    self.runtime.remove(&set.name);
+                }
+            },
+            VarScope::Environment => {
+                if let Some(environment) = environment {
+                    self.environments
+                        .entry(environment.to_owned())
+                        .or_default()
+                        .insert(set.name.clone(), text);
+                }
+            }
+            VarScope::Collection => {
+                self.collection.insert(set.name.clone(), text);
+            }
+        }
+    }
+
+    /// Puts the session's values into `vars`, over the files' values.
+    pub fn apply(&self, vars: &mut Variables) {
+        if let Some(layer) = vars.layer_mut(&Source::Collection) {
+            overlay(layer, &self.collection);
+        }
+        let environment = vars.layers().iter().find_map(|l| match &l.source {
+            Source::Environment(name) => Some(name.clone()),
+            _ => None,
+        });
+        if let Some(name) = environment
+            && let Some(values) = self.environments.get(&name)
+            && let Some(layer) = vars.layer_mut(&Source::Environment(name.clone()))
+        {
+            overlay(layer, values);
+        }
+        if let Some(layer) = vars.layer_mut(&Source::Runtime) {
+            for (name, value) in &self.runtime {
+                layer.set(name, &json_text(value), false);
+            }
+        }
+    }
+}
+
+fn overlay(layer: &mut Layer, values: &BTreeMap<String, Option<String>>) {
+    for (name, value) in values {
+        match value {
+            Some(value) => {
+                let secret = layer.get(name).is_some_and(|v| v.secret);
+                layer.set(name, value, secret);
+            }
+            None => {
+                layer.remove(name);
+            }
+        }
+    }
+}
+
+/// Where a variable a script set lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VarScope {
+    Runtime,
+    Environment,
+    Collection,
+}
+
+/// A variable a script set or removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetVar {
+    pub scope: VarScope,
+    pub name: String,
+    /// `None` when it was removed.
+    pub value: Option<Json>,
+    /// Saved to the environment's file, or the secret store for a secret.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved: bool,
+}
+
+/// The scripts of one phase and how they went.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhaseRun {
+    pub phase: Phase,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logs: Vec<Log>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<TestResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<SetVar>,
+    /// The script that failed; the scripts after it in this phase didn't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ScriptError>,
+}
+
+/// What one send's scripts did, kept with the send.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    /// Post-response variables that got a value, in the order set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captured: Vec<(String, String)>,
+    /// One for each phase that had scripts, in the order they ran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<PhaseRun>,
+    /// Things worth knowing, such as scripts that didn't run or a value
+    /// that couldn't be saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// What scripts asked of a collection run.
+    #[serde(skip)]
+    pub control: Control,
+}
+
+impl Report {
+    /// Whether any script ran.
+    pub fn ran(&self) -> bool {
+        !self.runs.is_empty()
+    }
+
+    pub fn tests(&self) -> impl Iterator<Item = &TestResult> {
+        self.runs.iter().flat_map(|r| &r.tests)
+    }
+
+    pub fn logs(&self) -> impl Iterator<Item = (Phase, &Log)> {
+        self.runs
+            .iter()
+            .flat_map(|r| r.logs.iter().map(move |log| (r.phase, log)))
+    }
+
+    /// The scripts that failed, with their phase.
+    pub fn errors(&self) -> impl Iterator<Item = (Phase, &ScriptError)> {
+        self.runs
+            .iter()
+            .filter_map(|r| r.error.as_ref().map(|e| (r.phase, e)))
+    }
+
+    pub fn passed(&self) -> usize {
+        self.tests().filter(|t| t.passed()).count()
+    }
+
+    pub fn failed(&self) -> usize {
+        self.tests().filter(|t| !t.passed()).count()
+    }
+
+    /// No script failed and every test passed.
+    pub fn ok(&self) -> bool {
+        self.errors().next().is_none() && self.failed() == 0
+    }
+
+    /// The report with every value in `secrets` hidden behind `mask`.
+    #[must_use]
+    pub fn masked(&self, secrets: &[String], mask: &str) -> Self {
+        if secrets.is_empty() {
+            return self.clone();
+        }
+        let hide = |text: &str| mask_secrets(text, secrets, mask);
+        let hide_opt = |text: &Option<String>| text.as_deref().map(hide);
+        let mut out = self.clone();
+        for (_, value) in &mut out.captured {
+            *value = hide(value);
+        }
+        for note in &mut out.notes {
+            *note = hide(note);
+        }
+        for run in &mut out.runs {
+            for log in &mut run.logs {
+                log.text = hide(&log.text);
+            }
+            for test in &mut run.tests {
+                test.name = hide(&test.name);
+                if let Some(failure) = &mut test.failure {
+                    failure.message = hide(&failure.message);
+                    failure.expected = hide_opt(&failure.expected);
+                    failure.actual = hide_opt(&failure.actual);
+                }
+            }
+            for set in &mut run.set {
+                if let Some(value) = &set.value {
+                    let text = json_text(value);
+                    let hidden = hide(&text);
+                    if hidden != text {
+                        set.value = Some(Json::String(hidden));
+                    }
+                }
+            }
+            if let Some(error) = &mut run.error {
+                error.message = hide(&error.message);
+            }
+        }
+        out
+    }
+}
+
+/// A request ready to send, after its pre-request scripts.
+#[derive(Debug, Clone)]
+pub struct Ready {
+    pub prepared: Prepared,
+    /// The request as the scripts left it, with the collection's and
+    /// folders' headers merged in. Post-response scripts see it as `req`.
+    pub request: Request,
+    /// A timeout set by a script.
+    pub timeout: Option<Duration>,
+    /// A redirect limit set by a script.
+    pub max_redirects: Option<u32>,
+}
+
+impl Ready {
+    /// `base` with the timeout and redirect limit scripts set. A limit of 0
+    /// means redirects aren't followed.
+    pub fn options(&self, base: &Options) -> Options {
+        let mut options = base.clone();
+        if let Some(timeout) = self.timeout {
+            options.timeout = Some(timeout);
+        }
+        if let Some(limit) = self.max_redirects {
+            options.max_redirects = usize::try_from(limit).unwrap_or(usize::MAX);
+            options.follow_redirects = limit > 0;
+        }
+        options
+    }
+}
+
+/// Why a request wasn't sent.
+#[derive(Debug)]
+pub enum NotReady {
+    /// A pre-request script failed. It is in the report too.
+    Script(ScriptError),
+    /// A pre-request script asked for the request not to be sent.
+    Skipped,
+    /// A script file can't be read, or a script's change can't be made.
+    Scripts(String),
+    /// The request can't be prepared.
+    Prepare(PrepareError),
+}
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotReady::Script(error) => write!(f, "the pre-request script failed: {error}"),
+            NotReady::Skipped => f.write_str("a pre-request script skipped this request"),
+            NotReady::Scripts(message) => f.write_str(message),
+            NotReady::Prepare(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Send<'_> {
+    fn context(&self) -> Context<'_> {
+        Context {
+            collection: self.collection,
+            folders: self.folders,
+        }
+    }
+
+    /// The scripts that run around this request: its own and those of its
+    /// folders and collection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when a script file is there but can't be read.
+    pub fn scripts(&self) -> Result<Scripts, String> {
+        let mut levels: Vec<Level<'_>> = Vec::with_capacity(self.folders.len() + 2);
+        levels.push(Level::Defaults(
+            PathBuf::new(),
+            "collection",
+            &self.collection.defaults,
+        ));
+        for folder in self.folders {
+            levels.push(Level::Defaults(
+                folder.path.clone(),
+                "folder",
+                &folder.defaults,
+            ));
+        }
+        levels.push(Level::Request(self.path, self.request));
+
+        let mut found = Scripts::default();
+        let mut by_level = Vec::with_capacity(levels.len());
+        for level in &levels {
+            by_level.push(self.level_scripts(level, &mut found.not_run)?);
+        }
+        for scripts in &by_level {
+            found.pre_request.extend(scripts[0].clone());
+            found.tests.extend(scripts[2].clone());
+        }
+        for scripts in by_level.iter().rev() {
+            found.post_response.extend(scripts[1].clone());
+        }
+        Ok(found)
+    }
+
+    /// One level's pre-request, post-response and test scripts.
+    fn level_scripts(
+        &self,
+        level: &Level<'_>,
+        not_run: &mut Vec<PathBuf>,
+    ) -> Result<[Option<Script>; 3], String> {
+        let root = &self.collection.root;
+        match self.collection.format {
+            Format::Butter => {
+                let (dir, stem) = level.sidecar_base();
+                let mut out: [Option<Script>; 3] = [None, None, None];
+                for (i, (_, suffix)) in JS_SIDECARS.iter().enumerate() {
+                    let file = dir.join(format!("{stem}.{suffix}"));
+                    match fs::read_to_string(root.join(&file)) {
+                        Ok(source) if !source.trim().is_empty() => {
+                            out[i] = Some(Script {
+                                source,
+                                file,
+                                line: 1,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        Err(err) => {
+                            return Err(format!(
+                                "can't read the script `{}`: {err}",
+                                file.display()
+                            ));
+                        }
+                    }
+                }
+                for suffix in PY_SIDECARS {
+                    let file = dir.join(format!("{stem}.{suffix}"));
+                    if root.join(&file).is_file() {
+                        not_run.push(file);
+                    }
+                }
+                Ok(out)
+            }
+            Format::Bru => {
+                let (file, texts) = level.bru();
+                // The line each block starts on, from the file as saved.
+                let document = fs::read_to_string(root.join(&file))
+                    .ok()
+                    .and_then(|text| Document::parse(&text).ok());
+                let blocks = ["script:pre-request", "script:post-response", "tests"];
+                let mut out: [Option<Script>; 3] = [None, None, None];
+                for (i, (text, block)) in texts.into_iter().zip(blocks).enumerate() {
+                    if let Some(source) = text.filter(|t| !t.trim().is_empty()) {
+                        let line = document
+                            .as_ref()
+                            .and_then(|d| d.block_line(block))
+                            .unwrap_or(1);
+                        out[i] = Some(Script {
+                            source: source.clone(),
+                            file: file.clone(),
+                            line,
+                        });
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// The variables for `request`, with the session's values and the
+    /// overrides on top.
+    fn variables(&self, memory: &Memory) -> Variables {
+        let mut vars = Variables::for_request(
+            self.collection,
+            self.folders,
+            self.request,
+            self.environment,
+            self.secrets,
+        );
+        memory.apply(&mut vars);
+        if let Some(overrides) = self.overrides {
+            vars.push(overrides.clone());
+        }
+        vars
+    }
+
+    /// Runs the pre-request scripts, then prepares the request they leave.
+    /// What they set goes into `memory` and `report`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the request can't be sent: a script failed or skipped it,
+    /// or it can't be prepared.
+    pub fn before(
+        &self,
+        scripts: &Scripts,
+        memory: &mut Memory,
+        report: &mut Report,
+    ) -> Result<Ready, NotReady> {
+        for file in &scripts.not_run {
+            report.notes.push(format!(
+                "`{}` didn't run: Python scripts aren't supported yet",
+                file.display()
+            ));
+        }
+        let mut request = self.request.clone();
+        request.headers = prepare::merged_headers(self.request, self.context());
+        let mut timeout = None;
+        let mut max_redirects = None;
+        if !scripts.pre_request.is_empty() {
+            let outcome = self.run_phase(
+                Phase::PreRequest,
+                &scripts.pre_request,
+                ScriptRequest::new(&request),
+                None,
+                memory,
+                report,
+            );
+            merge_control(&mut report.control, &outcome.control);
+            if let Some(error) = outcome.error {
+                return Err(NotReady::Script(error));
+            }
+            if outcome.control.skip_request {
+                return Err(NotReady::Skipped);
+            }
+            outcome
+                .request
+                .apply(&mut request)
+                .map_err(|why| NotReady::Scripts(format!("a pre-request script set {why}")))?;
+            timeout = outcome.request.timeout_ms.map(Duration::from_millis);
+            max_redirects = outcome.request.max_redirects;
+        }
+        let vars = self.variables(memory);
+        let mut prepared =
+            prepare::prepare_merged(&request, self.context(), &vars).map_err(NotReady::Prepare)?;
+        for secret in secret_values(&vars) {
+            if !prepared.secrets.contains(&secret) {
+                prepared.secrets.push(secret);
+            }
+        }
+        Ok(Ready {
+            prepared,
+            request,
+            timeout,
+            max_redirects,
+        })
+    }
+
+    /// Captures the post-response variables, then runs the post-response
+    /// scripts and the tests. What they set goes into `memory` and `report`.
+    /// Returns warnings about variables that weren't captured.
+    pub fn after(
+        &self,
+        scripts: &Scripts,
+        sent: &Request,
+        response: &Response,
+        time: Duration,
+        memory: &mut Memory,
+        report: &mut Report,
+    ) -> Vec<String> {
+        let captured =
+            capture::post_response(self.collection, self.folders, self.request, response);
+        for (name, value) in &captured.values {
+            memory
+                .runtime
+                .insert(name.clone(), Json::String(value.clone()));
+        }
+        report.captured.extend(captured.values);
+        for (phase, list) in [
+            (Phase::PostResponse, &scripts.post_response),
+            (Phase::Tests, &scripts.tests),
+        ] {
+            if list.is_empty() {
+                continue;
+            }
+            let outcome = self.run_phase(
+                phase,
+                list,
+                ScriptRequest::new(sent),
+                Some((response, time)),
+                memory,
+                report,
+            );
+            merge_control(&mut report.control, &outcome.control);
+        }
+        captured.warnings
+    }
+
+    /// Runs one phase's scripts and keeps what they did.
+    fn run_phase(
+        &self,
+        phase: Phase,
+        scripts: &[Script],
+        request: ScriptRequest,
+        response: Option<(&Response, Duration)>,
+        memory: &mut Memory,
+        report: &mut Report,
+    ) -> script::Outcome {
+        let input = Input {
+            phase,
+            request,
+            response,
+            variables: self.variables(memory),
+            runtime: memory.runtime.clone(),
+            info: Info {
+                collection_name: self.collection.name.clone(),
+                collection_dir: self.collection.root.clone(),
+                environment: self.environment.map(|e| e.name.clone()),
+            },
+        };
+        let outcome = script::run(scripts, &input, self.limits, self.cancel);
+
+        let mut set = Vec::new();
+        for (name, value) in &outcome.runtime {
+            if memory.runtime.get(name) != Some(value) {
+                set.push(SetVar {
+                    scope: VarScope::Runtime,
+                    name: name.clone(),
+                    value: Some(value.clone()),
+                    saved: false,
+                });
+            }
+        }
+        for name in memory.runtime.keys() {
+            if !outcome.runtime.contains_key(name) {
+                set.push(SetVar {
+                    scope: VarScope::Runtime,
+                    name: name.clone(),
+                    value: None,
+                    saved: false,
+                });
+            }
+        }
+        for change in &outcome.changes {
+            let scope = match change.scope {
+                script::Scope::Environment => VarScope::Environment,
+                script::Scope::Collection => VarScope::Collection,
+            };
+            let mut saved = false;
+            if change.persist {
+                match self.save(scope, &change.name, change.value.as_deref()) {
+                    Ok(()) => saved = true,
+                    Err(why) => report.notes.push(why),
+                }
+            }
+            set.push(SetVar {
+                scope,
+                name: change.name.clone(),
+                value: change.value.clone().map(Json::String),
+                saved,
+            });
+        }
+        let environment = self.environment.map(|e| e.name.as_str());
+        for change in &set {
+            memory.set(change, environment);
+        }
+        report.runs.push(PhaseRun {
+            phase,
+            logs: outcome.logs.clone(),
+            tests: outcome.tests.clone(),
+            set,
+            error: outcome.error.clone(),
+        });
+        outcome
+    }
+
+    /// Saves a variable a script set with `{ persist: true }` to the
+    /// environment's file, or the secret store for a secret.
+    fn save(&self, scope: VarScope, name: &str, value: Option<&str>) -> Result<(), String> {
+        let not_saved = |why: &str| format!("`{name}` wasn't saved: {why}");
+        if scope != VarScope::Environment {
+            return Err(not_saved("only environment variables can be saved"));
+        }
+        let Some(environment) = self.environment else {
+            return Err(not_saved("no environment is selected"));
+        };
+        let path = self
+            .collection
+            .root
+            .join(self.collection.environment_file(&environment.name));
+        let mut file = EnvironmentFile::open(&path).map_err(|e| not_saved(&e.to_string()))?;
+        let mut env = file.environment();
+        let position = env.variables.iter().position(|v| v.name == name);
+        let secret = position.is_some_and(|i| env.variables[i].secret);
+        if secret {
+            let result = match value {
+                Some(value) => self.secrets.set(&environment.name, name, value),
+                None => self.secrets.delete(&environment.name, name),
+            };
+            result.map_err(|e| not_saved(&e.to_string()))?;
+            if value.is_some() {
+                return Ok(());
+            }
+        }
+        match (position, value) {
+            (Some(i), Some(value)) => value.clone_into(&mut env.variables[i].value),
+            (Some(i), None) => {
+                env.variables.remove(i);
+            }
+            (None, Some(value)) => env.variables.push(Variable {
+                name: name.to_owned(),
+                value: value.to_owned(),
+                enabled: true,
+                secret: false,
+            }),
+            (None, None) => return Ok(()),
+        }
+        file.set_environment(&env);
+        file.save().map_err(|e| not_saved(&e.to_string()))
+    }
+}
+
+/// Keeps what a later phase asked for over an earlier one's.
+fn merge_control(into: &mut Control, from: &Control) {
+    into.skip_request |= from.skip_request;
+    into.stop |= from.stop;
+    if from.next_request.is_some() {
+        into.next_request.clone_from(&from.next_request);
+    }
+}
+
+/// Every secret value in `vars`, to hide wherever scripts' output is shown.
+fn secret_values(vars: &Variables) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for layer in vars.layers() {
+        for (_, value) in layer.iter() {
+            if value.secret && value.unavailable.is_none() && !value.value.is_empty() {
+                out.push(value.value.clone());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A place scripts can be: the collection, a folder or the request.
+enum Level<'a> {
+    /// The folder (empty for the collection), the settings file's stem, and
+    /// the settings.
+    Defaults(PathBuf, &'static str, &'a Defaults),
+    Request(&'a Path, &'a Request),
+}
+
+impl Level<'_> {
+    /// The folder a `.butter` level's sidecar scripts are in, and their stem.
+    fn sidecar_base(&self) -> (PathBuf, String) {
+        match self {
+            Level::Defaults(dir, stem, _) => (dir.clone(), (*stem).to_owned()),
+            Level::Request(path, _) => (
+                path.parent().map_or_default(Path::to_path_buf),
+                path.file_stem()
+                    .map_or_default(|s| s.to_string_lossy().into_owned()),
+            ),
+        }
+    }
+
+    /// A `.bru` level's file, and its scripts by phase.
+    fn bru(&self) -> (PathBuf, [Option<&String>; 3]) {
+        match self {
+            Level::Defaults(dir, stem, defaults) => (
+                dir.join(format!("{stem}.bru")),
+                [
+                    defaults.script_pre_request.as_ref(),
+                    defaults.script_post_response.as_ref(),
+                    defaults.tests.as_ref(),
+                ],
+            ),
+            Level::Request(path, request) => (
+                path.to_path_buf(),
+                [
+                    request.script_pre_request.as_ref(),
+                    request.script_post_response.as_ref(),
+                    request.tests.as_ref(),
+                ],
+            ),
+        }
+    }
+}

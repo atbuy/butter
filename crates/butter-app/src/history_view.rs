@@ -89,7 +89,7 @@ impl HistoryView {
                     // Masked when kept: nothing is left to hide.
                     secrets: Vec::new(),
                     warnings: entry.warnings,
-                    captured: Vec::new(),
+                    report: entry.scripts.unwrap_or_default(),
                 };
                 self.response
                     .update(cx, |r, cx| r.set_shared(Arc::new(sent), cx));

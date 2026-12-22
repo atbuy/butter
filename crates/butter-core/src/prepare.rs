@@ -98,6 +98,46 @@ pub fn prepare(
     context: Context<'_>,
     vars: &Variables,
 ) -> Result<Prepared, PrepareError> {
+    prepare_with(request, context, vars, true)
+}
+
+/// Prepares a request whose headers already hold the collection's and
+/// folders' headers, as [`merged_headers`] gives them, such as one scripts
+/// have changed: a header a script removed stays removed.
+///
+/// # Errors
+///
+/// As [`prepare`].
+pub fn prepare_merged(
+    request: &Request,
+    context: Context<'_>,
+    vars: &Variables,
+) -> Result<Prepared, PrepareError> {
+    prepare_with(request, context, vars, false)
+}
+
+/// The enabled headers of the collection, the folders from the outside in
+/// and the request, as they will be sent but before variables are filled
+/// in: a later header replaces an earlier one with the same name, ignoring
+/// case.
+pub fn merged_headers(request: &Request, context: Context<'_>) -> Vec<KeyValue> {
+    let mut merged: Vec<KeyValue> = Vec::new();
+    let layers = std::iter::once(&context.collection.defaults.headers)
+        .chain(context.folders.iter().map(|f| &f.defaults.headers))
+        .chain(std::iter::once(&request.headers));
+    for pair in layers.flatten().filter(|p| p.enabled) {
+        merged.retain(|h| !h.name.eq_ignore_ascii_case(&pair.name));
+        merged.push(pair.clone());
+    }
+    merged
+}
+
+fn prepare_with(
+    request: &Request,
+    context: Context<'_>,
+    vars: &Variables,
+    inherit_headers: bool,
+) -> Result<Prepared, PrepareError> {
     let mut out = Filler {
         vars,
         issues: Vec::new(),
@@ -108,10 +148,10 @@ pub fn prepare(
     let url = fill_path_params(&url, &request.path_params, &mut |t| out.fill(t));
 
     let mut headers = Headers::default();
-    let layers = std::iter::once(&context.collection.defaults.headers)
+    let inherited = std::iter::once(&context.collection.defaults.headers)
         .chain(context.folders.iter().map(|f| &f.defaults.headers))
-        .chain(std::iter::once(&request.headers));
-    for layer in layers {
+        .filter(|_| inherit_headers);
+    for layer in inherited.chain(std::iter::once(&request.headers)) {
         for pair in layer.iter().filter(|p| p.enabled) {
             let name = out.fill(&pair.name);
             let value = out.fill(&pair.value);

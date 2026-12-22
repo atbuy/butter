@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use anstream::{eprintln, println};
 use butter_core::http::{ErrorKind, Exchange, Hop, format_duration, format_size};
+use butter_core::script::{LogLevel, Phase, TestResult};
+use butter_core::sending::Report;
 use butter_core::vars::mask_secrets;
 use serde_json::{Value, json};
 
@@ -130,6 +132,10 @@ impl Reporter {
                     "failed": summary.failed,
                     "skipped": summary.skipped,
                     "broken": summary.broken,
+                    "tests": {
+                        "passed": summary.tests_passed,
+                        "failed": summary.tests_failed,
+                    },
                     "duration_ms": millis(summary.elapsed),
                 },
             });
@@ -139,7 +145,9 @@ impl Reporter {
             );
             return;
         }
-        if !self.pretty() || !(self.many || summary.skipped > 0 || summary.broken > 0) {
+        let tests = summary.tests_passed + summary.tests_failed;
+        if !self.pretty() || !(self.many || summary.skipped > 0 || summary.broken > 0 || tests > 0)
+        {
             return;
         }
         let total = summary.passed + summary.failed;
@@ -161,6 +169,14 @@ impl Reporter {
             parts.join(", "),
             format_duration(summary.elapsed)
         );
+        if tests > 0 {
+            let mut parts = vec![format!("{PASS}{} passed{PASS:#}", summary.tests_passed)];
+            if summary.tests_failed > 0 {
+                parts.push(format!("{FAIL}{} failed{FAIL:#}", summary.tests_failed));
+            }
+            let noun = if tests == 1 { "test" } else { "tests" };
+            println!("{BOLD}{tests} {noun}{BOLD:#}: {}", parts.join(", "));
+        }
     }
 
     fn print(&mut self, ran: &Ran) {
@@ -168,6 +184,7 @@ impl Reporter {
         if self.quiet {
             if failed {
                 usage_error(&format!("{}: {}", ran.name, failure_text(ran)));
+                print_script_failures(ran);
             }
             self.print_details(ran, 0);
             return;
@@ -191,6 +208,8 @@ impl Reporter {
 
         let mark = if failed {
             format!("{FAIL}✗{FAIL:#}")
+        } else if matches!(ran.result, RanResult::Skipped) {
+            format!("{WARN}–{WARN:#}")
         } else {
             format!("{PASS}✓{PASS:#}")
         };
@@ -203,6 +222,9 @@ impl Reporter {
         match &ran.result {
             RanResult::Response(exchange) => {
                 println!("{line}  {}", self.response_columns(exchange));
+            }
+            RanResult::Skipped => {
+                println!("{line}  {DIM}skipped by its pre-request script{DIM:#}");
             }
             RanResult::NotPrepared(message) => {
                 println!("{line}  {FAIL}{message}{FAIL:#}");
@@ -231,6 +253,10 @@ impl Reporter {
         for warning in &ran.warnings {
             println!("{pad}    {WARN}! {warning}{WARN:#}");
         }
+        print_report(
+            &ran.report.masked(&ran.secrets, MASK),
+            &format!("{pad}    "),
+        );
         self.print_details(ran, depth + 2);
     }
 
@@ -273,7 +299,7 @@ impl Reporter {
         let hops: &[Hop] = match &ran.result {
             RanResult::Response(exchange) => &exchange.hops,
             RanResult::NotSent(err) => &err.hops,
-            RanResult::NotPrepared(_) => &[],
+            RanResult::NotPrepared(_) | RanResult::Skipped => &[],
         };
         let mask = |text: &str| mask_secrets(text, &ran.secrets, MASK);
         if self.show.timeline && !self.quiet {
@@ -324,10 +350,10 @@ impl Reporter {
         let hops: &[Hop] = match &ran.result {
             RanResult::Response(exchange) => &exchange.hops,
             RanResult::NotSent(err) => &err.hops,
-            RanResult::NotPrepared(_) => &[],
+            RanResult::NotPrepared(_) | RanResult::Skipped => &[],
         };
         let error = match &ran.result {
-            RanResult::Response(_) => Value::Null,
+            RanResult::Response(_) | RanResult::Skipped => Value::Null,
             RanResult::NotPrepared(message) => json!({"kind": "prepare", "message": message}),
             RanResult::NotSent(err) => {
                 let mut value = json!({"kind": kind_name(err.kind), "message": mask(&err.message)});
@@ -362,9 +388,12 @@ impl Reporter {
             "method": ran.method,
             "url": ran.request.as_ref().map(|r| mask(&r.url)),
             "passed": ran.outcome() == crate::Outcome::Passed,
+            "skipped": matches!(ran.result, RanResult::Skipped),
             "response": response,
             "error": error,
             "warnings": ran.warnings,
+            "scripts": serde_json::to_value(ran.report.masked(&ran.secrets, MASK))
+                .expect("reports always serialize"),
             "hops": hops.iter().map(|h| self.hop_json(h, &mask)).collect::<Vec<_>>(),
         })
     }
@@ -467,12 +496,107 @@ fn print_hop(number: usize, hop: &Hop, pad: &str, mask: &dyn Fn(&str) -> String)
 /// The reason a request failed, in a few words.
 fn failure_text(ran: &Ran) -> String {
     match &ran.result {
+        RanResult::Response(exchange) if exchange.response().status < 400 => {
+            let failed = ran.report.failed();
+            match (ran.report.errors().next(), failed) {
+                (Some((phase, _)), _) => format!("the {} script failed", phase_name(phase)),
+                (None, 1) => "1 test failed".to_owned(),
+                (None, n) => format!("{n} tests failed"),
+            }
+        }
         RanResult::Response(exchange) => {
             let r = exchange.response();
             format!("{} {}", r.status, r.reason).trim_end().to_owned()
         }
+        RanResult::Skipped => "skipped by its pre-request script".to_owned(),
         RanResult::NotPrepared(message) => message.clone(),
         RanResult::NotSent(err) => mask_secrets(&err.message, &ran.secrets, MASK),
+    }
+}
+
+fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::PreRequest => "pre-request",
+        Phase::PostResponse => "post-response",
+        Phase::Tests => "test",
+    }
+}
+
+/// What a request's scripts did, under its line: logs, then each test, then
+/// a script that failed, and notes.
+fn print_report(report: &Report, pad: &str) {
+    for note in &report.notes {
+        println!("{pad}{WARN}! {note}{WARN:#}");
+    }
+    for run in &report.runs {
+        for log in &run.logs {
+            let style = match log.level {
+                LogLevel::Warn => WARN,
+                LogLevel::Error => FAIL,
+                LogLevel::Log | LogLevel::Info | LogLevel::Debug => DIM,
+            };
+            for line in log.text.lines() {
+                println!("{pad}{DIM}│{DIM:#} {style}{line}{style:#}");
+            }
+        }
+        for test in &run.tests {
+            print_test(test, pad);
+        }
+        if let Some(error) = &run.error {
+            println!(
+                "{pad}{FAIL}✗ the {} script failed: {}{FAIL:#}",
+                phase_name(run.phase),
+                error.message
+            );
+            if let Some(at) = &error.location {
+                println!("{pad}  {DIM}{at}{DIM:#}");
+            }
+        }
+    }
+}
+
+fn print_test(test: &TestResult, pad: &str) {
+    let Some(failure) = &test.failure else {
+        println!("{pad}{PASS}✓{PASS:#} {}", test.name);
+        return;
+    };
+    println!("{pad}{FAIL}✗ {}{FAIL:#}", test.name);
+    for line in failure.message.lines() {
+        println!("{pad}  {line}");
+    }
+    if let Some(expected) = &failure.expected {
+        println!("{pad}  {DIM}expected{DIM:#} {expected}");
+    }
+    if let Some(actual) = &failure.actual {
+        println!("{pad}  {DIM}actual  {DIM:#} {actual}");
+    }
+    if let Some(at) = &failure.location {
+        println!("{pad}  {DIM}{at}{DIM:#}");
+    }
+}
+
+/// With `--quiet`: the failed tests and scripts of a request that failed,
+/// on standard error.
+fn print_script_failures(ran: &Ran) {
+    let report = ran.report.masked(&ran.secrets, MASK);
+    for test in report.tests().filter(|t| !t.passed()) {
+        let failure = test.failure.as_ref().expect("a failed test has a failure");
+        let at = failure
+            .location
+            .as_ref()
+            .map_or_else(String::new, |at| format!(" ({at})"));
+        eprintln!("  {FAIL}✗ {}{FAIL:#}: {}{at}", test.name, failure.message);
+    }
+    for (phase, error) in report.errors() {
+        let at = error
+            .location
+            .as_ref()
+            .map_or_else(String::new, |at| format!(" ({at})"));
+        eprintln!(
+            "  {FAIL}✗ the {} script failed{FAIL:#}: {}{at}",
+            phase_name(phase),
+            error.message
+        );
     }
 }
 

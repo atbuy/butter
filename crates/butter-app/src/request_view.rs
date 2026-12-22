@@ -7,6 +7,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use butter_core::collection::RequestFile;
 use butter_core::import;
@@ -154,8 +155,8 @@ pub struct RequestView {
     auth: Entity<AuthEditor>,
     docs: Entity<DocsEditor>,
     response: Entity<ResponsePanel>,
-    /// The send under way, and how to cancel it.
-    sending: Option<(Task<()>, tokio::task::AbortHandle)>,
+    /// The send under way, and how to cancel it and stop its scripts.
+    sending: Option<(Task<()>, tokio::task::AbortHandle, Arc<AtomicBool>)>,
     /// The request before a cURL command was pasted, and as the paste left
     /// it: Undo puts the first back while nothing else has changed.
     pasted: Option<(Request, Request)>,
@@ -410,6 +411,7 @@ impl RequestView {
             self.draft.clone(),
             job.environment.clone(),
         );
+        let stop = Arc::clone(&job.cancel);
         let handle = engine::send(job);
         let abort = handle.abort_handle();
         self.response.update(cx, ResponsePanel::set_sending);
@@ -422,11 +424,10 @@ impl RequestView {
                     Err(err) if err.is_cancelled() => return,
                     Err(err) => Sent::not_prepared(format!("Sending stopped unexpectedly: {err}")),
                 };
-                let captured = sent.captured.clone();
                 let sent = Arc::new(sent);
                 let (path, request, environment) = kept;
                 this.session.update(cx, |s, cx| {
-                    s.capture(captured, cx);
+                    s.remember(&sent.report, cx);
                     s.record(path, request, environment, Arc::clone(&sent), cx);
                 });
                 this.response.update(cx, |r, cx| r.set_shared(sent, cx));
@@ -434,13 +435,14 @@ impl RequestView {
             })
             .ok();
         });
-        self.sending = Some((task, abort));
+        self.sending = Some((task, abort, stop));
         cx.notify();
     }
 
     /// Stops the send under way.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, abort)) = self.sending.take() {
+        if let Some((_, abort, stop)) = self.sending.take() {
+            stop.store(true, Ordering::Relaxed);
             abort.abort();
             self.response.update(cx, ResponsePanel::set_cancelled);
             cx.notify();

@@ -98,6 +98,9 @@ pub struct Entry {
     /// Missing variables and the like, as shown after the send.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// What the scripts did: logs, tests, variables set and errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scripts: Option<crate::sending::Report>,
     /// Whether a body was cut short or a raw body left out.
     #[serde(default)]
     pub shortened: bool,
@@ -132,6 +135,8 @@ pub struct Record<'a> {
     /// The values to mask.
     pub secrets: &'a [String],
     pub warnings: &'a [String],
+    /// What the scripts did, when any ran.
+    pub scripts: Option<&'a crate::sending::Report>,
 }
 
 /// The history of one collection.
@@ -394,6 +399,10 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
         request: mask.text(&crate::butter::write::request(record.request)),
         outcome,
         warnings: record.warnings.iter().map(|w| mask.text(w)).collect(),
+        scripts: record
+            .scripts
+            .filter(|r| r.ran() || !r.notes.is_empty() || !r.captured.is_empty())
+            .map(|r| r.masked(&mask.secrets, MASK)),
         shortened,
     }
 }
