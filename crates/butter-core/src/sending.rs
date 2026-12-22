@@ -10,7 +10,11 @@
 //! 3. The caller sends it; the HTTP client is async, this module isn't.
 //! 4. [`Send::after`] captures the post-response variables, runs the
 //!    post-response scripts (request, folders from the inside out,
-//!    collection), then the tests (collection, folders, request).
+//!    collection), checks the request's assertions, then runs the tests
+//!    (collection, folders, request).
+//!
+//! [`locate`] turns a place a report points to back into the script, or
+//! assertion, an editor shows.
 //!
 //! Scripts block while they run, so call [`Send::before`] and
 //! [`Send::after`] off the UI thread. What scripts and captures set lasts in
@@ -19,7 +23,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -28,6 +31,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::assertions::{self, AssertionResult};
 use crate::bru::Document;
 use crate::capture;
 use crate::collection::{Collection, EnvironmentFile, Folder, Format};
@@ -35,8 +39,8 @@ use crate::http::{Options, Response};
 use crate::model::{Defaults, Environment, Request, Variable};
 use crate::prepare::{self, Context, PrepareError, Prepared};
 use crate::script::{
-    self, Control, Info, Input, Limits, Log, Phase, Script, ScriptError, ScriptRequest, TestResult,
-    json_text,
+    self, Control, Info, Input, Limits, Location, Log, Phase, Script, ScriptError, ScriptRequest,
+    TestResult, json_text,
 };
 use crate::secrets::SecretStore;
 use crate::vars::{Layer, Source, Variables, mask_secrets};
@@ -250,6 +254,9 @@ pub struct Report {
     /// One for each phase that had scripts, in the order they ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<PhaseRun>,
+    /// The request's assertions, checked after its post-response scripts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assertions: Vec<AssertionResult>,
     /// Things worth knowing, such as scripts that didn't run or a value
     /// that couldn't be saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -260,9 +267,15 @@ pub struct Report {
 }
 
 impl Report {
-    /// Whether any script ran.
+    /// Whether any script ran or assertion was checked.
     pub fn ran(&self) -> bool {
-        !self.runs.is_empty()
+        !self.runs.is_empty() || !self.assertions.is_empty()
+    }
+
+    /// Whether the request was checked: it has assertions or tests. Its
+    /// result then decides whether it passed, not its status.
+    pub fn checked(&self) -> bool {
+        !self.assertions.is_empty() || self.tests().next().is_some()
     }
 
     pub fn tests(&self) -> impl Iterator<Item = &TestResult> {
@@ -290,9 +303,11 @@ impl Report {
         self.tests().filter(|t| !t.passed()).count()
     }
 
-    /// No script failed and every test passed.
+    /// No script failed, and every test and assertion passed.
     pub fn ok(&self) -> bool {
-        self.errors().next().is_none() && self.failed() == 0
+        self.errors().next().is_none()
+            && self.failed() == 0
+            && self.assertions.iter().all(|a| a.passed)
     }
 
     /// The report with every value in `secrets` hidden behind `mask`.
@@ -334,6 +349,11 @@ impl Report {
             if let Some(error) = &mut run.error {
                 error.message = hide(&error.message);
             }
+        }
+        for assertion in &mut out.assertions {
+            assertion.expected = hide(&assertion.expected);
+            assertion.actual = hide_opt(&assertion.actual);
+            assertion.message = hide_opt(&assertion.message);
         }
         out
     }
@@ -402,11 +422,7 @@ impl Send<'_> {
 
     /// The scripts that run around this request: its own and those of its
     /// folders and collection.
-    ///
-    /// # Errors
-    ///
-    /// Returns a message when a script file is there but can't be read.
-    pub fn scripts(&self) -> Result<Scripts, String> {
+    pub fn scripts(&self) -> Scripts {
         let mut levels: Vec<Level<'_>> = Vec::with_capacity(self.folders.len() + 2);
         levels.push(Level::Defaults(
             PathBuf::new(),
@@ -423,10 +439,10 @@ impl Send<'_> {
         levels.push(Level::Request(self.path, self.request));
 
         let mut found = Scripts::default();
-        let mut by_level = Vec::with_capacity(levels.len());
-        for level in &levels {
-            by_level.push(self.level_scripts(level, &mut found.not_run)?);
-        }
+        let by_level: Vec<[Option<Script>; 3]> = levels
+            .iter()
+            .map(|level| self.level_scripts(level, &mut found.not_run))
+            .collect();
         for scripts in &by_level {
             found.pre_request.extend(scripts[0].clone());
             found.tests.extend(scripts[2].clone());
@@ -434,38 +450,25 @@ impl Send<'_> {
         for scripts in by_level.iter().rev() {
             found.post_response.extend(scripts[1].clone());
         }
-        Ok(found)
+        found
     }
 
-    /// One level's pre-request, post-response and test scripts.
-    fn level_scripts(
-        &self,
-        level: &Level<'_>,
-        not_run: &mut Vec<PathBuf>,
-    ) -> Result<[Option<Script>; 3], String> {
+    /// One level's pre-request, post-response and test scripts, as the
+    /// request or settings hold them, unsaved edits included.
+    fn level_scripts(&self, level: &Level<'_>, not_run: &mut Vec<PathBuf>) -> [Option<Script>; 3] {
         let root = &self.collection.root;
+        let texts = level.texts();
+        let mut out: [Option<Script>; 3] = [None, None, None];
         match self.collection.format {
             Format::Butter => {
                 let (dir, stem) = level.sidecar_base();
-                let mut out: [Option<Script>; 3] = [None, None, None];
                 for (i, (_, suffix)) in JS_SIDECARS.iter().enumerate() {
-                    let file = dir.join(format!("{stem}.{suffix}"));
-                    match fs::read_to_string(root.join(&file)) {
-                        Ok(source) if !source.trim().is_empty() => {
-                            out[i] = Some(Script {
-                                source,
-                                file,
-                                line: 1,
-                            });
-                        }
-                        Ok(_) => {}
-                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                        Err(err) => {
-                            return Err(format!(
-                                "can't read the script `{}`: {err}",
-                                file.display()
-                            ));
-                        }
+                    if let Some(source) = texts[i].filter(|t| !t.trim().is_empty()) {
+                        out[i] = Some(Script {
+                            source: source.clone(),
+                            file: dir.join(format!("{stem}.{suffix}")),
+                            line: 1,
+                        });
                     }
                 }
                 for suffix in PY_SIDECARS {
@@ -474,16 +477,14 @@ impl Send<'_> {
                         not_run.push(file);
                     }
                 }
-                Ok(out)
             }
             Format::Bru => {
-                let (file, texts) = level.bru();
+                let file = level.bru_file();
                 // The line each block starts on, from the file as saved.
                 let document = fs::read_to_string(root.join(&file))
                     .ok()
                     .and_then(|text| Document::parse(&text).ok());
                 let blocks = ["script:pre-request", "script:post-response", "tests"];
-                let mut out: [Option<Script>; 3] = [None, None, None];
                 for (i, (text, block)) in texts.into_iter().zip(blocks).enumerate() {
                     if let Some(source) = text.filter(|t| !t.trim().is_empty()) {
                         let line = document
@@ -497,9 +498,9 @@ impl Send<'_> {
                         });
                     }
                 }
-                Ok(out)
             }
         }
+        out
     }
 
     /// The variables for `request`, with the session's values and the
@@ -605,6 +606,18 @@ impl Send<'_> {
             (Phase::PostResponse, &scripts.post_response),
             (Phase::Tests, &scripts.tests),
         ] {
+            if phase == Phase::Tests {
+                // Assertions come after the post-response scripts, which can
+                // set the variables they use, and before the tests.
+                let vars = self.variables(memory);
+                report.assertions = assertions::check_all(
+                    &self.request.assertions,
+                    &self.assertion_lines(),
+                    response,
+                    time,
+                    &vars,
+                );
+            }
             if list.is_empty() {
                 continue;
             }
@@ -619,6 +632,41 @@ impl Send<'_> {
             merge_control(&mut report.control, &outcome.control);
         }
         captured.warnings
+    }
+
+    /// Where each of the request's assertions is, in order: the file and
+    /// line, from the file as saved.
+    fn assertion_lines(&self) -> Vec<Option<Location>> {
+        let count = self.request.assertions.len();
+        let Ok(text) = fs::read_to_string(self.collection.root.join(self.path)) else {
+            return vec![None; count];
+        };
+        let at = |line: u32| {
+            Some(Location {
+                file: self.path.to_path_buf(),
+                line,
+            })
+        };
+        match self.collection.format {
+            Format::Bru => {
+                let first = Document::parse(&text)
+                    .ok()
+                    .and_then(|d| d.block_line("assert"));
+                // One pair a line, from the block's first line.
+                (0..count)
+                    .map(|i| first.and_then(|f| at(f + u32::try_from(i).unwrap_or(0))))
+                    .collect()
+            }
+            Format::Butter => {
+                // The line of each `check = "…"`, in the order they appear.
+                let mut lines = text
+                    .lines()
+                    .enumerate()
+                    .filter(|(_, l)| is_check_line(l))
+                    .map(|(i, _)| u32::try_from(i + 1).unwrap_or(u32::MAX));
+                (0..count).map(|_| lines.next().and_then(at)).collect()
+            }
+        }
     }
 
     /// Runs one phase's scripts and keeps what they did.
@@ -790,25 +838,136 @@ impl Level<'_> {
         }
     }
 
-    /// A `.bru` level's file, and its scripts by phase.
-    fn bru(&self) -> (PathBuf, [Option<&String>; 3]) {
+    /// The level's scripts by phase.
+    fn texts(&self) -> [Option<&String>; 3] {
         match self {
-            Level::Defaults(dir, stem, defaults) => (
-                dir.join(format!("{stem}.bru")),
-                [
-                    defaults.script_pre_request.as_ref(),
-                    defaults.script_post_response.as_ref(),
-                    defaults.tests.as_ref(),
-                ],
-            ),
-            Level::Request(path, request) => (
-                path.to_path_buf(),
-                [
-                    request.script_pre_request.as_ref(),
-                    request.script_post_response.as_ref(),
-                    request.tests.as_ref(),
-                ],
-            ),
+            Level::Defaults(_, _, defaults) => [
+                defaults.script_pre_request.as_ref(),
+                defaults.script_post_response.as_ref(),
+                defaults.tests.as_ref(),
+            ],
+            Level::Request(_, request) => [
+                request.script_pre_request.as_ref(),
+                request.script_post_response.as_ref(),
+                request.tests.as_ref(),
+            ],
         }
     }
+
+    /// A `.bru` level's file.
+    fn bru_file(&self) -> PathBuf {
+        match self {
+            Level::Defaults(dir, stem, _) => dir.join(format!("{stem}.bru")),
+            Level::Request(path, _) => path.to_path_buf(),
+        }
+    }
+}
+
+/// Whether a line of a `.butter` file starts an assertion.
+fn is_check_line(line: &str) -> bool {
+    let line = line.trim_start().trim_start_matches('{').trim_start();
+    line.starts_with("check =") || line.starts_with("check=")
+}
+
+/// Where a [`Location`] is, as an editor shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    pub owner: Owner,
+    pub part: Part,
+    /// From 1: the line in the script's editor, or the assertion's row.
+    pub line: u32,
+}
+
+/// Whose script or assertion a [`Spot`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    /// The request file, relative to the collection root.
+    Request(PathBuf),
+    /// The folder, relative to the collection root; empty for the
+    /// collection.
+    Folder(PathBuf),
+}
+
+/// Which script, or the assertions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    PreRequest,
+    PostResponse,
+    Tests,
+    Assertions,
+}
+
+/// The script or assertion `location` (relative to the collection at
+/// `root`) points into, read from the file as saved. `None` when it isn't in
+/// one, such as a line of a `.bru` file outside its script blocks.
+pub fn locate(root: &Path, location: &Location) -> Option<Spot> {
+    let file = &location.file;
+    let name = file.file_name()?.to_str()?;
+    let dir = file.parent().map_or_default(Path::to_path_buf);
+    // The settings files' stems: the collection's at the root, else a
+    // folder's.
+    let owner = |stem: &str| {
+        let settings = if dir.as_os_str().is_empty() {
+            "collection"
+        } else {
+            "folder"
+        };
+        if stem == settings {
+            Owner::Folder(dir.clone())
+        } else {
+            Owner::Request(dir.join(format!("{stem}.{}", Format::Butter.extension())))
+        }
+    };
+    for (suffix, part) in [
+        (".pre.js", Part::PreRequest),
+        (".post.js", Part::PostResponse),
+        (".test.js", Part::Tests),
+    ] {
+        if let Some(stem) = name.strip_suffix(suffix) {
+            return Some(Spot {
+                owner: owner(stem),
+                part,
+                line: location.line,
+            });
+        }
+    }
+    let text = fs::read_to_string(root.join(file)).ok()?;
+    if let Some(stem) = name.strip_suffix(".bru") {
+        let document = Document::parse(&text).ok()?;
+        let owner = if stem == "collection" || stem == "folder" {
+            Owner::Folder(dir.clone())
+        } else {
+            Owner::Request(file.clone())
+        };
+        // The block holding the line: the one starting last before it.
+        return [
+            ("script:pre-request", Part::PreRequest),
+            ("script:post-response", Part::PostResponse),
+            ("tests", Part::Tests),
+            ("assert", Part::Assertions),
+        ]
+        .into_iter()
+        .filter_map(|(block, part)| Some((document.block_line(block)?, part)))
+        .filter(|(first, _)| *first <= location.line)
+        .max_by_key(|(first, _)| *first)
+        .map(|(first, part)| Spot {
+            owner,
+            part,
+            line: location.line - first + 1,
+        });
+    }
+    // An assertion in a `.butter` request: its row is how many come before.
+    let before = text
+        .lines()
+        .take(usize::try_from(location.line).ok()?)
+        .filter(|l| is_check_line(l))
+        .count();
+    let last = text
+        .lines()
+        .nth(usize::try_from(location.line).ok()?.checked_sub(1)?)?;
+    is_check_line(last).then(|| Spot {
+        owner: Owner::Request(file.clone()),
+        part: Part::Assertions,
+        line: u32::try_from(before).unwrap_or(u32::MAX),
+    })
 }

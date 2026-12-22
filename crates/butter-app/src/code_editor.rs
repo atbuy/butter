@@ -338,6 +338,18 @@ impl CodeEditor {
         Ok(())
     }
 
+    /// Puts the caret at the start of `line`, from 1, and focuses the
+    /// editor.
+    pub fn go_to_line(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let position = gpui_component::input::Position {
+            line: line.saturating_sub(1),
+            character: 0,
+        };
+        self.state.update(cx, |state, cx| {
+            state.set_cursor_position(position, window, cx);
+        });
+    }
+
     pub fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
         self.state.focus_handle(cx)
     }

@@ -2,8 +2,9 @@
 //! changed: the headers, variables, auth and docs that the requests inside
 //! inherit.
 //!
-//! Scripts are not edited here. In `.butter` collections they live in files
-//! of their own; in `.bru` files their blocks are left as they are.
+//! Scripts are saved too: in `.butter` collections to their files beside the
+//! settings file (`collection.pre.js`, `folder.test.js`, …), in `.bru` files
+//! as blocks.
 
 use std::path::{Path, PathBuf};
 
@@ -98,21 +99,29 @@ impl SettingsFile {
         let default_auth = self.default_auth();
         match &self.file.doc {
             Doc::Bru(doc) => bru_map::defaults(doc, auth_mode(&default_auth)),
-            Doc::Butter(_) => match self.file.butter_parsed() {
-                Some(parsed) => {
-                    let mut reader = butter_map::Reader::new(parsed.raw());
-                    butter_map::defaults(&parsed, &mut reader, default_auth)
-                }
-                None => Defaults {
-                    auth: default_auth,
-                    ..Defaults::default()
-                },
-            },
+            Doc::Butter(_) => {
+                let mut defaults = match self.file.butter_parsed() {
+                    Some(parsed) => {
+                        let mut reader = butter_map::Reader::new(parsed.raw());
+                        butter_map::defaults(&parsed, &mut reader, default_auth)
+                    }
+                    None => Defaults {
+                        auth: default_auth,
+                        ..Defaults::default()
+                    },
+                };
+                [
+                    defaults.script_pre_request,
+                    defaults.script_post_response,
+                    defaults.tests,
+                ] = self.file.butter_scripts();
+                defaults
+            }
         }
     }
 
-    /// Makes the file hold `defaults`' headers, variables, auth and docs,
-    /// rewriting only the parts that differ. Call [`SettingsFile::save`] to
+    /// Makes the file hold `defaults`' headers, variables, auth, docs and
+    /// scripts, rewriting only the parts that differ. Call [`SettingsFile::save`] to
     /// write it.
     ///
     /// # Panics
@@ -146,6 +155,11 @@ impl SettingsFile {
                         ("auth", old.auth != defaults.auth),
                     ],
                 );
+                self.file.scripts = Some([
+                    defaults.script_pre_request.clone(),
+                    defaults.script_post_response.clone(),
+                    defaults.tests.clone(),
+                ]);
             }
         }
     }

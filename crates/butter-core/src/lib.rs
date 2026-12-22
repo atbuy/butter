@@ -4,6 +4,7 @@
 //! collection files, sending requests, variables and secrets. The desktop app
 //! and the `butter` command are both built on it.
 
+pub mod assertions;
 pub mod auth;
 pub mod bru;
 pub mod butter;

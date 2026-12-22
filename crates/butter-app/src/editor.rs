@@ -16,6 +16,7 @@ use std::sync::Arc;
 use butter_core::collection::{Collection, Node};
 use butter_core::git::Repo;
 use butter_core::model::Request;
+use butter_core::sending::{Owner, Spot};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -885,12 +886,32 @@ impl Editor {
                 }
             }
             RequestViewEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
+            RequestViewEvent::GoTo(spot) => self.go_to(spot, window, cx),
             RequestViewEvent::ShowProxySettings => {
                 self.open_settings(Path::new(""), window, cx);
                 if let Some(settings) = self.active_settings().cloned() {
                     settings.update(cx, |settings, cx| {
                         settings.show_section(Section::Proxy, cx);
                     });
+                }
+            }
+        }
+    }
+
+    /// Opens the request, folder or collection a script belongs to, at the
+    /// script's line.
+    fn go_to(&mut self, spot: &Spot, window: &mut Window, cx: &mut Context<Self>) {
+        match &spot.owner {
+            Owner::Folder(dir) => {
+                self.open_settings(dir, window, cx);
+                if let Some(settings) = self.active_settings().cloned() {
+                    settings.update(cx, |settings, cx| settings.go_to(spot, window, cx));
+                }
+            }
+            Owner::Request(path) => {
+                self.open(path, true, window, cx);
+                if let Some(view) = self.active_view().cloned() {
+                    view.update(cx, |view, cx| view.go_to(spot, window, cx));
                 }
             }
         }

@@ -338,3 +338,51 @@ fn secret_values_are_hidden_in_logs_and_test_results() {
     assert!(!out.contains("s3cr3t-value"), "{out}");
     assert!(out.contains("key is ••••••"), "{out}");
 }
+
+#[test]
+fn assertions_decide_whether_a_request_passed_even_for_a_404() {
+    let base = server();
+    let dir = tempfile::tempdir().unwrap();
+    write_files(
+        dir.path(),
+        &[
+            ("bruno.json", r#"{"name": "Checks"}"#.to_owned()),
+            (
+                "1-gone.bru",
+                format!(
+                    "meta {{\n  name: Gone\n  seq: 1\n}}\n\nget {{\n  url: {base}/missing\n}}\n\nassert {{\n  res.status: eq 404\n  res.body.path: startsWith /missing\n  res.headers.content-type: contains json\n}}\n"
+                ),
+            ),
+            (
+                "2-wrong.bru",
+                format!(
+                    "meta {{\n  name: Wrong\n  seq: 2\n}}\n\nget {{\n  url: {base}/here\n}}\n\nassert {{\n  res.status: eq 200\n  res.body.method: eq POST\n}}\n"
+                ),
+            ),
+        ],
+    );
+    let output = butter(dir.path(), &["run", ".", "--color", "never"]);
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}{}", stderr(&output));
+    assert!(out.contains("✓ GET     Gone"), "{out}");
+    assert!(out.contains("✓ res.status eq 404"), "{out}");
+    assert!(
+        out.contains("✓ res.headers.content-type contains json"),
+        "{out}"
+    );
+    assert!(out.contains("✗ GET     Wrong"), "{out}");
+    assert!(out.contains("✗ res.body.method eq POST"), "{out}");
+    assert!(out.contains("expected \"GET\" to equal \"POST\""), "{out}");
+    assert!(out.contains("2-wrong.bru:12"), "{out}");
+    assert!(out.contains("5 assertions: 4 passed, 1 failed"), "{out}");
+
+    let output = butter(dir.path(), &["run", "1-gone.bru", "--output", "json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let assertions = &json["requests"][0]["scripts"]["assertions"];
+    assert_eq!(assertions[0]["target"], "res.status");
+    assert_eq!(assertions[0]["operator"], "eq");
+    assert_eq!(assertions[0]["expected"], "404");
+    assert_eq!(assertions[0]["passed"], true);
+    assert_eq!(json["summary"]["assertions"]["passed"], 3);
+}

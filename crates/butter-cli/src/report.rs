@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use anstream::{eprintln, println};
+use butter_core::assertions::AssertionResult;
 use butter_core::http::{ErrorKind, Exchange, Hop, format_duration, format_size};
 use butter_core::script::{LogLevel, Phase, TestResult};
 use butter_core::sending::Report;
@@ -136,6 +137,10 @@ impl Reporter {
                         "passed": summary.tests_passed,
                         "failed": summary.tests_failed,
                     },
+                    "assertions": {
+                        "passed": summary.assertions_passed,
+                        "failed": summary.assertions_failed,
+                    },
                     "duration_ms": millis(summary.elapsed),
                 },
             });
@@ -146,7 +151,9 @@ impl Reporter {
             return;
         }
         let tests = summary.tests_passed + summary.tests_failed;
-        if !self.pretty() || !(self.many || summary.skipped > 0 || summary.broken > 0 || tests > 0)
+        let assertions = summary.assertions_passed + summary.assertions_failed;
+        let checks = tests + assertions;
+        if !self.pretty() || !(self.many || summary.skipped > 0 || summary.broken > 0 || checks > 0)
         {
             return;
         }
@@ -169,13 +176,31 @@ impl Reporter {
             parts.join(", "),
             format_duration(summary.elapsed)
         );
-        if tests > 0 {
-            let mut parts = vec![format!("{PASS}{} passed{PASS:#}", summary.tests_passed)];
-            if summary.tests_failed > 0 {
-                parts.push(format!("{FAIL}{} failed{FAIL:#}", summary.tests_failed));
+        for (count, passed, failed, one, many) in [
+            (
+                assertions,
+                summary.assertions_passed,
+                summary.assertions_failed,
+                "assertion",
+                "assertions",
+            ),
+            (
+                tests,
+                summary.tests_passed,
+                summary.tests_failed,
+                "test",
+                "tests",
+            ),
+        ] {
+            if count == 0 {
+                continue;
             }
-            let noun = if tests == 1 { "test" } else { "tests" };
-            println!("{BOLD}{tests} {noun}{BOLD:#}: {}", parts.join(", "));
+            let mut parts = vec![format!("{PASS}{passed} passed{PASS:#}")];
+            if failed > 0 {
+                parts.push(format!("{FAIL}{failed} failed{FAIL:#}"));
+            }
+            let noun = if count == 1 { one } else { many };
+            println!("{BOLD}{count} {noun}{BOLD:#}: {}", parts.join(", "));
         }
     }
 
@@ -495,13 +520,25 @@ fn print_hop(number: usize, hop: &Hop, pad: &str, mask: &dyn Fn(&str) -> String)
 
 /// The reason a request failed, in a few words.
 fn failure_text(ran: &Ran) -> String {
+    let report = &ran.report;
     match &ran.result {
-        RanResult::Response(exchange) if exchange.response().status < 400 => {
-            let failed = ran.report.failed();
-            match (ran.report.errors().next(), failed) {
-                (Some((phase, _)), _) => format!("the {} script failed", phase_name(phase)),
-                (None, 1) => "1 test failed".to_owned(),
-                (None, n) => format!("{n} tests failed"),
+        RanResult::Response(exchange) if report.checked() || exchange.response().status < 400 => {
+            if let Some((phase, _)) = report.errors().next() {
+                return format!("the {} script failed", phase_name(phase));
+            }
+            let assertions = report.assertions.iter().filter(|a| !a.passed).count();
+            let tests = report.failed();
+            let count = |n: usize, one: &str, many: &str| {
+                format!("{n} {}", if n == 1 { one } else { many })
+            };
+            match (assertions, tests) {
+                (0, t) => format!("{} failed", count(t, "test", "tests")),
+                (a, 0) => format!("{} failed", count(a, "assertion", "assertions")),
+                (a, t) => format!(
+                    "{} and {} failed",
+                    count(a, "assertion", "assertions"),
+                    count(t, "test", "tests")
+                ),
             }
         }
         RanResult::Response(exchange) => {
@@ -522,13 +559,22 @@ fn phase_name(phase: Phase) -> &'static str {
     }
 }
 
-/// What a request's scripts did, under its line: logs, then each test, then
-/// a script that failed, and notes.
+/// What a request's scripts did, under its line, in the order it happened:
+/// each phase's logs, tests and failure, with the assertions before the
+/// tests; then notes.
 fn print_report(report: &Report, pad: &str) {
     for note in &report.notes {
         println!("{pad}{WARN}! {note}{WARN:#}");
     }
-    for run in &report.runs {
+    let assertions_at = report
+        .runs
+        .iter()
+        .position(|r| r.phase == Phase::Tests)
+        .unwrap_or(report.runs.len());
+    for (i, run) in report.runs.iter().enumerate() {
+        if i == assertions_at {
+            print_assertions(&report.assertions, pad);
+        }
         for log in &run.logs {
             let style = match log.level {
                 LogLevel::Warn => WARN,
@@ -551,6 +597,25 @@ fn print_report(report: &Report, pad: &str) {
             if let Some(at) = &error.location {
                 println!("{pad}  {DIM}{at}{DIM:#}");
             }
+        }
+    }
+    if assertions_at == report.runs.len() {
+        print_assertions(&report.assertions, pad);
+    }
+}
+
+fn print_assertions(assertions: &[AssertionResult], pad: &str) {
+    for assertion in assertions {
+        if assertion.passed {
+            println!("{pad}{PASS}✓{PASS:#} {}", assertion.label());
+            continue;
+        }
+        println!("{pad}{FAIL}✗ {}{FAIL:#}", assertion.label());
+        if let Some(message) = &assertion.message {
+            println!("{pad}  {message}");
+        }
+        if let Some(at) = &assertion.location {
+            println!("{pad}  {DIM}{at}{DIM:#}");
         }
     }
 }
@@ -579,6 +644,17 @@ fn print_test(test: &TestResult, pad: &str) {
 /// on standard error.
 fn print_script_failures(ran: &Ran) {
     let report = ran.report.masked(&ran.secrets, MASK);
+    for assertion in report.assertions.iter().filter(|a| !a.passed) {
+        let at = assertion
+            .location
+            .as_ref()
+            .map_or_else(String::new, |at| format!(" ({at})"));
+        eprintln!(
+            "  {FAIL}✗ {}{FAIL:#}: {}{at}",
+            assertion.label(),
+            assertion.message.as_deref().unwrap_or("failed")
+        );
+    }
     for test in report.tests().filter(|t| !t.passed()) {
         let failure = test.failure.as_ref().expect("a failed test has a failure");
         let at = failure

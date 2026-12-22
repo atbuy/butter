@@ -1168,6 +1168,8 @@ fn scripts_run_around_a_send_and_what_they_set_is_kept(cx: &mut TestAppContext) 
         "test(\"ok\", () => expect(res.status).to.equal(200));\ntest(\"wrong id\", () => expect(res.body.id).to.equal(8));\n",
     )
     .unwrap();
+    // As the file watcher would, after the files changed.
+    f.reload(cx);
     f.show(HEALTH, true, cx);
     f.set_url(&format!("http://127.0.0.1:{}/health", server.port), cx);
     let view = f.view(cx);
@@ -1178,14 +1180,124 @@ fn scripts_run_around_a_send_and_what_they_set_is_kept(cx: &mut TestAppContext) 
     let head = server.requests.lock().unwrap()[0].clone();
     assert!(head.contains("X-Trace: from-script\r\n"), "{head}");
     let response = f.response(cx);
+    // Failed tests are in the Tests view, not above the response.
     assert_eq!(
         cx.read_entity(&response, |r, _| r.warnings()),
-        ["Test “wrong id” failed: expected 7 to equal 8"]
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        cx.read_entity(&response, |r, cx| r.lines(View::Tests, cx)),
+        ["✓ ok", "✗ wrong id", "  expected 7 to equal 8"]
     );
     // Values scripts set are there for the next send.
     let captured = cx.read_entity(&f.session, |s, _| s.captured().clone());
     assert_eq!(captured.get("lastId").map(String::as_str), Some("7"));
     assert_eq!(captured.get("traced").map(String::as_str), Some("true"));
+}
+
+#[gpui::test]
+fn assertions_and_scripts_are_edited_saved_and_checked(cx: &mut TestAppContext) {
+    use butter_core::assertions::Operator;
+
+    let server = serve(|_| Some(json_reply(r#"{"id":7}"#)));
+    let (f, cx) = open(TabMode::Tabs, cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    f.show(HEALTH, true, cx);
+    f.set_url(&format!("http://127.0.0.1:{}/health", server.port), cx);
+    let view = f.view(cx);
+    let (scripts, tests) = cx.read_entity(&view, |v, _| v.script_editors());
+
+    // Type a post-response script and a test script, unsaved.
+    f.section(Section::Script, cx);
+    let [_, post] = cx.read_entity(&scripts, |s, _| s.editors());
+    post.update_in(cx, |e, window, cx| e.go_to_line(1, window, cx));
+    cx.simulate_input("console.warn(\"id\", res.body.id);");
+    f.section(Section::Tests, cx);
+    let test_editor = cx.read_entity(&tests, |t, _| t.editor());
+    test_editor.update_in(cx, |e, window, cx| e.go_to_line(1, window, cx));
+    cx.simulate_input("test(\"has id\", () => expect(res.body.id).to.equal(7));");
+    cx.run_until_parked();
+
+    // Two assertions: the status, and an id that is wrong on purpose.
+    let table = cx.read_entity(&tests, |t, _| t.table().unwrap());
+    let type_cell = |row: usize, value: bool, text: &str, cx: &mut VisualTestContext| {
+        let input = cx.read_entity(&table, |t, _| t.cell(row, value));
+        cx.update(|window, cx| {
+            let focus = input.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    };
+    type_cell(0, false, "res.status", cx);
+    type_cell(0, true, "200", cx);
+    type_cell(1, false, "res.body.id", cx);
+    table.update_in(cx, |t, window, cx| {
+        t.set_operator(1, Operator::Gt, window, cx);
+    });
+    type_cell(1, true, "9", cx);
+    let draft = f.draft(cx);
+    assert_eq!(
+        draft.assertions,
+        [
+            KeyValue::new("res.status", "eq 200"),
+            KeyValue::new("res.body.id", "gt 9"),
+        ]
+    );
+    assert_eq!(
+        draft.script_post_response.as_deref(),
+        Some("console.warn(\"id\", res.body.id);")
+    );
+
+    // A send runs what is typed, saved or not.
+    view.update_in(cx, |v, _, cx| v.send(cx));
+    f.wait_for_response(cx);
+    let response = f.response(cx);
+    assert_eq!(
+        cx.read_entity(&response, |r, cx| r.lines(View::Tests, cx)),
+        [
+            "✓ res.status eq 200",
+            "✗ res.body.id gt 9",
+            "  expected 7 to be greater than 9",
+            "✓ has id",
+        ]
+    );
+    let timeline = cx.read_entity(&response, |r, cx| r.lines(View::Timeline, cx));
+    assert_eq!(timeline.last().map(String::as_str), Some("id 7"));
+
+    // Saving writes the scripts beside the request and the assertions in it.
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(f.root.join("health.post.js")).unwrap(),
+        "console.warn(\"id\", res.body.id);"
+    );
+    assert!(f.root.join("health.test.js").exists());
+    let saved = f.read(HEALTH);
+    assert!(
+        saved.contains("{ check = \"res.body.id\", expect = \"gt 9\" }"),
+        "{saved}"
+    );
+
+    // The failed assertion's link shows its row in the Tests section.
+    f.section(Section::Script, cx);
+    let location = butter_core::script::Location {
+        file: PathBuf::from(HEALTH),
+        line: saved
+            .lines()
+            .position(|l| l.contains("res.body.id"))
+            .map(|i| u32::try_from(i + 1).unwrap())
+            .unwrap(),
+    };
+    response.update(cx, |_, cx| {
+        cx.emit(crate::response_panel::ResponsePanelEvent::GoTo(location));
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&view, |v, _| v.section()), Section::Tests);
+    let value = cx.read_entity(&table, |t, _| t.cell(1, true));
+    let focused = cx.update(|window, cx| value.focus_handle(cx).is_focused(window));
+    assert!(focused);
 }
 
 #[gpui::test]
@@ -1199,6 +1311,7 @@ fn a_failed_pre_request_script_stops_the_send(cx: &mut TestAppContext) {
         "// sign the request\nthrow new Error(\"no key\");\n",
     )
     .unwrap();
+    f.reload(cx);
     f.show(HEALTH, true, cx);
     f.set_url(&format!("http://127.0.0.1:{}/health", server.port), cx);
     let view = f.view(cx);

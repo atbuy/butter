@@ -10,7 +10,12 @@
 //! row, the value hidden until shown, and a warning on a plain value that
 //! looks like a secret. Such tables have no bulk edit, since the text would
 //! show every secret.
+//!
+//! An assertions table has an operator between the name (the target) and
+//! the value, picked from a list; its pairs hold `operator value` as the
+//! value, as files do.
 
+use butter_core::assertions::{self, Operator};
 use butter_core::model::KeyValue;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -22,6 +27,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::headers;
@@ -52,6 +58,8 @@ pub struct Options {
     pub headers: bool,
     /// Rows can be marked secret.
     pub secrets: bool,
+    /// Rows have an operator, as assertions do.
+    pub operators: bool,
 }
 
 impl Options {
@@ -62,7 +70,14 @@ impl Options {
             vars: None,
             headers: false,
             secrets: false,
+            operators: false,
         }
+    }
+
+    #[must_use]
+    pub fn operators(mut self) -> Self {
+        self.operators = true;
+        self
     }
 
     #[must_use]
@@ -96,6 +111,8 @@ struct Row {
     value_cell: Entity<VarInput>,
     enabled: bool,
     secret: bool,
+    /// With [`Options::operators`]: how the row compares.
+    operator: Operator,
     _subscriptions: [Subscription; 2],
 }
 
@@ -118,6 +135,7 @@ pub struct KvTable {
     vars: Option<Entity<VarScope>>,
     headers: bool,
     secrets: bool,
+    operators: bool,
 }
 
 impl EventEmitter<KvTableEvent> for KvTable {}
@@ -144,6 +162,7 @@ impl KvTable {
             vars: options.vars,
             headers: options.headers,
             secrets: options.secrets,
+            operators: options.operators,
         };
         this.set_pairs(pairs, window, cx);
         this
@@ -209,10 +228,18 @@ impl KvTable {
             self.rows.push(row);
         }
         let blank = KeyValue::new("", "");
+        let operators = self.operators;
         for (ix, row) in self.rows.iter_mut().enumerate() {
             let pair = pairs.get(ix).unwrap_or(&blank);
             row.enabled = pair.enabled;
-            for (input, text) in [(&row.name, &pair.name), (&row.value, &pair.value)] {
+            let value = if operators {
+                let (operator, value) = assertions::split(&pair.value);
+                row.operator = operator;
+                value.to_owned()
+            } else {
+                pair.value.clone()
+            };
+            for (input, text) in [(&row.name, &pair.name), (&row.value, &value)] {
                 if input.read(cx).value() != text.as_str() {
                     input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
                 }
@@ -294,6 +321,7 @@ impl KvTable {
             value_cell,
             enabled: true,
             secret: false,
+            operator: Operator::Eq,
             _subscriptions: subscriptions,
         }
     }
@@ -304,10 +332,19 @@ impl KvTable {
         let mut pairs: Vec<KeyValue> = self
             .rows
             .iter()
-            .map(|row| KeyValue {
-                name: row.name.read(cx).value().to_string(),
-                value: row.value.read(cx).value().to_string(),
-                enabled: row.enabled,
+            .map(|row| {
+                let name = row.name.read(cx).value().to_string();
+                let mut value = row.value.read(cx).value().to_string();
+                // A row with nothing typed stays blank, whatever its operator.
+                let untouched = name.is_empty() && value.is_empty() && row.operator == Operator::Eq;
+                if self.operators && !untouched {
+                    value = assertions::join(row.operator, &value);
+                }
+                KeyValue {
+                    name,
+                    value,
+                    enabled: row.enabled,
+                }
             })
             .collect();
         if self.shape == Shape::Free
@@ -356,6 +393,25 @@ impl KvTable {
         self.report(pairs, cx);
     }
 
+    /// Sets the operator of row `ix`. Picking one in the blank row makes it
+    /// a real row.
+    pub fn set_operator(
+        &mut self,
+        ix: usize,
+        operator: Operator,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.rows.get_mut(ix) else {
+            return;
+        };
+        if row.operator == operator {
+            return;
+        }
+        row.operator = operator;
+        self.rows_edited(window, cx);
+    }
+
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get_mut(ix) else {
             return;
@@ -370,6 +426,17 @@ impl KvTable {
             self.rows.remove(ix);
             let pairs = self.read_rows(cx);
             self.report(pairs, cx);
+        }
+    }
+
+    /// Puts the caret in row `ix`'s value, as when showing an assertion.
+    pub fn focus_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bulk.is_some() {
+            self.toggle_bulk(window, cx);
+        }
+        if let Some(row) = self.rows.get(ix) {
+            let focus = row.value.focus_handle(cx);
+            window.focus(&focus, cx);
         }
     }
 
@@ -476,12 +543,17 @@ impl KvTable {
                     .when(!row.enabled, |d| d.opacity(0.55))
                     .child(row.name_cell.clone()),
             )
+            .when(self.operators, |d| {
+                d.child(self.render_operator(ix, row, cx))
+            })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .when(!row.enabled, |d| d.opacity(0.55))
-                    .child(row.value_cell.clone()),
+                    .when(!self.operators || row.operator.takes_value(), |d| {
+                        d.child(row.value_cell.clone())
+                    }),
             )
             .when(self.secrets, |d| {
                 d.child(self.render_lock(ix, row, blank, cx))
@@ -525,6 +597,76 @@ impl KvTable {
 }
 
 impl KvTable {
+    /// The operator of an assertions row, picked from a list.
+    fn render_operator(&self, ix: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().border;
+        let current = row.operator;
+        let this = cx.entity().downgrade();
+        div()
+            .w(px(128.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .border_r_1()
+            .border_color(border)
+            .when(!row.enabled, |d| d.opacity(0.55))
+            .child(
+                Button::new((SharedString::from(format!("{}-operator", self.id)), ix))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .h_full()
+                    .accessibility_label(format!("Operator {current}"))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(12.5))
+                            .child(current.as_str())
+                            .child(
+                                gpui_component::Icon::new(IconName::ChevronDown)
+                                    .small()
+                                    .text_color(theme::colors(cx).text_secondary),
+                            ),
+                    )
+                    .dropdown_menu(move |menu, window, cx| {
+                        let menu = menu
+                            .accessibility_label("Operator")
+                            .scrollable(true)
+                            .max_h(px(360.0));
+                        let mut menu = menu;
+                        for op in Operator::ALL {
+                            let this = this.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(op.as_str())
+                                    .checked(op == current)
+                                    .on_click(move |_, window, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.set_operator(ix, op, window, cx);
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                            // Groups: comparisons, lists, text, length,
+                            // then the checks that take no value.
+                            if matches!(
+                                op,
+                                Operator::Lte
+                                    | Operator::NotIn
+                                    | Operator::EndsWith
+                                    | Operator::Between
+                            ) {
+                                menu = menu.separator();
+                            }
+                        }
+                        let _ = (window, cx);
+                        menu
+                    }),
+            )
+    }
+
     /// The button that makes a row secret or plain. A plain row whose name
     /// or value looks like a secret is marked with a warning.
     fn render_lock(

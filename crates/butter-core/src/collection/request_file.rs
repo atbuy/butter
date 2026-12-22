@@ -67,7 +67,13 @@ pub struct RequestFile {
     path: PathBuf,
     pub(super) doc: Doc,
     saved: String,
+    /// A `.butter` file's scripts to write beside it when saving:
+    /// pre-request, post-response and tests. `None` leaves them as they are.
+    pub(super) scripts: Option<[Option<String>; 3]>,
 }
+
+/// The files beside a `.butter` file that hold its scripts, by phase.
+const SCRIPT_SUFFIXES: [&str; 3] = ["pre.js", "post.js", "test.js"];
 
 #[derive(Debug, Clone)]
 pub(super) enum Doc {
@@ -117,6 +123,7 @@ impl RequestFile {
             path,
             doc,
             saved: text.to_owned(),
+            scripts: None,
         })
     }
 
@@ -140,10 +147,8 @@ impl RequestFile {
         self.doc.to_string()
     }
 
-    /// The request as it currently stands, including unsaved edits.
-    ///
-    /// Scripts of a `.butter` request live in their own files and are not
-    /// part of this: [`super::Collection`] reads them.
+    /// The request as it currently stands, including unsaved edits. A
+    /// `.butter` request's scripts are read from their files beside it.
     pub fn request(&self) -> Request {
         let stem = self
             .path
@@ -162,9 +167,33 @@ impl RequestFile {
                     };
                 };
                 let mut reader = butter_map::Reader::new(parsed.raw());
-                butter_map::request(&parsed, &mut reader, &stem)
+                let mut request = butter_map::request(&parsed, &mut reader, &stem);
+                [
+                    request.script_pre_request,
+                    request.script_post_response,
+                    request.tests,
+                ] = self.butter_scripts();
+                request
             }
         }
+    }
+
+    /// A `.butter` file's scripts: those set to be saved, or else those in
+    /// the files beside it. A file that can't be read counts as empty.
+    pub(super) fn butter_scripts(&self) -> [Option<String>; 3] {
+        if let Some(scripts) = &self.scripts {
+            return scripts.clone();
+        }
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        let stem = self
+            .path
+            .file_stem()
+            .map_or_default(|s| s.to_string_lossy().into_owned());
+        SCRIPT_SUFFIXES.map(|suffix| {
+            fs::read_to_string(dir.join(format!("{stem}.{suffix}")))
+                .ok()
+                .filter(|text| !text.trim().is_empty())
+        })
     }
 
     /// The parsed `.bru` file, for edits the methods below don't cover.
@@ -231,21 +260,25 @@ impl RequestFile {
 
     /// Writes the file if it has unsaved edits. The new contents are written
     /// to a temporary file first and then moved into place, so the file is
-    /// never left half-written.
+    /// never left half-written. A `.butter` file's scripts are written to
+    /// their files beside it; a script made empty has its file removed.
     ///
     /// # Errors
     ///
-    /// Returns an error when the file can't be written.
+    /// Returns an error when the file or a script can't be written.
     pub fn save(&mut self) -> Result<(), FileError> {
         let text = self.doc.to_string();
-        if text == self.saved {
-            return Ok(());
+        if text != self.saved {
+            write_atomically(&self.path, &text).map_err(|source| FileError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+            self.saved = text;
         }
-        write_atomically(&self.path, &text).map_err(|source| FileError::Io {
-            path: self.path.clone(),
-            source,
-        })?;
-        self.saved = text;
+        if let Some(scripts) = &self.scripts {
+            save_scripts(&self.path, scripts)?;
+            self.scripts = None;
+        }
         Ok(())
     }
 
@@ -278,6 +311,36 @@ impl RequestFile {
             .and_then(Block::as_dict_mut)
             .expect("the block exists and was created as a dictionary")
     }
+}
+
+/// Writes the scripts of the `.butter` file at `path` beside it, as
+/// `<stem>.pre.js`, `<stem>.post.js` and `<stem>.test.js`: only those that
+/// differ from what is there. A blank script removes its file.
+fn save_scripts(path: &Path, scripts: &[Option<String>; 3]) -> Result<(), FileError> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let stem = path
+        .file_stem()
+        .map_or_default(|s| s.to_string_lossy().into_owned());
+    for (suffix, script) in SCRIPT_SUFFIXES.into_iter().zip(scripts) {
+        let file = dir.join(format!("{stem}.{suffix}"));
+        let io_error = |source| FileError::Io {
+            path: file.clone(),
+            source,
+        };
+        let wanted = script.as_deref().filter(|s| !s.trim().is_empty());
+        let current = match fs::read_to_string(&file) {
+            Ok(text) => Some(text),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(io_error(err)),
+        };
+        match (wanted, current.as_deref()) {
+            (Some(text), Some(old)) if text == old => {}
+            (Some(text), _) => write_atomically(&file, text).map_err(io_error)?,
+            (None, Some(_)) => fs::remove_file(&file).map_err(io_error)?,
+            (None, None) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Writes `text` to a temporary file next to `path`, then renames it over

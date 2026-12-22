@@ -1,16 +1,20 @@
 //! The response to the shown request: status, time and size, then the body,
-//! the raw messages, the headers and cookies, or the timeline. Why nothing
-//! came back when the request failed.
+//! the raw messages, the headers and cookies, the assertions and tests, or
+//! the timeline with the scripts' logs. Why nothing came back when the
+//! request failed.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use butter_core::assertions::AssertionResult;
 use butter_core::cookies::{self, SetCookie};
 use butter_core::http::{
     CertificateInfo, ErrorKind, Exchange, Hop, ServerCertificate, format_duration, format_size,
 };
+use butter_core::script::{Location, LogLevel, Phase, TestResult};
+use butter_core::sending::Report;
 use butter_core::vars::mask_secrets;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -40,11 +44,18 @@ pub enum View {
     Pretty,
     Raw,
     Headers,
+    Tests,
     Timeline,
 }
 
 impl View {
-    const ALL: [View; 4] = [View::Pretty, View::Raw, View::Headers, View::Timeline];
+    const ALL: [View; 5] = [
+        View::Pretty,
+        View::Raw,
+        View::Headers,
+        View::Tests,
+        View::Timeline,
+    ];
 }
 
 enum State {
@@ -82,6 +93,8 @@ pub enum ResponsePanelEvent {
     AddClientCertificate(String),
     /// Show the collection's proxy setting, the proxy having failed.
     ShowProxySettings,
+    /// Show the script line or assertion a result points to.
+    GoTo(Location),
 }
 
 pub struct ResponsePanel {
@@ -246,8 +259,14 @@ impl ResponsePanel {
         match self.view {
             View::Pretty => shown.pretty.clone(),
             View::Raw => shown.raw.clone(),
-            View::Headers | View::Timeline => None,
+            View::Headers | View::Tests | View::Timeline => None,
         }
+    }
+
+    /// What the scripts did, secrets hidden unless revealed.
+    fn report(&self) -> Option<Report> {
+        let sent = &self.shown()?.sent;
+        Some(sent.report.masked(&self.hidden(sent), MASK))
     }
 
     fn mask(&self, sent: &Sent, text: &str) -> String {
@@ -309,6 +328,7 @@ impl ResponsePanel {
             View::Pretty => shown.pretty.is_some() && shown.image.is_none(),
             View::Raw => shown.raw.is_some(),
             View::Headers => true,
+            View::Tests => !self.check_rows().is_empty(),
             View::Timeline => false,
         }
     }
@@ -335,6 +355,7 @@ impl ResponsePanel {
                     text
                 },
             )),
+            View::Tests => Some(self.check_rows().join("\n") + "\n"),
             View::Timeline => None,
         }
     }
@@ -473,6 +494,7 @@ impl ResponsePanel {
                 return lines;
             }
             View::Timeline => return self.timeline_rows(),
+            View::Tests => return self.check_rows(),
         };
         let Some(doc) = doc else {
             return Vec::new();
@@ -511,12 +533,38 @@ impl ResponsePanel {
         self.shown().is_some_and(|s| s.image.is_some())
     }
 
-    /// The timeline as text: one row per hop, then each phase of the last.
+    /// The Tests view as text: a mark, then the assertion or test, then
+    /// why it failed.
+    fn check_rows(&self) -> Vec<String> {
+        let Some(report) = self.report() else {
+            return Vec::new();
+        };
+        let mark = |passed: bool| if passed { "✓" } else { "✗" };
+        let mut rows = Vec::new();
+        for (phase, error) in report.errors() {
+            rows.push(format!("✗ {} failed: {error}", phase_title(phase)));
+        }
+        for a in &report.assertions {
+            rows.push(format!("{} {}", mark(a.passed), a.label()));
+            rows.extend(a.message.as_ref().map(|m| format!("  {m}")));
+        }
+        for t in report.tests() {
+            rows.push(format!("{} {}", mark(t.passed()), t.name));
+            rows.extend(t.failure.as_ref().map(|f| format!("  {}", f.message)));
+        }
+        rows
+    }
+
+    /// The timeline as text: one row per hop, then each phase of the last,
+    /// then the logs.
     #[cfg(test)]
     fn timeline_rows(&self) -> Vec<String> {
         let Some(exchange) = self.exchange() else {
             return Vec::new();
         };
+        let logs: Vec<String> = self.report().map_or_else(Vec::new, |r| {
+            r.logs().map(|(_, log)| log.text.clone()).collect()
+        });
         let mut rows: Vec<String> = exchange
             .hops
             .iter()
@@ -532,6 +580,7 @@ impl ResponsePanel {
                 .into_iter()
                 .map(|(name, d)| format!("{name} {}", format_duration(d))),
         );
+        rows.extend(logs);
         rows
     }
 
@@ -819,6 +868,7 @@ impl ResponsePanel {
                         ),
                 )
             });
+        let checks = self.shown().map(|s| checks(&s.sent.report));
         TabBar::new("response-views")
             .underline()
             .px_3()
@@ -829,9 +879,14 @@ impl ResponsePanel {
                     View::Raw => "Raw".into(),
                     View::Headers if headers > 0 => format!("Headers {headers}").into(),
                     View::Headers => "Headers".into(),
+                    View::Tests => "Tests".into(),
                     View::Timeline => "Timeline".into(),
                 };
-                Tab::new().label(label)
+                let tab = Tab::new().label(label);
+                match checks {
+                    Some(counts) if view == View::Tests => tests_tab(tab, counts, cx),
+                    _ => tab,
+                }
             }))
             .suffix(tools)
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
@@ -840,7 +895,7 @@ impl ResponsePanel {
             }))
     }
 
-    fn render_view(&self, shown: &Shown, cx: &App) -> AnyElement {
+    fn render_view(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme::colors(cx);
         let note = |text: String| {
             div()
@@ -884,7 +939,8 @@ impl ResponsePanel {
                 .clone()
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             View::Headers => self.render_headers(cx),
-            View::Timeline => Self::render_timeline(exchange, cx),
+            View::Tests => self.render_tests(cx),
+            View::Timeline => self.render_timeline(exchange, cx),
         }
     }
 
@@ -943,7 +999,159 @@ impl ResponsePanel {
             .into_any_element()
     }
 
-    fn render_timeline(exchange: &Exchange, cx: &App) -> AnyElement {
+    /// Every assertion and test, passed or failed, with why and where; and
+    /// a script that failed.
+    fn render_tests(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme::colors(cx);
+        let report = self.report().unwrap_or_default();
+        let errors: Vec<_> = report.errors().map(|(p, e)| (p, e.clone())).collect();
+        let tests: Vec<TestResult> = report.tests().cloned().collect();
+        if errors.is_empty() && report.assertions.is_empty() && tests.is_empty() {
+            return div()
+                .p_4()
+                .text_color(colors.text_secondary)
+                .child("No assertions or tests")
+                .into_any_element();
+        }
+        let mut list = v_flex().px_3().py_2().gap_1().text_size(px(12.5));
+        for (ix, (phase, error)) in errors.into_iter().enumerate() {
+            list = list.child(Self::check_row(
+                ("script-error", ix),
+                false,
+                format!("{} failed", phase_title(phase)),
+                Some(error.message),
+                None,
+                error.location,
+                cx,
+            ));
+        }
+        if !report.assertions.is_empty() {
+            list = list.child(section_title("Assertions", cx));
+            for (ix, a) in report.assertions.iter().enumerate() {
+                list = list.child(Self::assertion_row(ix, a, cx));
+            }
+        }
+        if !tests.is_empty() {
+            list = list.child(section_title("Tests", cx));
+            for (ix, test) in tests.into_iter().enumerate() {
+                let (message, values, location) = match test.failure {
+                    Some(f) => (
+                        Some(f.message),
+                        f.expected.map(|e| (e, f.actual.unwrap_or_default())),
+                        f.location,
+                    ),
+                    None => (None, None, None),
+                };
+                list = list.child(Self::check_row(
+                    ("test", ix),
+                    message.is_none(),
+                    test.name,
+                    message,
+                    values,
+                    location,
+                    cx,
+                ));
+            }
+        }
+        div()
+            .id("response-tests")
+            .size_full()
+            .overflow_y_scroll()
+            .child(list)
+            .into_any_element()
+    }
+
+    fn assertion_row(ix: usize, a: &AssertionResult, cx: &mut Context<Self>) -> AnyElement {
+        let values = (!a.passed && a.actual.is_some())
+            .then(|| (a.expected.clone(), a.actual.clone().unwrap_or_default()));
+        Self::check_row(
+            ("assertion", ix),
+            a.passed,
+            a.label(),
+            if a.passed { None } else { a.message.clone() },
+            values,
+            a.location.clone(),
+            cx,
+        )
+    }
+
+    /// A row of the Tests view: a mark, the name, and for a failure why,
+    /// the expected and actual values, and a link to where it is.
+    #[allow(clippy::too_many_arguments)]
+    fn check_row(
+        id: (&'static str, usize),
+        passed: bool,
+        name: String,
+        message: Option<String>,
+        values: Option<(String, String)>,
+        location: Option<Location>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = theme::colors(cx);
+        let (mark, color) = if passed {
+            ("✓", colors.status_success)
+        } else {
+            ("✗", colors.status_server_error)
+        };
+        let value_row = |label: &'static str, value: String| {
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(64.0))
+                        .flex_none()
+                        .text_color(colors.text_secondary)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(CODE_SIZE))
+                        .child(value),
+                )
+        };
+        let link = location.map(|at| {
+            let text = at.to_string();
+            Button::new(SharedString::from(format!("{}-at-{}", id.0, id.1)))
+                .link()
+                .xsmall()
+                .label(text.clone())
+                .accessibility_label(format!("Show {text}"))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(ResponsePanelEvent::GoTo(at.clone()));
+                }))
+        });
+        v_flex()
+            .py_0p5()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(14.0)).flex_none().text_color(color).child(mark))
+                    .child(div().flex_1().min_w_0().child(name))
+                    .children(link),
+            )
+            .when(message.is_some() || values.is_some(), |row| {
+                row.child(
+                    v_flex()
+                        .pl(px(22.0))
+                        .gap_0p5()
+                        .children(message.map(|m| div().text_color(colors.text_secondary).child(m)))
+                        .when_some(values, |d, (expected, actual)| {
+                            d.child(value_row("Expected", expected))
+                                .child(value_row("Actual", actual))
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_timeline(&self, exchange: &Exchange, cx: &App) -> AnyElement {
+        let logs: Vec<(Phase, butter_core::script::Log)> =
+            self.report().map_or_else(Vec::new, |r| {
+                r.logs().map(|(p, l)| (p, l.clone())).collect()
+            });
         div()
             .id("response-timeline")
             .size_full()
@@ -968,7 +1176,11 @@ impl ResponsePanel {
                     .child(section_title("Timing", cx))
                     .children(timeline_timing(exchange.last(), cx))
                     .child(section_title("Connection", cx))
-                    .children(timeline_connection(exchange.last(), cx)),
+                    .children(timeline_connection(exchange.last(), cx))
+                    .when(!logs.is_empty(), |list| {
+                        list.child(section_title("Logs", cx))
+                            .children(timeline_logs(&logs, cx))
+                    }),
             )
             .into_any_element()
     }
@@ -978,6 +1190,91 @@ impl Default for ResponsePanel {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The Tests tab with how many passed, of how many: green when all did,
+/// else red.
+fn tests_tab(tab: Tab, (passed, total): (usize, usize), cx: &App) -> Tab {
+    if total == 0 {
+        return tab;
+    }
+    let colors = theme::colors(cx);
+    let color = if passed == total {
+        colors.status_success
+    } else {
+        colors.status_server_error
+    };
+    let failed = total - passed;
+    tab.aria_label(if failed == 0 {
+        format!("Tests, all {total} passed")
+    } else {
+        format!("Tests, {failed} of {total} failed")
+    })
+    .suffix(
+        div()
+            .ml_1()
+            .text_color(color)
+            .child(format!("{passed}/{total}")),
+    )
+}
+
+/// How many assertions and tests passed, of how many.
+fn checks(report: &Report) -> (usize, usize) {
+    let assertions = report.assertions.iter().filter(|a| a.passed).count();
+    (
+        assertions + report.passed(),
+        report.assertions.len() + report.passed() + report.failed(),
+    )
+}
+
+fn phase_title(phase: Phase) -> &'static str {
+    match phase {
+        Phase::PreRequest => "The pre-request script",
+        Phase::PostResponse => "The post-response script",
+        Phase::Tests => "The test script",
+    }
+}
+
+/// The scripts' logs, in the order written: the phase, then the text,
+/// coloured by level.
+fn timeline_logs(logs: &[(Phase, butter_core::script::Log)], cx: &App) -> Vec<AnyElement> {
+    let colors = theme::colors(cx);
+    let theme = cx.theme();
+    logs.iter()
+        .map(|(phase, log)| {
+            let color = match log.level {
+                LogLevel::Error => theme.danger,
+                LogLevel::Warn => theme.warning,
+                LogLevel::Debug => colors.text_secondary,
+                LogLevel::Log | LogLevel::Info => theme.foreground,
+            };
+            let phase = match phase {
+                Phase::PreRequest => "pre-request",
+                Phase::PostResponse => "post-response",
+                Phase::Tests => "tests",
+            };
+            h_flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(128.0))
+                        .flex_none()
+                        .text_color(colors.text_secondary)
+                        .child(phase),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(CODE_SIZE))
+                        .text_color(color)
+                        .child(log.text.clone()),
+                )
+                .into_any_element()
+        })
+        .collect()
 }
 
 /// Whether every hop before the last was a redirect, rather than a challenge

@@ -1,5 +1,6 @@
 //! The settings of a folder, or of the whole collection, in a tab: the
-//! headers, auth, variables and docs that the requests inside inherit.
+//! headers, auth, variables, scripts and docs that the requests inside
+//! inherit.
 //!
 //! Like a request, the view keeps the settings as they are on disk and as
 //! edited. Saving writes the edited copy through [`SettingsFile`], which
@@ -11,6 +12,7 @@ use std::sync::Arc;
 
 use butter_core::collection::{Collection, Node, SettingsFile};
 use butter_core::model::{Defaults, KeyValue};
+use butter_core::sending::{Part, Spot};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -25,9 +27,11 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_fle
 use crate::actions::{ConvertCollection, ExportCollection, LeaveEditor, RevertEditor};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
 use crate::certificates_view::{CertificatesView, CertificatesViewEvent};
+use crate::code_editor::CodeEditor;
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::proxy_view::{ProxyView, ProxyViewEvent};
+use crate::script_editor::{ScriptEditorEvent, ScriptsEditor, TestsEditor};
 use crate::session::Session;
 use crate::theme;
 use crate::var_scope::{CollectionVars, VarScope};
@@ -38,6 +42,8 @@ pub enum Section {
     Headers,
     Auth,
     Vars,
+    Script,
+    Tests,
     Docs,
     /// The collection's only.
     Certificates,
@@ -46,10 +52,12 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
+    const ALL: [Section; 8] = [
         Section::Headers,
         Section::Auth,
         Section::Vars,
+        Section::Script,
+        Section::Tests,
         Section::Docs,
         Section::Certificates,
         Section::Proxy,
@@ -60,6 +68,8 @@ impl Section {
             Section::Headers => "Headers",
             Section::Auth => "Auth",
             Section::Vars => "Vars",
+            Section::Script => "Script",
+            Section::Tests => "Tests",
             Section::Docs => "Docs",
             Section::Certificates => "Certificates",
             Section::Proxy => "Proxy",
@@ -125,6 +135,9 @@ pub struct SettingsView {
     tables: [Entity<KvTable>; 3],
     auth: Entity<AuthEditor>,
     docs: Entity<DocsEditor>,
+    scripts: Entity<ScriptsEditor>,
+    /// The test script: folders and collections have no assertions.
+    tests: Entity<TestsEditor>,
     /// The collection's certificates on this machine; none for a folder.
     certificates: Option<Entity<CertificatesView>>,
     /// The collection's proxy on this machine; none for a folder.
@@ -224,6 +237,7 @@ impl SettingsView {
                 Self::edited(cx);
             },
         ));
+        let (scripts, tests) = Self::make_script_editors(&defaults, &mut subscriptions, window, cx);
         let certificates = is_collection.then(|| {
             let view = cx.new(|cx| CertificatesView::new(session.clone(), cx));
             subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
@@ -259,11 +273,58 @@ impl SettingsView {
             tables,
             auth,
             docs,
+            scripts,
+            tests,
             certificates,
             proxy,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The Script and Tests sections' editors.
+    fn make_script_editors(
+        defaults: &Defaults,
+        subscriptions: &mut Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<ScriptsEditor>, Entity<TestsEditor>) {
+        let scripts = cx.new(|cx| {
+            ScriptsEditor::new(
+                defaults.script_pre_request.as_deref(),
+                defaults.script_post_response.as_deref(),
+                window,
+                cx,
+            )
+        });
+        subscriptions.push(cx.subscribe(
+            &scripts,
+            |this, scripts, ScriptEditorEvent::Changed, cx| {
+                if let Some([pre, post]) = scripts.update(cx, |s, cx| s.take_changed(cx)) {
+                    this.draft.script_pre_request = pre;
+                    this.draft.script_post_response = post;
+                    Self::edited(cx);
+                }
+            },
+        ));
+        let tests = cx.new(|cx| {
+            TestsEditor::new(
+                "settings-assertions",
+                None,
+                defaults.tests.as_deref(),
+                window,
+                cx,
+            )
+        });
+        subscriptions.push(
+            cx.subscribe(&tests, |this, tests, ScriptEditorEvent::Changed, cx| {
+                if let Some(change) = tests.update(cx, |t, cx| t.take_changed(cx)) {
+                    this.draft.tests = change.tests;
+                    Self::edited(cx);
+                }
+            }),
+        );
+        (scripts, tests)
     }
 
     fn make_table(
@@ -363,6 +424,28 @@ impl SettingsView {
         self.section
     }
 
+    /// Shows a script at a line. Folders and collections have no
+    /// assertions: those show the Tests section.
+    pub fn go_to(&mut self, spot: &Spot, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = match spot.part {
+            Part::PreRequest | Part::PostResponse => Section::Script,
+            Part::Tests | Part::Assertions => Section::Tests,
+        };
+        cx.notify();
+        let line = spot.line;
+        match spot.part {
+            Part::PreRequest | Part::PostResponse => {
+                let post = spot.part == Part::PostResponse;
+                self.scripts
+                    .update(cx, |e, cx| e.go_to(post, line, window, cx));
+            }
+            Part::Tests => self
+                .tests
+                .update(cx, |e, cx| e.go_to_line(line, window, cx)),
+            Part::Assertions => {}
+        }
+    }
+
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
@@ -450,6 +533,17 @@ impl SettingsView {
         self.auth.update(cx, |e, cx| e.set_auth(&auth, window, cx));
         self.docs
             .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
+        let d = &self.draft;
+        let (pre, post, tests) = (
+            d.script_pre_request.clone(),
+            d.script_post_response.clone(),
+            d.tests.clone(),
+        );
+        self.scripts.update(cx, |e, cx| {
+            e.set_scripts(pre.as_deref(), post.as_deref(), window, cx);
+        });
+        self.tests
+            .update(cx, |e, cx| e.set_tests(&[], tests.as_deref(), window, cx));
         self.update_scope(cx);
     }
 
@@ -467,19 +561,43 @@ impl SettingsView {
     }
 
     /// Puts back the saved docs, when they are being edited.
-    fn revert_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editing = self
+    /// Puts back the saved docs or script, whichever is being edited.
+    fn revert_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_focus = |editor: &Entity<CodeEditor>, cx: &App| {
+            editor.read(cx).focus_handle(cx).is_focused(window)
+        };
+        let [pre, post] = self.scripts.read(cx).editors();
+        if self
             .docs
             .read(cx)
             .editor()
-            .is_some_and(|e| e.read(cx).focus_handle(cx).is_focused(window));
-        if !editing {
+            .is_some_and(|e| has_focus(&e, cx))
+        {
+            let docs = self.saved.docs.clone();
+            self.draft.docs.clone_from(&docs);
+            self.docs
+                .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
+        } else if has_focus(&pre, cx) || has_focus(&post, cx) {
+            if has_focus(&pre, cx) {
+                self.draft.script_pre_request = self.saved.script_pre_request.clone();
+            } else {
+                self.draft.script_post_response = self.saved.script_post_response.clone();
+            }
+            let (pre, post) = (
+                self.draft.script_pre_request.clone(),
+                self.draft.script_post_response.clone(),
+            );
+            self.scripts.update(cx, |e, cx| {
+                e.set_scripts(pre.as_deref(), post.as_deref(), window, cx);
+            });
+        } else if has_focus(&self.tests.read(cx).editor(), cx) {
+            let tests = self.saved.tests.clone();
+            self.draft.tests.clone_from(&tests);
+            self.tests
+                .update(cx, |e, cx| e.set_tests(&[], tests.as_deref(), window, cx));
+        } else {
             return;
         }
-        let docs = self.saved.docs.clone();
-        self.draft.docs.clone_from(&docs);
-        self.docs
-            .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
         cx.emit(SettingsViewEvent::Changed);
         cx.notify();
     }
@@ -654,7 +772,7 @@ impl SettingsView {
         if self.certificates.is_some() {
             &Section::ALL
         } else {
-            &Section::ALL[..4]
+            &Section::ALL[..6]
         }
     }
 
@@ -667,7 +785,7 @@ impl SettingsView {
                 .certificates
                 .as_ref()
                 .map_or(0, |view| view.read(cx).count()),
-            Section::Auth | Section::Docs | Section::Proxy => 0,
+            Section::Auth | Section::Script | Section::Tests | Section::Docs | Section::Proxy => 0,
         }
     }
 
@@ -713,6 +831,8 @@ impl SettingsView {
             Section::Headers => tables(&[&self.tables[0]]),
             Section::Vars => tables(&[&self.tables[1], &self.tables[2]]),
             Section::Auth => self.auth.clone().into_any_element(),
+            Section::Script => self.scripts.clone().into_any_element(),
+            Section::Tests => self.tests.clone().into_any_element(),
             Section::Docs => self.docs.clone().into_any_element(),
             Section::Certificates => self
                 .certificates
@@ -757,7 +877,7 @@ impl Render for SettingsView {
                 window.focus(&this.focus, cx);
             }))
             .on_action(cx.listener(|this, _: &RevertEditor, window, cx| {
-                this.revert_docs(window, cx);
+                this.revert_editor(window, cx);
                 window.focus(&this.focus, cx);
             }))
             .child(self.render_header(cx))

@@ -469,6 +469,8 @@ Scripts and tests:
                  request; they can change it, or skip it
   post-response  the request's, then its folders' from the inside out, then
                  the collection's, after its post-response variables
+  assertions     the request's checks, such as res.status eq 200, with no
+                 script: after the post-response scripts
   tests          collection, folders, request; each test(...) is listed
                  with its result, and failed ones with what was expected
   Scripts are the <name>.pre.js, .post.js and .test.js files beside a
@@ -520,9 +522,11 @@ Proxies:
   socks5h://  a SOCKS5 proxy that looks the host up itself
 
 Exit codes:
-  0  every request got a 1xx, 2xx or 3xx response and passed its tests
-  1  a request got a 4xx or 5xx response, failed a test, could not be
-     prepared, or one of its scripts failed
+  0  every request passed: its assertions and tests when it has any,
+     otherwise a 1xx, 2xx or 3xx response
+  1  a request failed an assertion or test, got a 4xx or 5xx response
+     with no assertions or tests to check it, could not be prepared, or
+     one of its scripts failed
   2  wrong usage, or the collection or environment can't be used
   3  a request got no response: DNS, connection, TLS or timeout";
 

@@ -56,8 +56,15 @@ impl Ran {
     /// How this request affects the exit code.
     pub fn outcome(&self) -> Outcome {
         match &self.result {
+            // A request with assertions or tests is judged by them alone.
+            RanResult::Response(_) if self.report.checked() || !self.report.ok() => {
+                if self.report.ok() {
+                    Outcome::Passed
+                } else {
+                    Outcome::Failed
+                }
+            }
             RanResult::Response(exchange) if exchange.response().status >= 400 => Outcome::Failed,
-            RanResult::Response(_) if !self.report.ok() => Outcome::Failed,
             RanResult::Response(_) | RanResult::Skipped => Outcome::Passed,
             RanResult::NotSent(err) if err.is_network() => Outcome::Network,
             RanResult::NotPrepared(_) | RanResult::NotSent(_) => Outcome::Failed,
@@ -74,6 +81,9 @@ pub struct Summary {
     /// Tests that passed and failed, over every request.
     pub tests_passed: usize,
     pub tests_failed: usize,
+    /// Assertions that passed and failed, over every request.
+    pub assertions_passed: usize,
+    pub assertions_failed: usize,
     /// Broken request files, which were not run.
     pub broken: usize,
     pub elapsed: std::time::Duration,
@@ -120,6 +130,7 @@ pub async fn run(args: RunArgs) -> Outcome {
     let mut memory = Memory::new();
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
     let (mut tests_passed, mut tests_failed) = (0, 0);
+    let (mut assertions_passed, mut assertions_failed) = (0, 0);
     let mut sent = 0;
     let mut i = 0;
     while let Some((folders, entry)) = items.get(i) {
@@ -145,6 +156,10 @@ pub async fn run(args: RunArgs) -> Outcome {
         }
         tests_passed += ran.report.passed();
         tests_failed += ran.report.failed();
+        let assertions = &ran.report.assertions;
+        let passing = assertions.iter().filter(|a| a.passed).count();
+        assertions_passed += passing;
+        assertions_failed += assertions.len() - passing;
         outcome = outcome.max(this);
         reporter.request(&ran);
         let control = &ran.report.control;
@@ -169,6 +184,8 @@ pub async fn run(args: RunArgs) -> Outcome {
         skipped,
         tests_passed,
         tests_failed,
+        assertions_passed,
+        assertions_failed,
         broken: plan.broken.len(),
         elapsed: started.elapsed(),
     });
@@ -234,13 +251,7 @@ async fn send_one(
         report: Report::default(),
     };
 
-    let scripts = match send.scripts() {
-        Ok(scripts) => scripts,
-        Err(message) => {
-            ran.result = RanResult::NotPrepared(message);
-            return ran;
-        }
-    };
+    let scripts = send.scripts();
     // Scripts run here, on the run's only thread: nothing else is waiting.
     let ready = send.before(&scripts, memory, &mut ran.report);
     let ready = match ready {

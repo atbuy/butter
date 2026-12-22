@@ -54,7 +54,7 @@ impl fmt::Display for CaptureError {
 impl std::error::Error for CaptureError {}
 
 /// One step of a path into JSON.
-enum Step {
+pub(crate) enum Step {
     Key(String),
     Index(usize),
 }
@@ -141,7 +141,7 @@ pub fn post_response(
 }
 
 /// Parses `.a[0]["b c"]`. `None` when it isn't a plain path.
-fn parse_path(mut rest: &str) -> Option<Vec<Step>> {
+pub(crate) fn parse_path(mut rest: &str) -> Option<Vec<Step>> {
     let mut steps = Vec::new();
     while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix('.') {

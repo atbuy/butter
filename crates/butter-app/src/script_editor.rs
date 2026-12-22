@@ -1,0 +1,302 @@
+//! The Script and Tests sections of a request, folder or collection.
+//!
+//! [`ScriptsEditor`] holds the pre-request and post-response scripts, one
+//! editor above the other. [`TestsEditor`] holds the assertions table (for a
+//! request) and the test script. Both report edits and take new text without
+//! reporting it, as when the file changed on disk. A blank script counts as
+//! none, so saving removes its file.
+
+use butter_core::model::KeyValue;
+use gpui::AppContext as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, Window, div, px,
+};
+use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
+
+use crate::code_editor::{CodeEditor, CodeEditorEvent};
+use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
+use crate::theme;
+
+pub enum ScriptEditorEvent {
+    Changed,
+}
+
+/// One script: its editor and its text as last reported.
+struct Script {
+    title: &'static str,
+    editor: Entity<CodeEditor>,
+    text: Option<String>,
+    _subscription: Subscription,
+}
+
+impl Script {
+    fn new<V: EventEmitter<ScriptEditorEvent>>(
+        title: &'static str,
+        name: &'static str,
+        text: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) -> Self {
+        let editor = cx.new(|cx| {
+            CodeEditor::new(
+                name,
+                "javascript",
+                text.unwrap_or_default(),
+                None,
+                window,
+                cx,
+            )
+        });
+        let subscription = cx.subscribe(&editor, |_, _, CodeEditorEvent::Changed, cx| {
+            cx.emit(ScriptEditorEvent::Changed);
+        });
+        Self {
+            title,
+            editor,
+            text: text.map(str::to_owned),
+            _subscription: subscription,
+        }
+    }
+
+    /// Reads the editor. Returns whether the script changed.
+    fn read(&mut self, cx: &gpui::App) -> bool {
+        let text = self.editor.read(cx).text(cx);
+        let script = (!text.trim().is_empty()).then_some(text);
+        if script == self.text {
+            return false;
+        }
+        self.text = script;
+        true
+    }
+
+    fn set(&mut self, text: Option<&str>, window: &mut Window, cx: &mut gpui::App) {
+        if self.text.as_deref() == text {
+            return;
+        }
+        self.text = text.map(str::to_owned);
+        let text = text.unwrap_or_default().to_owned();
+        self.editor
+            .update(cx, |editor, cx| editor.set_text(&text, window, cx));
+    }
+
+    fn render(&self, cx: &gpui::App) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .flex_1()
+            .min_h(px(160.0))
+            .gap_1()
+            .child(
+                div()
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.5))
+                    .font_semibold()
+                    .text_color(theme::colors(cx).text_secondary)
+                    .child(self.title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(theme.radius)
+                    .overflow_hidden()
+                    .child(self.editor.clone()),
+            )
+    }
+}
+
+/// The pre-request and post-response scripts.
+pub struct ScriptsEditor {
+    pre: Script,
+    post: Script,
+}
+
+impl EventEmitter<ScriptEditorEvent> for ScriptsEditor {}
+
+impl ScriptsEditor {
+    pub fn new(
+        pre: Option<&str>,
+        post: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            pre: Script::new("Before the request", "Pre-request script", pre, window, cx),
+            post: Script::new(
+                "After the response",
+                "Post-response script",
+                post,
+                window,
+                cx,
+            ),
+        }
+    }
+
+    /// The scripts, pre-request then post-response, after reading the
+    /// editors. Returns `None` when neither changed since last asked.
+    pub fn take_changed(&mut self, cx: &gpui::App) -> Option<[Option<String>; 2]> {
+        let pre = self.pre.read(cx);
+        let post = self.post.read(cx);
+        (pre || post).then(|| [self.pre.text.clone(), self.post.text.clone()])
+    }
+
+    /// Shows new scripts. Not reported as an edit.
+    pub fn set_scripts(
+        &mut self,
+        pre: Option<&str>,
+        post: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pre.set(pre, window, cx);
+        self.post.set(post, window, cx);
+        cx.notify();
+    }
+
+    /// Puts the caret on `line` of the pre-request script, or of the
+    /// post-response one.
+    pub fn go_to(&self, post: bool, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let script = if post { &self.post } else { &self.pre };
+        script
+            .editor
+            .update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+    }
+
+    /// The pre-request and post-response editors.
+    pub fn editors(&self) -> [Entity<CodeEditor>; 2] {
+        [self.pre.editor.clone(), self.post.editor.clone()]
+    }
+}
+
+impl Render for ScriptsEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .px_3()
+            .pb_3()
+            .gap_3()
+            .child(self.pre.render(cx))
+            .child(self.post.render(cx))
+    }
+}
+
+/// What a Tests section edits, as reported by [`TestsEditor::take_changed`].
+pub struct TestsChange {
+    /// The assertions, when the section has them.
+    pub assertions: Option<Vec<KeyValue>>,
+    pub tests: Option<String>,
+}
+
+/// The assertions (for a request) and the test script.
+pub struct TestsEditor {
+    assertions: Option<(Entity<KvTable>, Vec<KeyValue>, Subscription)>,
+    tests: Script,
+}
+
+impl EventEmitter<ScriptEditorEvent> for TestsEditor {}
+
+impl TestsEditor {
+    /// With `assertions`, the section has an assertions table above the
+    /// script: folders and collections have none.
+    pub fn new(
+        id: &'static str,
+        assertions: Option<&[KeyValue]>,
+        tests: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let assertions = assertions.map(|pairs| {
+            let options = Options::new(Shape::Free, ["res.status", "value"]).operators();
+            let table = cx.new(|cx| {
+                let mut table = KvTable::new(id, options, pairs, window, cx);
+                table.set_title("Assertions");
+                table
+            });
+            let subscription = cx.subscribe(&table, |_, _, KvTableEvent::Changed, cx| {
+                cx.emit(ScriptEditorEvent::Changed);
+            });
+            (table, pairs.to_vec(), subscription)
+        });
+        Self {
+            assertions,
+            tests: Script::new("Test script", "Test script", tests, window, cx),
+        }
+    }
+
+    /// What changed since last asked: `None` when nothing did.
+    pub fn take_changed(&mut self, cx: &gpui::App) -> Option<TestsChange> {
+        let mut changed = self.tests.read(cx);
+        let assertions = self.assertions.as_mut().map(|(table, last, _)| {
+            let pairs = table.read(cx).pairs();
+            if pairs != last.as_slice() {
+                *last = pairs.to_vec();
+                changed = true;
+            }
+            last.clone()
+        });
+        changed.then(|| TestsChange {
+            assertions,
+            tests: self.tests.text.clone(),
+        })
+    }
+
+    /// Shows new assertions and test script. Not reported as an edit.
+    pub fn set_tests(
+        &mut self,
+        assertions: &[KeyValue],
+        tests: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((table, last, _)) = &mut self.assertions {
+            *last = assertions.to_vec();
+            table.update(cx, |table, cx| table.set_pairs(assertions, window, cx));
+        }
+        self.tests.set(tests, window, cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn table(&self) -> Option<Entity<KvTable>> {
+        self.assertions.as_ref().map(|(table, ..)| table.clone())
+    }
+
+    /// Puts the caret on `line` of the test script.
+    pub fn go_to_line(&self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.tests
+            .editor
+            .update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+    }
+
+    /// Puts the caret in assertion `row`, from 1.
+    pub fn go_to_assertion(&self, row: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((table, ..)) = &self.assertions {
+            let ix = usize::try_from(row.saturating_sub(1)).unwrap_or(0);
+            table.update(cx, |table, cx| table.focus_row(ix, window, cx));
+        }
+    }
+
+    /// The test script's editor.
+    pub fn editor(&self) -> Entity<CodeEditor> {
+        self.tests.editor.clone()
+    }
+}
+
+impl Render for TestsEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .px_3()
+            .pb_3()
+            .gap_4()
+            .when_some(self.assertions.as_ref(), |d, (table, ..)| {
+                d.child(table.clone())
+            })
+            .child(self.tests.render(cx))
+    }
+}

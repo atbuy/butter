@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use butter_core::collection::RequestFile;
 use butter_core::import;
 use butter_core::model::{Body, KeyValue, Method, Request};
+use butter_core::sending::{self, Owner, Part, Spot};
 use butter_core::url_params::{path_params_from_url, query_from_url, url_with_query};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -37,6 +38,7 @@ use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::engine::{self, Sent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::response_panel::{ResponsePanel, ResponsePanelEvent};
+use crate::script_editor::{ScriptEditorEvent, ScriptsEditor, TestsEditor};
 use crate::session::Session;
 use crate::theme;
 use crate::var_input::VarInput;
@@ -50,16 +52,20 @@ pub enum Section {
     Headers,
     Auth,
     Vars,
+    Script,
+    Tests,
     Docs,
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 6] = [
+    pub(crate) const ALL: [Section; 8] = [
         Section::Params,
         Section::Body,
         Section::Headers,
         Section::Auth,
         Section::Vars,
+        Section::Script,
+        Section::Tests,
         Section::Docs,
     ];
 
@@ -70,6 +76,8 @@ impl Section {
             Section::Headers => "Headers",
             Section::Auth => "Auth",
             Section::Vars => "Vars",
+            Section::Script => "Script",
+            Section::Tests => "Tests",
             Section::Docs => "Docs",
         }
     }
@@ -124,6 +132,9 @@ pub enum RequestViewEvent {
     Notice(String),
     /// Show the collection's proxy setting.
     ShowProxySettings,
+    /// Show a script or assertion of a folder or the collection, such as a
+    /// failed test's.
+    GoTo(Spot),
 }
 
 pub struct RequestView {
@@ -154,6 +165,8 @@ pub struct RequestView {
     body: Entity<BodyEditor>,
     auth: Entity<AuthEditor>,
     docs: Entity<DocsEditor>,
+    scripts: Entity<ScriptsEditor>,
+    tests: Entity<TestsEditor>,
     response: Entity<ResponsePanel>,
     /// The send under way, and how to cancel it and stop its scripts.
     sending: Option<(Task<()>, tokio::task::AbortHandle, Arc<AtomicBool>)>,
@@ -230,6 +243,7 @@ impl RequestView {
                 Self::edited(cx);
             },
         ));
+        let (scripts, tests) = Self::make_script_editors(&request, &mut subscriptions, window, cx);
         let response = cx.new(|_| ResponsePanel::new());
         subscriptions.push(cx.subscribe_in(&response, window, Self::on_response_event));
         Self {
@@ -250,12 +264,62 @@ impl RequestView {
             body,
             auth,
             docs,
+            scripts,
+            tests,
             response,
             sending: None,
             pasted: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The Script and Tests sections' editors.
+    fn make_script_editors(
+        request: &Request,
+        subscriptions: &mut Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<ScriptsEditor>, Entity<TestsEditor>) {
+        let scripts = cx.new(|cx| {
+            ScriptsEditor::new(
+                request.script_pre_request.as_deref(),
+                request.script_post_response.as_deref(),
+                window,
+                cx,
+            )
+        });
+        subscriptions.push(cx.subscribe(
+            &scripts,
+            |this, scripts, ScriptEditorEvent::Changed, cx| {
+                if let Some([pre, post]) = scripts.update(cx, |s, cx| s.take_changed(cx)) {
+                    this.draft.script_pre_request = pre;
+                    this.draft.script_post_response = post;
+                    Self::edited(cx);
+                }
+            },
+        ));
+        let tests = cx.new(|cx| {
+            TestsEditor::new(
+                "assertions",
+                Some(&request.assertions),
+                request.tests.as_deref(),
+                window,
+                cx,
+            )
+        });
+        subscriptions.push(
+            cx.subscribe(&tests, |this, tests, ScriptEditorEvent::Changed, cx| {
+                if let Some(change) = tests.update(cx, |t, cx| t.take_changed(cx)) {
+                    if let Some(assertions) = change.assertions {
+                        this.draft.assertions = assertions;
+                    }
+                    this.draft.tests = change.tests;
+                    Self::edited(cx);
+                }
+            }),
+        );
+        (scripts, tests)
     }
 
     /// The body editor. A GraphQL body makes a GraphQL request.
@@ -328,6 +392,18 @@ impl RequestView {
             cx.emit(RequestViewEvent::ShowProxySettings);
             return;
         }
+        if let ResponsePanelEvent::GoTo(location) = event {
+            match sending::locate(&self.root, location) {
+                Some(spot) if spot.owner == Owner::Request(self.path.clone()) => {
+                    self.go_to(&spot, window, cx);
+                }
+                Some(spot) => cx.emit(RequestViewEvent::GoTo(spot)),
+                None => cx.emit(RequestViewEvent::Notice(format!(
+                    "{location} is no longer in a script"
+                ))),
+            }
+            return;
+        }
         if let ResponsePanelEvent::AddClientCertificate(server) = event {
             // Sent again once the certificate is set.
             let this = cx.entity().downgrade();
@@ -348,9 +424,9 @@ impl RequestView {
                 session.trust_certificate(certificate, cx)
             }
             ResponsePanelEvent::SkipChecks(server) => session.skip_certificate_checks(server, cx),
-            ResponsePanelEvent::AddClientCertificate(_) | ResponsePanelEvent::ShowProxySettings => {
-                Ok(())
-            }
+            ResponsePanelEvent::AddClientCertificate(_)
+            | ResponsePanelEvent::ShowProxySettings
+            | ResponsePanelEvent::GoTo(_) => Ok(()),
         });
         match kept {
             Ok(()) => self.request_send(window, cx),
@@ -490,6 +566,16 @@ impl RequestView {
         (self.body.clone(), self.auth.clone(), self.docs.clone())
     }
 
+    #[cfg(test)]
+    pub fn script_editors(&self) -> (Entity<ScriptsEditor>, Entity<TestsEditor>) {
+        (self.scripts.clone(), self.tests.clone())
+    }
+
+    #[cfg(test)]
+    pub fn section(&self) -> Section {
+        self.section
+    }
+
     /// The request as edited, saved or not.
     pub fn draft(&self) -> &Request {
         &self.draft
@@ -566,6 +652,29 @@ impl RequestView {
         self.path = path;
         self.update_scope(cx);
         cx.notify();
+    }
+
+    /// Shows a script at a line, or an assertion, of this request.
+    pub fn go_to(&mut self, spot: &Spot, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = match spot.part {
+            Part::PreRequest | Part::PostResponse => Section::Script,
+            Part::Tests | Part::Assertions => Section::Tests,
+        };
+        cx.notify();
+        let line = spot.line;
+        match spot.part {
+            Part::PreRequest | Part::PostResponse => {
+                let post = spot.part == Part::PostResponse;
+                self.scripts
+                    .update(cx, |e, cx| e.go_to(post, line, window, cx));
+            }
+            Part::Tests => self
+                .tests
+                .update(cx, |e, cx| e.go_to_line(line, window, cx)),
+            Part::Assertions => self
+                .tests
+                .update(cx, |e, cx| e.go_to_assertion(line, window, cx)),
+        }
     }
 
     /// Puts the caret in the URL, with the URL selected to type over.
@@ -732,6 +841,19 @@ impl RequestView {
         self.auth.update(cx, |e, cx| e.set_auth(&auth, window, cx));
         self.docs
             .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
+        let r = &self.draft;
+        let (pre, post, tests, assertions) = (
+            r.script_pre_request.clone(),
+            r.script_post_response.clone(),
+            r.tests.clone(),
+            r.assertions.clone(),
+        );
+        self.scripts.update(cx, |e, cx| {
+            e.set_scripts(pre.as_deref(), post.as_deref(), window, cx);
+        });
+        self.tests.update(cx, |e, cx| {
+            e.set_tests(&assertions, tests.as_deref(), window, cx);
+        });
     }
 
     fn table(&self, list: List) -> &Entity<KvTable> {
@@ -797,12 +919,38 @@ impl RequestView {
         cx.notify();
     }
 
-    /// Puts back the saved body or docs, whichever is being edited.
+    /// Puts back the saved body, docs or script, whichever is being edited.
     fn revert_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_focus = |editor: &Entity<CodeEditor>, cx: &App| {
             editor.read(cx).focus_handle(cx).is_focused(window)
         };
-        if self
+        let [pre, post] = self.scripts.read(cx).editors();
+        if has_focus(&pre, cx) || has_focus(&post, cx) {
+            let saved = &self.saved;
+            let (pre, post) = if has_focus(&pre, cx) {
+                (
+                    saved.script_pre_request.clone(),
+                    self.draft.script_post_response.clone(),
+                )
+            } else {
+                (
+                    self.draft.script_pre_request.clone(),
+                    saved.script_post_response.clone(),
+                )
+            };
+            self.draft.script_pre_request.clone_from(&pre);
+            self.draft.script_post_response.clone_from(&post);
+            self.scripts.update(cx, |e, cx| {
+                e.set_scripts(pre.as_deref(), post.as_deref(), window, cx);
+            });
+        } else if has_focus(&self.tests.read(cx).editor(), cx) {
+            let tests = self.saved.tests.clone();
+            self.draft.tests.clone_from(&tests);
+            let assertions = self.draft.assertions.clone();
+            self.tests.update(cx, |e, cx| {
+                e.set_tests(&assertions, tests.as_deref(), window, cx);
+            });
+        } else if self
             .body
             .read(cx)
             .editors()
@@ -1013,7 +1161,8 @@ impl RequestView {
             Section::Params => r.query.len() + r.path_params.len(),
             Section::Headers => r.headers.len(),
             Section::Vars => r.vars_pre_request.len() + r.vars_post_response.len(),
-            Section::Body | Section::Auth | Section::Docs => 0,
+            Section::Tests => r.assertions.len(),
+            Section::Body | Section::Auth | Section::Script | Section::Docs => 0,
         }
     }
 
@@ -1062,14 +1211,15 @@ impl RequestView {
             ]),
             Section::Body => self.body.clone().into_any_element(),
             Section::Auth => self.auth.clone().into_any_element(),
+            Section::Script => self.scripts.clone().into_any_element(),
+            Section::Tests => self.tests.clone().into_any_element(),
             Section::Docs => self.docs.clone().into_any_element(),
         }
     }
 }
 
 /// Requests compared as files store them: their position in the folder
-/// isn't part of the file, and scripts of `.butter` requests live in files of
-/// their own.
+/// isn't part of the file.
 fn same_content(a: &Request, b: &Request) -> bool {
     let strip = |r: &Request| Request {
         seq: None,

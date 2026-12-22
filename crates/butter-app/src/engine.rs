@@ -162,7 +162,7 @@ type Prepared = (Job, Scripts, Ready, Sent);
 fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
     let mut report = Report::default();
     let result = with_send(&mut job, |send, memory| {
-        let scripts = send.scripts().map_err(NotReady::Scripts)?;
+        let scripts = send.scripts();
         let ready = send.before(&scripts, memory, &mut report)?;
         Ok::<_, NotReady>((scripts, ready))
     });
@@ -226,22 +226,17 @@ fn with_send<T>(job: &mut Job, f: impl FnOnce(&sending::Send<'_>, &mut Memory) -
     f(&send, &mut job.memory)
 }
 
-/// A line for each script after sending that failed, and the tests that
-/// failed, until the response has a view of its own for them.
+/// A line for each script that failed, shown above the response. The Tests
+/// view has these too, with every assertion and test.
 fn script_warnings(report: &Report) -> Vec<String> {
     let mut lines = Vec::new();
     for (phase, error) in report.errors() {
         let what = match phase {
             Phase::PreRequest => "pre-request script",
             Phase::PostResponse => "post-response script",
-            Phase::Tests => "tests script",
+            Phase::Tests => "test script",
         };
         lines.push(format!("The {what} failed: {error}"));
-    }
-    for test in report.tests() {
-        if let Some(failure) = &test.failure {
-            lines.push(format!("Test “{}” failed: {}", test.name, failure.message));
-        }
     }
     lines
 }

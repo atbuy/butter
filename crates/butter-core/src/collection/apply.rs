@@ -6,9 +6,9 @@
 //! included, stays exactly as it was, so saving gives the smallest diff Git
 //! can show.
 //!
-//! What a request file doesn't hold is left alone: its position (changed by
-//! moving it in the tree) and, in `.butter` files, its scripts, which live in
-//! their own files.
+//! What a request file doesn't hold is left alone: its position, changed by
+//! moving it in the tree. A `.butter` request's scripts are written to their
+//! own files beside it when it is saved.
 
 use toml_edit::{DocumentMut, Item};
 
@@ -26,7 +26,14 @@ impl RequestFile {
         let old = self.request();
         match &mut self.doc {
             Doc::Bru(doc) => bru(doc, &old, request),
-            Doc::Butter(file) => butter_file(file, &old, request),
+            Doc::Butter(file) => {
+                butter_file(file, &old, request);
+                self.scripts = Some([
+                    request.script_pre_request.clone(),
+                    request.script_post_response.clone(),
+                    request.tests.clone(),
+                ]);
+            }
         }
     }
 }
