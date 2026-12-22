@@ -11,9 +11,11 @@ use butter_core::sending::Report;
 use butter_core::vars::mask_secrets;
 use serde_json::{Value, json};
 
+use butter_core::runner::Stopped;
+
+use crate::Format;
 use crate::run::{Ran, RanResult, Summary};
 use crate::style::{self, BOLD, DIM, ERROR, FAIL, PASS, SLOW, TITLE, WARN};
-use crate::{Format, RunArgs};
 
 /// What hidden secrets are shown as.
 const MASK: &str = "••••••";
@@ -33,16 +35,25 @@ pub fn warning(message: &str) {
 }
 
 /// The details printed under each request.
-#[derive(Clone, Copy)]
-struct Show {
-    body: bool,
-    raw: bool,
-    timeline: bool,
+#[derive(Clone, Copy, Default)]
+pub struct Show {
+    pub body: bool,
+    pub raw: bool,
+    pub timeline: bool,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent switch"
+)]
 pub struct Reporter {
-    format: Format,
+    /// Readable lines on standard output.
+    lines: bool,
+    /// Collect the JSON document.
+    json: bool,
     quiet: bool,
+    /// Print only requests that fail, and the summary.
+    only_failures: bool,
     show: Show,
     name_width: usize,
     /// The folders of the last request printed, to print each heading once.
@@ -54,18 +65,25 @@ pub struct Reporter {
     environment: Option<String>,
     requests: Vec<Value>,
     broken: Vec<String>,
+    /// A label for each round, such as `sku = TPS-001`, when there is more
+    /// than one.
+    rounds: Vec<String>,
+    /// The round of the last request printed.
+    round: Option<usize>,
+    /// The requests that didn't pass, for the list at the end.
+    failures: Vec<String>,
 }
 
 impl Reporter {
-    pub fn new(args: &RunArgs) -> Self {
+    /// Prints lines as `format` says: pretty lines as each request
+    /// finishes, or one JSON document at the end.
+    pub fn new(format: Format, quiet: bool, show: Show) -> Self {
         Self {
-            format: args.output,
-            quiet: args.quiet,
-            show: Show {
-                body: args.body,
-                raw: args.raw,
-                timeline: args.timeline,
-            },
+            lines: format == Format::Pretty,
+            json: format == Format::Json,
+            quiet,
+            only_failures: false,
+            show,
             name_width: 0,
             folders: Vec::new(),
             many: false,
@@ -73,14 +91,35 @@ impl Reporter {
             environment: None,
             requests: Vec::new(),
             broken: Vec::new(),
+            rounds: Vec::new(),
+            round: None,
+            failures: Vec::new(),
         }
     }
 
-    fn pretty(&self) -> bool {
-        self.format == Format::Pretty && !self.quiet
+    /// For `butter test`: pretty lines when `lines` (with `only_failures`,
+    /// just the requests that fail), and the JSON document when `json`.
+    pub fn for_test(lines: bool, only_failures: bool, json: bool) -> Self {
+        let mut reporter = Self::new(Format::Pretty, false, Show::default());
+        reporter.lines = lines;
+        reporter.json = json;
+        reporter.only_failures = only_failures;
+        reporter
     }
 
-    pub fn start(&mut self, collection: &str, environment: Option<&str>, names: &[&str]) {
+    fn pretty(&self) -> bool {
+        self.lines && !self.quiet
+    }
+
+    /// `rounds` labels each round when there is more than one.
+    pub fn start(
+        &mut self,
+        collection: &str,
+        environment: Option<&str>,
+        names: &[&str],
+        rounds: Vec<String>,
+    ) {
+        self.rounds = rounds;
         collection.clone_into(&mut self.collection);
         self.environment = environment.map(str::to_owned);
         self.many = names.len() > 1;
@@ -94,17 +133,21 @@ impl Reporter {
             return;
         }
         let environment = environment.unwrap_or("no environment");
-        let count = match names.len() {
+        let mut count = match names.len() {
             1 => String::new(),
             n => format!(" {DIM}· {n} requests{DIM:#}"),
         };
+        if self.rounds.len() > 1 {
+            let _ = write!(count, " {DIM}· {} rounds{DIM:#}", self.rounds.len());
+        }
         println!("{TITLE}{collection}{TITLE:#} {DIM}·{DIM:#} {environment}{count}");
         println!();
     }
 
     pub fn broken(&mut self, problem: &str) {
         self.broken.push(problem.to_owned());
-        if self.format == Format::Json {
+        self.failures.push(problem.to_owned());
+        if !self.lines {
             return;
         }
         if self.quiet {
@@ -115,39 +158,68 @@ impl Reporter {
     }
 
     pub fn request(&mut self, ran: &Ran) {
-        match self.format {
-            Format::Json => self.requests.push(self.to_json(ran)),
-            Format::Pretty => self.print(ran),
+        if crate::run::outcome(ran) != crate::Outcome::Passed {
+            let mut place: Vec<&str> = ran.folders.iter().map(String::as_str).collect();
+            place.push(&ran.name);
+            let round = if self.rounds.len() > 1 {
+                format!(" (round {})", ran.iteration + 1)
+            } else {
+                String::new()
+            };
+            self.failures.push(format!(
+                "{}{round}: {}",
+                place.join(" / "),
+                failure_text(ran)
+            ));
+        }
+        if self.json {
+            let value = self.to_json(ran);
+            self.requests.push(value);
+        }
+        if self.lines {
+            self.print(ran);
         }
     }
 
-    pub fn finish(&self, summary: &Summary) {
-        if self.format == Format::Json {
-            let document = json!({
-                "collection": self.collection,
-                "environment": self.environment,
-                "requests": self.requests,
-                "broken": self.broken,
-                "summary": {
-                    "passed": summary.passed,
-                    "failed": summary.failed,
-                    "skipped": summary.skipped,
-                    "broken": summary.broken,
-                    "tests": {
-                        "passed": summary.tests_passed,
-                        "failed": summary.tests_failed,
-                    },
-                    "assertions": {
-                        "passed": summary.assertions_passed,
-                        "failed": summary.assertions_failed,
-                    },
-                    "duration_ms": millis(summary.elapsed),
+    /// Prints the summary, and gives the JSON document when one is collected.
+    pub fn finish(&self, summary: &Summary) -> Option<Value> {
+        self.print_summary(summary);
+        self.json.then(|| self.document(summary))
+    }
+
+    fn document(&self, summary: &Summary) -> Value {
+        let mut document = json!({
+            "collection": self.collection,
+            "environment": self.environment,
+            "requests": self.requests,
+            "broken": self.broken,
+            "summary": {
+                "passed": summary.passed,
+                "failed": summary.failed,
+                "skipped": summary.skipped,
+                "broken": summary.broken,
+                "tests": {
+                    "passed": summary.tests_passed,
+                    "failed": summary.tests_failed,
                 },
-            });
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&document).expect("JSON values always serialize")
-            );
+                "assertions": {
+                    "passed": summary.assertions_passed,
+                    "failed": summary.assertions_failed,
+                },
+                "duration_ms": millis(summary.elapsed),
+            },
+        });
+        if self.rounds.len() > 1 {
+            document["rounds"] = json!(self.rounds.len());
+        }
+        if let Some(stopped) = summary.stopped {
+            document["summary"]["stopped"] = json!(stopped);
+        }
+        document
+    }
+
+    fn print_summary(&self, summary: &Summary) {
+        if !self.lines {
             return;
         }
         let tests = summary.tests_passed + summary.tests_failed;
@@ -202,10 +274,43 @@ impl Reporter {
             let noun = if count == 1 { one } else { many };
             println!("{BOLD}{count} {noun}{BOLD:#}: {}", parts.join(", "));
         }
+        if let Some(stopped) = summary.stopped {
+            println!("{WARN}{}{WARN:#}", stopped_text(stopped));
+        }
+        // With --quiet for `butter test`, the failures were just printed.
+        if self.only_failures || self.failures.is_empty() || !self.many {
+            return;
+        }
+        println!();
+        println!("{FAIL}Failed{FAIL:#}");
+        for failure in &self.failures {
+            println!("  {FAIL}✗{FAIL:#} {failure}");
+        }
     }
 
     fn print(&mut self, ran: &Ran) {
         let failed = crate::run::outcome(ran) != crate::Outcome::Passed;
+        if self.only_failures && !failed {
+            return;
+        }
+        if self.rounds.len() > 1 && self.round != Some(ran.iteration) && !self.quiet {
+            self.round = Some(ran.iteration);
+            self.folders.clear();
+            let label = &self.rounds[ran.iteration.min(self.rounds.len() - 1)];
+            let label = if label.is_empty() {
+                String::new()
+            } else {
+                format!(" {DIM}· {label}{DIM:#}")
+            };
+            if ran.iteration > 0 || ran.index > 0 {
+                println!();
+            }
+            println!(
+                "{BOLD}Round {} of {}{BOLD:#}{label}",
+                ran.iteration + 1,
+                self.rounds.len()
+            );
+        }
         if self.quiet {
             if failed {
                 usage_error(&format!("{}: {}", ran.name, failure_text(ran)));
@@ -410,7 +515,7 @@ impl Reporter {
             }
             _ => Value::Null,
         };
-        json!({
+        let mut value = json!({
             "name": ran.name,
             "file": ran.file,
             "folders": ran.folders,
@@ -429,7 +534,11 @@ impl Reporter {
                 .collect::<Vec<_>>(),
             "scripts": scripts_json(&ran.report.masked(&ran.secrets, MASK)),
             "hops": hops.iter().map(|h| self.hop_json(h, &mask)).collect::<Vec<_>>(),
-        })
+        });
+        if self.rounds.len() > 1 {
+            value["round"] = json!(ran.iteration + 1);
+        }
+        value
     }
 
     fn hop_json(&self, hop: &Hop, mask: &dyn Fn(&str) -> String) -> Value {
@@ -538,7 +647,7 @@ fn print_hop(number: usize, hop: &Hop, pad: &str, mask: &dyn Fn(&str) -> String)
 }
 
 /// The reason a request failed, in a few words.
-fn failure_text(ran: &Ran) -> String {
+pub fn failure_text(ran: &Ran) -> String {
     let report = &ran.report;
     match &ran.result {
         RanResult::Response(exchange) if report.checked() || exchange.response().status < 400 => {
@@ -570,7 +679,19 @@ fn failure_text(ran: &Ran) -> String {
     }
 }
 
-fn phase_name(phase: Phase) -> &'static str {
+/// Why a run ended before its last request.
+pub fn stopped_text(stopped: Stopped) -> &'static str {
+    match stopped {
+        Stopped::Failure => "Stopped at the first failure (--bail)",
+        Stopped::Script => "Stopped by a script",
+        Stopped::Cancelled => "Stopped",
+        Stopped::TooManySends => {
+            "Stopped: scripts chose the next request 10,000 times in one round"
+        }
+    }
+}
+
+pub fn phase_name(phase: Phase) -> &'static str {
     match phase {
         Phase::PreRequest => "pre-request",
         Phase::PostResponse => "post-response",
@@ -727,7 +848,7 @@ fn pairs(headers: &[(String, String)], mask: &dyn Fn(&str) -> String) -> Vec<Val
         .collect()
 }
 
-fn kind_name(kind: ErrorKind) -> &'static str {
+pub fn kind_name(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::InvalidRequest => "invalid_request",
         ErrorKind::Dns => "dns",

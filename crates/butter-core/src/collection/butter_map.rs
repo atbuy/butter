@@ -82,6 +82,27 @@ impl<'a> Reader<'a> {
         order
     }
 
+    /// `tags = ["smoke", "orders"]`: trimmed, without empty or repeated tags.
+    fn tags(&mut self, table: &dyn TableLike) -> Vec<String> {
+        let Some(item) = table.get("tags") else {
+            return Vec::new();
+        };
+        let Some(array) = item.as_array() else {
+            self.problem(
+                Some(item),
+                "`tags` must be a list, such as `tags = [\"smoke\"]`".into(),
+            );
+            return Vec::new();
+        };
+        let mut tags = Vec::new();
+        for value in array {
+            if let Some(tag) = self.value_string(value, "tags") {
+                super::push_tag(&mut tags, &tag);
+            }
+        }
+        tags
+    }
+
     fn enabled(&mut self, table: &dyn TableLike) -> bool {
         match table.get("enabled") {
             None => true,
@@ -347,6 +368,7 @@ pub(super) fn request(doc: &Parsed, reader: &mut Reader<'_>, fallback_name: &str
             RequestKind::Http
         },
         seq: reader.order(root),
+        tags: reader.tags(root),
         method,
         url: reader.string(root, "url").unwrap_or_default(),
         query: reader.pairs(root, "params", "value"),

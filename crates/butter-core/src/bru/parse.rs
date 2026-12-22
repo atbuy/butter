@@ -55,6 +55,8 @@ const TEXT_BLOCKS: &[&str] = &[
 
 /// The marker that opens and closes a multi-line value.
 const MULTILINE: &str = "'''";
+const LIST_OPEN: &str = "[";
+const LIST_CLOSE: &str = "]";
 
 pub(super) fn document(text: &str) -> Result<Document, ParseError> {
     let newline = match text.find('\n') {
@@ -201,6 +203,9 @@ fn dict_line(
         enabled,
     };
 
+    if value_raw.trim() == LIST_OPEN {
+        return list_value(lines, start, entry);
+    }
     if value_raw.trim() != MULTILINE {
         return Ok((DictLine::Entry(entry), start + 1));
     }
@@ -229,6 +234,40 @@ fn dict_line(
     value_raw.push_str(content(lines[end]));
     entry.value_raw = value_raw;
     entry.value = value.join("\n");
+    eol(lines[end]).clone_into(&mut entry.eol);
+    Ok((DictLine::Entry(entry), end + 1))
+}
+
+/// A list value, such as `tags: [`, one item a line, up to a line holding
+/// only `]`. Its value is the items joined with `\n`.
+fn list_value(
+    lines: &[&str],
+    start: usize,
+    mut entry: Entry,
+) -> Result<(DictLine, usize), ParseError> {
+    let end = (start + 1..lines.len())
+        .find(|&i| content(lines[i]).trim() == LIST_CLOSE)
+        .ok_or_else(|| {
+            ParseError::new(
+                start + 1,
+                format!(
+                    "the list of `{}` is never ended: add a line with `{LIST_CLOSE}`",
+                    entry.key
+                ),
+            )
+        })?;
+    let mut value_raw = format!("{}{}", entry.value_raw, eol(lines[start]));
+    for line in &lines[start + 1..end] {
+        value_raw.push_str(line);
+    }
+    value_raw.push_str(content(lines[end]));
+    entry.value = lines[start + 1..end]
+        .iter()
+        .map(|line| content(line).trim())
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    entry.value_raw = value_raw;
     eol(lines[end]).clone_into(&mut entry.eol);
     Ok((DictLine::Entry(entry), end + 1))
 }

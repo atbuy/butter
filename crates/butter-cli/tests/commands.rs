@@ -52,7 +52,7 @@ fn man_pages_have_the_usual_sections() {
     }
     assert!(
         page.contains(
-            "butter\\-run(1), butter\\-new(1), butter\\-import(1), butter\\-convert(1), butter\\-export(1), butter\\-check\\-secrets(1), butter\\-completions(1), butter\\-man(1)"
+            "butter\\-run(1), butter\\-test(1), butter\\-new(1), butter\\-import(1), butter\\-convert(1), butter\\-export(1), butter\\-check\\-secrets(1), butter\\-completions(1), butter\\-man(1)"
         ),
         "{page}"
     );
@@ -68,6 +68,20 @@ fn man_pages_have_the_usual_sections() {
     }
     assert!(page.contains("\\-\\-env\\-var"), "{page}");
     assert!(!page.contains("EXTRA"), "{page}");
+    let page = stdout(&butter(&["man", "test"]));
+    for section in [
+        "\"EXAMPLES\"",
+        "\"REPORTS\"",
+        "\"CHOOSING REQUESTS\"",
+        "\"ROUNDS AND DATA FILES\"",
+        "\"SECRETS IN CI\"",
+        "\"EXIT STATUS\"",
+    ] {
+        assert!(
+            page.contains(&format!(".SH {section}")),
+            "test page lacks {section}"
+        );
+    }
 }
 
 #[test]
@@ -76,7 +90,7 @@ fn an_unknown_man_page_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "error: there is no command `nope`: choose one of run, new, import, convert, export, check-secrets, completions, man\n"
+        "error: there is no command `nope`: choose one of run, test, new, import, convert, export, check-secrets, completions, man\n"
     );
 }
 

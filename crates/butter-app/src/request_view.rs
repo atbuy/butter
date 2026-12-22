@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use butter_core::collection::RequestFile;
+use butter_core::collection::{RequestFile, parse_tags};
 use butter_core::import;
 use butter_core::model::{Body, KeyValue, Method, Request};
 use butter_core::sending::{self, Owner, Part, Spot};
@@ -22,7 +22,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Enter, InputEvent, InputState, Undo};
+use gpui_component::input::{Enter, Input, InputEvent, InputState, Undo};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
@@ -165,6 +165,8 @@ pub struct RequestView {
     body: Entity<BodyEditor>,
     auth: Entity<AuthEditor>,
     docs: Entity<DocsEditor>,
+    /// The tags, as typed: separated by commas or spaces.
+    tags: Entity<InputState>,
     scripts: Entity<ScriptsEditor>,
     tests: Entity<TestsEditor>,
     response: Entity<ResponsePanel>,
@@ -243,6 +245,20 @@ impl RequestView {
                 Self::edited(cx);
             },
         ));
+        let tags = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("smoke, orders")
+                .default_value(request.tags.join(", "))
+        });
+        subscriptions.push(cx.subscribe_in(&tags, window, |this, input, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let tags = parse_tags(&input.read(cx).value());
+                if tags != this.draft.tags {
+                    this.draft.tags = tags;
+                    Self::edited(cx);
+                }
+            }
+        }));
         let (scripts, tests) = Self::make_script_editors(&request, &mut subscriptions, window, cx);
         let response = cx.new(|_| ResponsePanel::new());
         subscriptions.push(cx.subscribe_in(&response, window, Self::on_response_event));
@@ -264,6 +280,7 @@ impl RequestView {
             body,
             auth,
             docs,
+            tags,
             scripts,
             tests,
             response,
@@ -538,6 +555,11 @@ impl RequestView {
     #[cfg(test)]
     pub fn url_input(&self) -> Entity<InputState> {
         self.url.clone()
+    }
+
+    #[cfg(test)]
+    pub fn tags_input(&self) -> Entity<InputState> {
+        self.tags.clone()
     }
 
     #[cfg(test)]
@@ -841,6 +863,12 @@ impl RequestView {
         self.auth.update(cx, |e, cx| e.set_auth(&auth, window, cx));
         self.docs
             .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
+        // Left alone while it reads as the same tags, so typing isn't undone.
+        if parse_tags(&self.tags.read(cx).value()) != self.draft.tags {
+            let text = self.draft.tags.join(", ");
+            self.tags
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
         let r = &self.draft;
         let (pre, post, tests, assertions) = (
             r.script_pre_request.clone(),
@@ -1194,7 +1222,7 @@ impl RequestView {
             })
     }
 
-    fn render_section(&self, _: &mut Context<Self>) -> AnyElement {
+    fn render_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let r = &self.draft;
         match self.section {
             Section::Params => {
@@ -1213,7 +1241,23 @@ impl RequestView {
             Section::Auth => self.auth.clone().into_any_element(),
             Section::Script => self.scripts.clone().into_any_element(),
             Section::Tests => self.tests.clone().into_any_element(),
-            Section::Docs => self.docs.clone().into_any_element(),
+            Section::Docs => v_flex()
+                .size_full()
+                .child(
+                    h_flex()
+                        .px_3()
+                        .pt_2()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme::colors(cx).text_secondary)
+                                .child("Tags"),
+                        )
+                        .child(div().w(px(360.0)).child(Input::new(&self.tags).small())),
+                )
+                .child(self.docs.clone())
+                .into_any_element(),
         }
     }
 }

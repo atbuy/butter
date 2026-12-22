@@ -54,6 +54,23 @@ pub fn read_request(path: &Path, text: &str) -> Result<Request, FileError> {
     RequestFile::unsaved(path.to_path_buf(), text).map(|file| file.request())
 }
 
+/// Adds a tag to a list: trimmed, and only once, compared without case.
+pub(crate) fn push_tag(tags: &mut Vec<String>, tag: &str) {
+    let tag = tag.trim();
+    if !tag.is_empty() && !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+        tags.push(tag.to_owned());
+    }
+}
+
+/// Tags as typed: separated by commas or spaces.
+pub fn parse_tags(text: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for tag in text.split([',', ' ', '\t', '\n']) {
+        push_tag(&mut tags, tag);
+    }
+    tags
+}
+
 /// The text of the file at `path` once it holds `request`, starting from
 /// `text`: only the parts that differ are rewritten, as saving does.
 /// Scripts kept in files beside a `.butter` file aren't written.

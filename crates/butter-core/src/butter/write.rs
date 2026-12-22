@@ -21,6 +21,10 @@ pub fn request(request: &Request) -> String {
     if let Some(order) = request.seq {
         w.line(&format!("order = {order}"));
     }
+    if !request.tags.is_empty() {
+        let tags: Vec<String> = request.tags.iter().map(|t| basic(t)).collect();
+        w.line(&format!("tags = [{}]", tags.join(", ")));
+    }
     if let Some(method) = request.method {
         w.string("method", method.as_str());
     }

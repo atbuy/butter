@@ -61,6 +61,16 @@ pub(super) fn request(doc: &Document, fallback_name: &str) -> Request {
         _ => RequestKind::Http,
     };
     let seq = value(doc, "meta", "seq").and_then(|s| s.trim().parse().ok());
+    let mut tags = Vec::new();
+    if let Some(entry) = doc
+        .block("meta")
+        .and_then(|b| b.as_dict())
+        .and_then(|d| d.entry("tags"))
+    {
+        for tag in entry.list() {
+            super::push_tag(&mut tags, &tag);
+        }
+    }
 
     let (method, url, body_mode, auth_mode) = match method_block(doc) {
         Some((method, block)) => {
@@ -80,6 +90,7 @@ pub(super) fn request(doc: &Document, fallback_name: &str) -> Request {
         name,
         kind,
         seq,
+        tags,
         method,
         url,
         query: pairs(doc, "params:query"),

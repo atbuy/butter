@@ -21,7 +21,7 @@ use butter_core::snippet;
 use butter_core::vars::{Layer, Source, Variables};
 
 use crate::report::{self, Reporter};
-use crate::{Outcome, RunArgs};
+use crate::{Outcome, RunArgs, SendArgs};
 
 pub use butter_core::runner::{Ran, RanResult};
 
@@ -48,12 +48,31 @@ pub struct Summary {
     pub assertions_failed: usize,
     /// Broken request files, which were not run.
     pub broken: usize,
+    /// Why the run ended before its last request.
+    pub stopped: Option<runner::Stopped>,
     pub elapsed: std::time::Duration,
+}
+
+impl Summary {
+    pub fn new(totals: &runner::Totals, broken: usize, elapsed: std::time::Duration) -> Self {
+        Self {
+            passed: totals.passed,
+            failed: totals.failed,
+            skipped: totals.skipped + totals.not_run,
+            tests_passed: totals.tests_passed,
+            tests_failed: totals.tests_failed,
+            assertions_passed: totals.assertions_passed,
+            assertions_failed: totals.assertions_failed,
+            broken,
+            stopped: totals.stopped,
+            elapsed,
+        }
+    }
 }
 
 pub async fn run(args: RunArgs) -> Outcome {
     let started = Instant::now();
-    let plan = match Plan::load(&args) {
+    let plan = match Plan::load(&args.path, &args.send) {
         Ok(plan) => plan,
         Err(message) => {
             report::usage_error(&message);
@@ -63,23 +82,32 @@ pub async fn run(args: RunArgs) -> Outcome {
     if let Some(language) = args.print {
         return print_code(&plan, &args, language);
     }
-    let client = match configured_client(&args, &plan.collection.root) {
+    let client = match configured_client(&args.send, &plan.collection.root) {
         Ok(client) => client,
         Err(message) => {
             report::usage_error(&message);
             return Outcome::Usage;
         }
     };
-    let options = send_options(&args);
+    let options = send_options(&args.send);
 
     let collection = &plan.collection;
     let items = plan.items();
-    let mut reporter = Reporter::new(&args);
+    let mut reporter = Reporter::new(
+        args.output,
+        args.quiet,
+        report::Show {
+            body: args.body,
+            raw: args.raw,
+            timeline: args.timeline,
+        },
+    );
     let names: Vec<&str> = items.iter().map(|(_, e)| e.request.name.as_str()).collect();
     reporter.start(
         &collection.name,
         plan.environment().map(|e| e.name.as_str()),
         &names,
+        Vec::new(),
     );
     let mut outcome = Outcome::Passed;
     for problem in &plan.broken {
@@ -116,17 +144,13 @@ pub async fn run(args: RunArgs) -> Outcome {
             Event::Warning(message) => report::warning(&message),
         })
         .await;
-    reporter.finish(&Summary {
-        passed: totals.passed,
-        failed: totals.failed,
-        skipped: totals.skipped + totals.not_run,
-        tests_passed: totals.tests_passed,
-        tests_failed: totals.tests_failed,
-        assertions_passed: totals.assertions_passed,
-        assertions_failed: totals.assertions_failed,
-        broken: plan.broken.len(),
-        elapsed: started.elapsed(),
-    });
+    let summary = Summary::new(&totals, plan.broken.len(), started.elapsed());
+    if let Some(document) = reporter.finish(&summary) {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&document).expect("JSON values always serialize")
+        );
+    }
     outcome
 }
 
@@ -189,7 +213,7 @@ fn print_code(plan: &Plan, args: &RunArgs, language: snippet::Language) -> Outco
 }
 
 /// How each request is sent, from the options.
-fn send_options(args: &RunArgs) -> Options {
+pub fn send_options(args: &SendArgs) -> Options {
     Options {
         follow_redirects: !args.no_follow,
         max_redirects: args.max_redirects,
@@ -206,14 +230,14 @@ fn send_options(args: &RunArgs) -> Options {
 
 /// The client the options ask for: certificates, the collection's
 /// settings for this machine, and the proxy.
-fn configured_client(args: &RunArgs, root: &Path) -> Result<Client, String> {
+pub fn configured_client(args: &SendArgs, root: &Path) -> Result<Client, String> {
     let client = client(args)?;
     let identity = client_identity(args)?;
     let client = with_local_settings(root, client, identity);
     with_proxy_options(args, client)
 }
 
-fn client(args: &RunArgs) -> Result<Client, String> {
+fn client(args: &SendArgs) -> Result<Client, String> {
     let mut client = Client::new();
     if let Some(path) = &args.cacert {
         let pem = fs::read(path)
@@ -269,7 +293,7 @@ fn with_local_settings(root: &Path, client: Client, identity: Option<ClientIdent
 /// `client` with the proxy of `--proxy`, its password from
 /// `BUTTER_PROXY_PASSWORD` when the URL has none, and the hosts of
 /// `--no-proxy` reached directly.
-fn with_proxy_options(args: &RunArgs, mut client: Client) -> Result<Client, String> {
+fn with_proxy_options(args: &SendArgs, mut client: Client) -> Result<Client, String> {
     let mut rules = match &args.proxy {
         Some(url) => {
             let mut proxy =
@@ -293,7 +317,7 @@ fn with_proxy_options(args: &RunArgs, mut client: Client) -> Result<Client, Stri
 
 /// The client certificate of `--cert`, with its password from
 /// `BUTTER_CERT_PASSWORD`.
-fn client_identity(args: &RunArgs) -> Result<Option<ClientIdentity>, String> {
+fn client_identity(args: &SendArgs) -> Result<Option<ClientIdentity>, String> {
     let Some(cert) = &args.cert else {
         return Ok(None);
     };
@@ -313,25 +337,25 @@ fn client_identity(args: &RunArgs) -> Result<Option<ClientIdentity>, String> {
 }
 
 /// What a run will do, worked out before anything is sent.
-struct Plan {
-    collection: Collection,
+pub struct Plan {
+    pub collection: Collection,
     /// The folder or file to run, relative to the collection.
-    start: PathBuf,
+    pub start: PathBuf,
     /// The chosen environment's position in the collection's list.
     environment: Option<usize>,
-    overrides: Layer,
+    pub overrides: Layer,
     /// Broken request files within the run, as `path:line: message`.
-    broken: Vec<String>,
+    pub broken: Vec<String>,
 }
 
 impl Plan {
-    fn load(args: &RunArgs) -> Result<Self, String> {
-        let target = fs::canonicalize(&args.path)
-            .map_err(|_| format!("`{}` does not exist", args.path.display()))?;
+    pub fn load(path: &Path, args: &SendArgs) -> Result<Self, String> {
+        let target =
+            fs::canonicalize(path).map_err(|_| format!("`{}` does not exist", path.display()))?;
         let root = Collection::find_root(&target).ok_or_else(|| {
             format!(
                 "`{}` is not inside a collection: neither it nor any folder above it has a collection.butter or bruno.json file",
-                args.path.display()
+                path.display()
             )
         })?;
         let collection = Collection::open(&root).map_err(|e| e.to_string())?;
@@ -351,7 +375,7 @@ impl Plan {
             if !is_request {
                 return Err(format!(
                     "`{}` is not a request file{}",
-                    args.path.display(),
+                    path.display(),
                     if target.extension().is_some_and(|e| e == "bru") {
                         ": it holds collection, folder or environment settings"
                     } else {
@@ -378,7 +402,12 @@ impl Plan {
 
         let mut overrides = Layer::new(Source::Override);
         let env = environment.map(|i| &collection.environments[i]);
-        for (name, value) in &args.env_vars {
+        let mut values = Vec::new();
+        for file in &args.env_files {
+            values.extend(read_env_file(file)?);
+        }
+        values.extend(args.env_vars.iter().cloned());
+        for (name, value) in &values {
             let secret =
                 env.is_some_and(|env| env.variables.iter().any(|v| v.secret && &v.name == name));
             overrides.set(name, value, secret);
@@ -392,22 +421,22 @@ impl Plan {
             broken,
         };
         if plan.items().is_empty() && plan.broken.is_empty() {
-            return Err(format!("`{}` holds no requests", args.path.display()));
+            return Err(format!("`{}` holds no requests", path.display()));
         }
         Ok(plan)
     }
 
-    fn environment(&self) -> Option<&Environment> {
+    pub fn environment(&self) -> Option<&Environment> {
         self.environment.map(|i| &self.collection.environments[i])
     }
 
     /// The requests to send, in collection order.
-    fn items(&self) -> Vec<(Vec<&Folder>, &RequestEntry)> {
+    pub fn items(&self) -> Vec<(Vec<&Folder>, &RequestEntry)> {
         runner::requests(&self.collection, &self.start, None)
     }
 
     /// Where secret values come from: only opened when the environment has secrets.
-    fn secret_store(&self) -> Box<dyn SecretStore> {
+    pub fn secret_store(&self) -> Box<dyn SecretStore> {
         match self.environment() {
             Some(env) if env.variables.iter().any(|v| v.secret) => {
                 secrets::open(&self.collection.root)
@@ -415,4 +444,28 @@ impl Plan {
             _ => Box::new(MemoryStore::new()),
         }
     }
+}
+
+/// The `NAME=VALUE` lines of an `--env-file`, as a `.env` file holds them:
+/// `#` comments, quotes and `export` allowed.
+fn read_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
+    let lines = dotenvy::from_path_iter(path).map_err(|err| match err {
+        dotenvy::Error::Io(err) => {
+            format!("can't read the variables file {}: {err}", path.display())
+        }
+        other => format!("can't read the variables file {}: {other}", path.display()),
+    })?;
+    lines
+        .map(|line| {
+            line.map_err(|err| match err {
+                dotenvy::Error::LineParse(text, at) => format!(
+                    "the variables file {} has a line that isn't NAME=VALUE: `{}` (at character {})",
+                    path.display(),
+                    text.lines().next().unwrap_or_default(),
+                    at + 1
+                ),
+                other => format!("can't read the variables file {}: {other}", path.display()),
+            })
+        })
+        .collect()
 }

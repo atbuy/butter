@@ -636,6 +636,33 @@ fn docs_can_be_added_and_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tags_are_typed_beside_the_docs_and_saved(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.section(Section::Docs, cx);
+    let input = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.tags_input())
+    };
+    cx.update(|window, cx| {
+        let focus = input.focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_input("smoke, Smoke  nightly,");
+    cx.run_until_parked();
+    assert_eq!(f.draft(cx).tags, ["smoke", "nightly"]);
+    assert_eq!(f.dirty(cx), 1);
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    let text = f.read(HEALTH);
+    assert!(text.contains("tags = [\"smoke\", \"nightly\"]\n"), "{text}");
+    // What was typed stays as typed.
+    assert_eq!(
+        cx.read_entity(&input, |i, _| i.value().to_string()),
+        "smoke, Smoke  nightly,"
+    );
+}
+
+#[gpui::test]
 fn vim_keys_edit_the_docs_and_q_bang_puts_them_back(cx: &mut TestAppContext) {
     let (f, cx) = open(TabMode::Tabs, cx);
     cx.update(|_, cx| crate::vim_mode::init(true, cx));

@@ -45,6 +45,10 @@ x509-parser = { version = "0.18.1", default-features = false }
 yaml-rust2 = "0.13.2"
 zeroize = "1.9.2"
 
+[features]
+# Builds libdbus from source, for a static binary (a musl build).
+vendored = ["keyring/vendored"]
+
 [dev-dependencies]
 hyper = { version = "1.13.1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "server"] }

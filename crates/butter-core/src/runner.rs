@@ -230,6 +230,131 @@ pub fn requests<'a>(
         .collect()
 }
 
+/// Which requests of a run to take, by file pattern and tag. A request is
+/// taken when it matches an `include` pattern (or there are none), has one
+/// of `tags` (or there are none), and matches no `exclude` pattern and has
+/// none of `exclude_tags`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// Patterns for request files, relative to the collection, such as
+    /// `orders/**` or `**/*-admin.bru`. A pattern also takes everything in
+    /// the folders it matches.
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    /// Tags, compared without case.
+    pub tags: Vec<String>,
+    pub exclude_tags: Vec<String>,
+}
+
+impl Filter {
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty()
+            && self.exclude.is_empty()
+            && self.tags.is_empty()
+            && self.exclude_tags.is_empty()
+    }
+
+    /// Whether the run takes this request.
+    pub fn takes(&self, entry: &RequestEntry) -> bool {
+        let path = slash_path(&entry.path);
+        let has = |tags: &[String]| {
+            tags.iter().any(|tag| {
+                entry
+                    .request
+                    .tags
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(tag))
+            })
+        };
+        (self.include.is_empty() || self.include.iter().any(|p| path_matches(p, &path)))
+            && !self.exclude.iter().any(|p| path_matches(p, &path))
+            && (self.tags.is_empty() || has(&self.tags))
+            && !has(&self.exclude_tags)
+    }
+
+    /// The request files of a run of `start` that the filter takes, in
+    /// order, for [`Settings::only`].
+    pub fn select(&self, collection: &Collection, start: &Path) -> Vec<PathBuf> {
+        requests(collection, start, None)
+            .into_iter()
+            .filter(|(_, entry)| self.takes(entry))
+            .map(|(_, entry)| entry.path.clone())
+            .collect()
+    }
+}
+
+/// A path with `/` between its parts, on every system.
+fn slash_path(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Whether `pattern` matches `path` or one of the folders it is in. `*` and
+/// `?` stay within one part of the path, `**` spans any number of parts.
+/// A leading `./` or `/` is ignored.
+pub fn path_matches(pattern: &str, path: &str) -> bool {
+    let pattern = pattern.trim();
+    let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
+    let pattern = pattern.trim_start_matches('/').trim_end_matches('/');
+    if pattern.is_empty() {
+        return false;
+    }
+    let pattern: Vec<&str> = pattern.split('/').collect();
+    let parts: Vec<&str> = path.split('/').collect();
+    (1..=parts.len()).any(|n| parts_match(&pattern, &parts[..n]))
+}
+
+fn parts_match(pattern: &[&str], parts: &[&str]) -> bool {
+    match pattern.split_first() {
+        None => parts.is_empty(),
+        Some((&"**", rest)) => (0..=parts.len()).any(|skip| parts_match(rest, &parts[skip..])),
+        Some((first, rest)) => parts.split_first().is_some_and(|(part, others)| {
+            part_matches(first.as_bytes(), part.as_bytes()) && parts_match(rest, others)
+        }),
+    }
+}
+
+/// `*` and `?` within one part of a path.
+fn part_matches(pattern: &[u8], text: &[u8]) -> bool {
+    // The classic two-pointer match, going back to the last `*` on a miss.
+    let (mut p, mut t) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match pattern.get(p) {
+            Some(b'*') => {
+                star = Some((p, t));
+                p += 1;
+            }
+            Some(&c) if c == b'?' || c == text[t] => {
+                // `?` takes a whole character, not one byte of it.
+                let len = if c == b'?' { utf8_len(text[t]) } else { 1 };
+                p += 1;
+                t += len;
+            }
+            _ => match star {
+                Some((sp, st)) => {
+                    p = sp + 1;
+                    t = st + 1;
+                    star = Some((sp, st + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|&c| c == b'*')
+}
+
+fn utf8_len(first: u8) -> usize {
+    match first {
+        0xF0.. => 4,
+        0xE0.. => 3,
+        0xC0.. => 2,
+        _ => 1,
+    }
+}
+
 /// One run, and everything it sends with.
 pub struct Runner<'a> {
     pub collection: &'a Collection,
@@ -616,6 +741,42 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Vec<String>)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_match_patterns() {
+        let yes = [
+            ("orders", "orders/list.bru"),
+            ("orders/", "orders/list.bru"),
+            ("./orders/*", "orders/list.bru"),
+            ("orders/**", "orders/fulfilment/ship.bru"),
+            ("**/ship.bru", "orders/fulfilment/ship.bru"),
+            ("**/*.bru", "health.bru"),
+            ("orders/*/ship.*", "orders/fulfilment/ship.butter"),
+            ("*-admin.bru", "users-admin.bru"),
+            ("h?alth.bru", "health.bru"),
+            ("caf?.bru", "café.bru"),
+            ("**", "a/b.bru"),
+        ];
+        for (pattern, path) in yes {
+            assert!(path_matches(pattern, path), "{pattern} should match {path}");
+        }
+        let no = [
+            ("order", "orders/list.bru"),
+            ("*.bru", "orders/list.bru/x"),
+            ("orders/*.bru", "orders/fulfilment/ship.bru"),
+            ("", "a.bru"),
+            ("h?alth.bru", "hlth.bru"),
+        ];
+        for (pattern, path) in no {
+            assert!(
+                !path_matches(pattern, path),
+                "{pattern} shouldn't match {path}"
+            );
+        }
+        // A folder pattern takes what is inside.
+        assert!(path_matches("*", "orders/fulfilment/ship.bru"));
+        assert!(path_matches("orders/fulfil*", "orders/fulfilment/ship.bru"));
+    }
 
     fn row(pairs: &[(&str, &str)]) -> Row {
         pairs

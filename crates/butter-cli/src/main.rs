@@ -3,10 +3,13 @@
 mod check_secrets;
 mod convert;
 mod export;
+mod html;
 mod import;
+mod junit;
 mod report;
 mod run;
 mod style;
+mod test;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -36,6 +39,10 @@ enum Command {
     /// Send a request, or every request in a folder, in collection order
     #[command(after_long_help = RUN_EXAMPLES)]
     Run(RunArgs),
+
+    /// Run a collection's tests, for CI: reports, filters, rounds and data files
+    #[command(after_long_help = TEST_EXAMPLES)]
+    Test(TestArgs),
 
     /// Make a new, empty collection
     #[command(after_long_help = NEW_EXAMPLES)]
@@ -446,6 +453,69 @@ Examples:
   butter man | man -l -
   butter man run > butter-run.1";
 
+const TEST_EXAMPLES: &str = "\
+Examples:
+  butter test
+  butter test apis/shop --env ci --reporter junit=reports/junit.xml
+  butter test . --env staging --tag smoke --bail
+  butter test . --env ci --env-var token -r html=report.html -r json=report.json
+  butter test orders --data orders.csv --delay 200ms
+  butter test . --include 'orders/**' --exclude '**/*-slow.butter'
+
+What runs:
+  Every request in PATH, in the order the app's tree shows them, with its
+  scripts, assertions and tests, exactly as in the app's collection runner.
+  Values scripts and captures set carry over to the next requests.
+
+Reports:
+  --reporter FORMAT writes a report to standard output, --reporter
+  FORMAT=FILE to a file (its folder is made when needed). Give it several
+  times for several reports. Readable lines are printed while the run goes,
+  unless another report goes to standard output.
+  pretty  readable lines, coloured on a terminal, and the failures again at
+          the end
+  json    one JSON document: every request with its response, checks and
+          script output, and the totals
+  junit   JUnit XML, which CI systems show as test results: a suite for each
+          request, a test case for each assertion and test
+  html    one self-contained page to keep as a CI artifact: the summary,
+          and each request that failed with its checks, logs and response
+  Secret values are hidden in every report.
+
+Choosing requests:
+  --include and --exclude take patterns for request files, relative to the
+  collection: * and ? within one folder or name, ** for any folders. A
+  pattern that matches a folder takes everything in it. --tag runs requests
+  with any of the tags given, --exclude-tag leaves them out. Tags are set in
+  the request file:
+    .butter  tags = [\"smoke\", \"orders\"]
+    .bru     tags: [ smoke, orders ] in the meta block, one a line
+
+Rounds and data files:
+  --iterations N runs the requests N times. --data FILE runs them once for
+  each row of a CSV file (its first line names the columns) or a JSON file
+  (a list of objects). A row's values fill {{placeholders}}, winning over
+  the environment, folder and request variables, and scripts read them as
+  iteration data. --delay waits between two requests.
+
+Secrets in CI:
+  There is no keyring in CI, so give secret values with --env-var NAME,
+  which sets the variable NAME to the value of the environment variable
+  of the same name and keeps it out of the command line, or with
+  --env-file FILE, a .env file of NAME=VALUE lines. These values win over every other and are hidden in all output
+  when the environment marks the variable secret.
+
+Exit codes:
+  0  every request passed: its assertions and tests when it has any,
+     otherwise a 1xx, 2xx or 3xx response
+  1  a request failed an assertion or test, got a 4xx or 5xx response
+     with no assertions or tests to check it, could not be prepared, or
+     one of its scripts failed
+  2  wrong usage, a broken request file, no request matched the filters,
+     the collection, environment or data file can't be used, or a report
+     can't be written
+  3  a request got no response: DNS, connection, TLS or timeout";
+
 const RUN_EXAMPLES: &str = "\
 Examples:
   butter run users/get-user.bru --env local
@@ -545,13 +615,8 @@ struct RunArgs {
     /// A request file, or a folder whose requests are all sent
     path: PathBuf,
 
-    /// The environment to use, by name
-    #[arg(short, long, value_name = "NAME")]
-    env: Option<String>,
-
-    /// Set a variable, overriding every other value (repeatable)
-    #[arg(long = "env-var", value_name = "NAME=VALUE", value_parser = parse_pair)]
-    env_vars: Vec<(String, String)>,
+    #[command(flatten)]
+    send: SendArgs,
 
     /// Print each response body
     #[arg(long)]
@@ -576,6 +641,50 @@ struct RunArgs {
     /// Stop at the first request that fails
     #[arg(long)]
     bail: bool,
+
+    /// Print each request as code instead of sending it
+    #[arg(
+        long,
+        value_name = "LANGUAGE",
+        value_parser = parse_language,
+        help = "Print each request as code instead of sending it: curl, httpie, fetch or python"
+    )]
+    print: Option<butter_core::snippet::Language>,
+
+    /// With --print: keep variables as {{name}} instead of filling them in
+    #[arg(long, requires = "print")]
+    keep_vars: bool,
+
+    /// With --print: fill in secret values too
+    #[arg(long, requires = "print", conflicts_with = "keep_vars")]
+    show_secrets: bool,
+}
+
+/// How requests are sent: the environment, values, and the connection.
+/// `butter run` and `butter test` share them.
+#[derive(Debug, Args)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent switch"
+)]
+struct SendArgs {
+    /// The environment to use, by name
+    #[arg(short, long, value_name = "NAME")]
+    env: Option<String>,
+
+    /// Set a variable, overriding every other value (repeatable)
+    #[arg(
+        long = "env-var",
+        value_name = "NAME[=VALUE]",
+        value_parser = parse_pair,
+        help = "Set a variable, overriding every other value (repeatable). \
+                NAME alone takes the value of the environment variable NAME"
+    )]
+    env_vars: Vec<(String, String)>,
+
+    /// Set the variables in this file, one NAME=VALUE a line (repeatable)
+    #[arg(long = "env-file", value_name = "FILE")]
+    env_files: Vec<PathBuf>,
 
     /// Give up on a request after this long, such as 30s or 500ms
     #[arg(long, value_name = "TIME", value_parser = parse_duration)]
@@ -631,23 +740,138 @@ struct RunArgs {
                 \"localhost,.internal,10.0.0.0/8\", or * for all"
     )]
     no_proxy: Option<String>,
+}
 
-    /// Print each request as code instead of sending it
+#[derive(Debug, Args)]
+struct TestArgs {
+    /// The collection, a folder of it, or one request file
+    #[arg(default_value = ".")]
+    path: PathBuf,
+
+    #[command(flatten)]
+    send: SendArgs,
+
+    /// A report to write: pretty, json, junit or html, to FILE or standard output (repeatable)
     #[arg(
-        long,
-        value_name = "LANGUAGE",
-        value_parser = parse_language,
-        help = "Print each request as code instead of sending it: curl, httpie, fetch or python"
+        short,
+        long = "reporter",
+        value_name = "FORMAT[=FILE]",
+        value_parser = parse_reporter,
+        help_heading = "Reports",
+        help = "A report to write: pretty, json, junit or html, to FILE or else standard \
+                output (repeatable). Without any, pretty"
     )]
-    print: Option<butter_core::snippet::Language>,
+    reporters: Vec<ReporterArg>,
 
-    /// With --print: keep variables as {{name}} instead of filling them in
-    #[arg(long, requires = "print")]
-    keep_vars: bool,
+    /// In the pretty report, list only requests that fail
+    #[arg(short, long, help_heading = "Reports")]
+    quiet: bool,
 
-    /// With --print: fill in secret values too
-    #[arg(long, requires = "print", conflicts_with = "keep_vars")]
-    show_secrets: bool,
+    /// Run only request files that match this pattern, such as 'orders/**' (repeatable)
+    #[arg(long, value_name = "PATTERN", help_heading = "Choosing requests")]
+    include: Vec<String>,
+
+    /// Leave out request files that match this pattern (repeatable)
+    #[arg(long, value_name = "PATTERN", help_heading = "Choosing requests")]
+    exclude: Vec<String>,
+
+    /// Run only requests with one of these tags (repeatable, or a list such as smoke,auth)
+    #[arg(
+        long = "tag",
+        value_name = "TAG",
+        value_delimiter = ',',
+        help_heading = "Choosing requests"
+    )]
+    tags: Vec<String>,
+
+    /// Leave out requests with any of these tags (repeatable, or a list)
+    #[arg(
+        long = "exclude-tag",
+        value_name = "TAG",
+        value_delimiter = ',',
+        help_heading = "Choosing requests"
+    )]
+    exclude_tags: Vec<String>,
+
+    /// Stop at the first request that fails
+    #[arg(long, help_heading = "Rounds")]
+    bail: bool,
+
+    /// Run the requests this many times
+    #[arg(
+        short = 'n',
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u32).range(1..=100_000),
+        conflicts_with = "data",
+        help_heading = "Rounds"
+    )]
+    iterations: u32,
+
+    /// Wait this long between requests, such as 200ms or 1s
+    #[arg(long, value_name = "TIME", value_parser = parse_delay, help_heading = "Rounds")]
+    delay: Option<Duration>,
+
+    /// Run the requests once for each row of this CSV or JSON file
+    #[arg(long, value_name = "FILE", help_heading = "Rounds")]
+    data: Option<PathBuf>,
+}
+
+/// A report `butter test` writes, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReporterArg {
+    pub format: ReportFormat,
+    /// `None` for standard output.
+    pub file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportFormat {
+    Pretty,
+    Json,
+    Junit,
+    Html,
+}
+
+fn parse_reporter(text: &str) -> Result<ReporterArg, String> {
+    let (name, file) = match text.split_once('=') {
+        Some((name, file)) => {
+            if file.trim().is_empty() {
+                return Err(format!(
+                    "`{text}` names no file: give FORMAT=FILE, or FORMAT alone for standard output"
+                ));
+            }
+            (name, Some(PathBuf::from(file)))
+        }
+        None => (text, None),
+    };
+    let format = match name.trim().to_ascii_lowercase().as_str() {
+        "pretty" => ReportFormat::Pretty,
+        "json" => ReportFormat::Json,
+        "junit" | "xml" => ReportFormat::Junit,
+        "html" => ReportFormat::Html,
+        other => {
+            return Err(format!(
+                "`{other}` is not a report format: choose pretty, json, junit or html"
+            ));
+        }
+    };
+    Ok(ReporterArg { format, file })
+}
+
+/// A wait between requests: 0 is allowed.
+fn parse_delay(text: &str) -> Result<Duration, String> {
+    if text
+        .trim()
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .trim()
+        .parse::<f64>()
+        == Ok(0.0)
+    {
+        return Ok(Duration::ZERO);
+    }
+    parse_duration(text)
 }
 
 fn parse_language(text: &str) -> Result<butter_core::snippet::Language, String> {
@@ -686,7 +910,20 @@ fn parse_pair(text: &str) -> Result<(String, String), String> {
         Some((name, value)) if !name.trim().is_empty() => {
             Ok((name.trim().to_owned(), value.to_owned()))
         }
-        _ => Err(format!("expected NAME=VALUE, got `{text}`")),
+        Some(_) => Err(format!("expected NAME=VALUE, got `{text}`")),
+        None if text.trim().is_empty() => Err("expected NAME=VALUE, got nothing".to_owned()),
+        // NAME alone: the value from the environment, which keeps secrets
+        // out of the command line and its logs.
+        None => {
+            let name = text.trim();
+            std::env::var(name)
+                .map(|value| (name.to_owned(), value))
+                .map_err(|_| {
+                    format!(
+                        "the environment variable {name} isn't set: set it, or give {name}=VALUE"
+                    )
+                })
+        }
     }
 }
 
@@ -825,6 +1062,13 @@ fn main() -> ExitCode {
                 .expect("the async runtime starts");
             runtime.block_on(run::run(args))
         }
+        Command::Test(args) => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("the async runtime starts");
+            runtime.block_on(test::test(args))
+        }
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "butter", &mut std::io::stdout());
             Outcome::Passed
@@ -864,6 +1108,39 @@ mod tests {
         assert_eq!(parse_pair("a=b=c"), Ok(("a".into(), "b=c".into())));
         assert_eq!(parse_pair("empty="), Ok(("empty".into(), String::new())));
         assert!(parse_pair("=x").is_err());
-        assert!(parse_pair("novalue").is_err());
+        assert!(parse_pair("").is_err());
+        let err = parse_pair("BUTTER_SURELY_NOT_SET_42").unwrap_err();
+        assert_eq!(
+            err,
+            "the environment variable BUTTER_SURELY_NOT_SET_42 isn't set: set it, or give BUTTER_SURELY_NOT_SET_42=VALUE"
+        );
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(parse_pair("PATH"), Ok(("PATH".into(), path)));
+    }
+
+    #[test]
+    fn parses_reporters() {
+        assert_eq!(
+            parse_reporter("junit=out/results.xml"),
+            Ok(ReporterArg {
+                format: ReportFormat::Junit,
+                file: Some("out/results.xml".into())
+            })
+        );
+        assert_eq!(
+            parse_reporter("HTML"),
+            Ok(ReporterArg {
+                format: ReportFormat::Html,
+                file: None
+            })
+        );
+        assert!(parse_reporter("junit=").is_err());
+        assert_eq!(
+            parse_reporter("tap").unwrap_err(),
+            "`tap` is not a report format: choose pretty, json, junit or html"
+        );
+        assert_eq!(parse_delay("0"), Ok(Duration::ZERO));
+        assert_eq!(parse_delay("0ms"), Ok(Duration::ZERO));
+        assert_eq!(parse_delay("250ms"), Ok(Duration::from_millis(250)));
     }
 }

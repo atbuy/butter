@@ -224,6 +224,8 @@ pub struct Request {
     pub kind: RequestKind,
     /// The position within its folder, when set.
     pub seq: Option<u32>,
+    /// Labels for choosing which requests a run takes, such as `smoke`.
+    pub tags: Vec<String>,
     pub method: Option<Method>,
     pub url: String,
     pub query: Vec<KeyValue>,

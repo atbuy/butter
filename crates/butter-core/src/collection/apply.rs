@@ -93,6 +93,16 @@ pub(super) fn insert_bru_block(doc: &mut Document, block: Block) {
     }
 }
 
+/// Sets the `tags` list of the meta block.
+fn bru_tags(doc: &mut Document, tags: &[String]) {
+    if doc.block("meta").is_none() {
+        insert_bru_block(doc, Block::dict("meta"));
+    }
+    if let Some(dict) = doc.block_mut("meta").and_then(Block::as_dict_mut) {
+        dict.set_list("tags", tags);
+    }
+}
+
 fn bru(doc: &mut Document, old: &Request, new: &Request) {
     let meta = |doc: &mut Document, key: &str, value: &str| {
         if doc.block("meta").is_none() {
@@ -104,6 +114,9 @@ fn bru(doc: &mut Document, old: &Request, new: &Request) {
     };
     if old.name != new.name {
         meta(doc, "name", &new.name);
+    }
+    if old.tags != new.tags {
+        bru_tags(doc, &new.tags);
     }
     if old.kind != new.kind {
         let kind = match new.kind {
@@ -414,6 +427,9 @@ fn butter_file(file: &mut TomlFile, old: &Request, new: &Request) {
     if old.url != new.url {
         file.set("url", new.url.as_str());
     }
+    if old.tags != new.tags {
+        butter_tags(file.document_mut(), &new.tags);
+    }
 
     // Everything else is copied from the request written out in full, so a
     // changed part looks exactly as in a new file.
@@ -433,6 +449,48 @@ fn butter_file(file: &mut TomlFile, old: &Request, new: &Request) {
         ("auth", old.auth != new.auth),
     ];
     copy_parts(file.document_mut(), &canonical, &parts);
+}
+
+/// Sets `tags` in place, or after `order` (or `name`) when the file has
+/// none, so it stays with the request's other labels.
+fn butter_tags(doc: &mut DocumentMut, tags: &[String]) {
+    if tags.is_empty() {
+        doc.remove("tags");
+        return;
+    }
+    let array: toml_edit::Array = tags.iter().map(String::as_str).collect();
+    if let Some(item) = doc.get_mut("tags") {
+        let decor = item.as_value().map(|v| v.decor().clone());
+        let mut value = toml_edit::Value::Array(array);
+        if let Some(decor) = decor {
+            *value.decor_mut() = decor;
+        }
+        *item = Item::Value(value);
+        return;
+    }
+    // A new key goes at the end of the top-level keys; move it up after
+    // `order`, or `name`, by rebuilding the keys in order.
+    let table = doc.as_table_mut();
+    let after = ["order", "name"]
+        .into_iter()
+        .find(|key| table.get(key).is_some_and(Item::is_value));
+    let keys: Vec<String> = table
+        .iter()
+        .filter(|(_, item)| item.is_value())
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    let Some(at) = after.and_then(|after| keys.iter().position(|k| k == after)) else {
+        table.insert("tags", Item::Value(toml_edit::Value::Array(array)));
+        return;
+    };
+    let moved: Vec<(toml_edit::Key, Item)> = keys[at + 1..]
+        .iter()
+        .filter_map(|key| table.remove_entry(key))
+        .collect();
+    table.insert("tags", Item::Value(toml_edit::Value::Array(array)));
+    for (key, item) in moved {
+        table.insert_formatted(&key, item);
+    }
 }
 
 /// Copies the top-level `parts` marked as changed from `canonical`, a file
@@ -692,5 +750,109 @@ mod tests {
         });
         assert!(before.starts_with("# Open orders, newest first."));
         assert!(after.starts_with("# Open orders, newest first."));
+    }
+
+    #[test]
+    fn tags_are_added_changed_and_removed_in_place() {
+        let (before, after) = edit(BOTH[0], |r| r.tags = vec!["smoke".into(), "orders".into()]);
+        let (removed, added) = diff(&before, &after);
+        assert_eq!(removed, Vec::<String>::new());
+        assert_eq!(
+            added,
+            ["  tags: [", "    smoke", "    orders", "  ]"],
+            "{after}"
+        );
+
+        let (before, after) = edit(BOTH[1], |r| r.tags = vec!["smoke".into(), "orders".into()]);
+        let (removed, added) = diff(&before, &after);
+        assert_eq!(removed, Vec::<String>::new());
+        assert_eq!(added, [r#"tags = ["smoke", "orders"]"#], "{after}");
+        assert!(
+            after.contains("order = 1\ntags = [\"smoke\", \"orders\"]\nmethod = \"GET\""),
+            "{after}"
+        );
+
+        // Changed and removed, from a file that has them.
+        for path in BOTH {
+            let (_dir, file) = fixture(path);
+            let mut rf = RequestFile::open(&file).unwrap();
+            let mut request = rf.request();
+            request.tags = vec!["smoke".into()];
+            rf.set_request(&request);
+            rf.save().unwrap();
+            let tagged = std::fs::read_to_string(&file).unwrap();
+
+            let mut rf = RequestFile::open(&file).unwrap();
+            assert_eq!(rf.request().tags, ["smoke"]);
+            let mut request = rf.request();
+            request.tags = vec!["smoke".into(), "nightly".into()];
+            rf.set_request(&request);
+            rf.save().unwrap();
+            let changed = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(
+                RequestFile::open(&file).unwrap().request().tags,
+                ["smoke", "nightly"]
+            );
+            let (removed, _) = diff(&tagged, &changed);
+            assert!(removed.len() <= 3, "{path}: {removed:?}");
+
+            let mut rf = RequestFile::open(&file).unwrap();
+            let mut request = rf.request();
+            request.tags.clear();
+            rf.set_request(&request);
+            rf.save().unwrap();
+            let cleared = std::fs::read_to_string(&file).unwrap();
+            let (_d, original) = fixture(path);
+            assert_eq!(
+                cleared,
+                std::fs::read_to_string(original).unwrap(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn tags_are_read_in_either_bru_form() {
+        let dir = tempfile::tempdir().unwrap();
+        for (text, tags) in [
+            (
+                "meta {\n  name: A\n  tags: [\n    smoke\n    Smoke\n\n    orders\n  ]\n}\n",
+                vec!["smoke", "orders"],
+            ),
+            (
+                "meta {\n  name: A\n  tags: [smoke, nightly]\n}\n",
+                vec!["smoke", "nightly"],
+            ),
+            ("meta {\n  name: A\n  tags: []\n}\n", vec![]),
+        ] {
+            let file = dir.path().join("a.bru");
+            std::fs::write(&file, text).unwrap();
+            let rf = RequestFile::open(&file).unwrap();
+            assert_eq!(rf.request().tags, tags, "{text}");
+            assert_eq!(rf.doc.to_string(), text, "kept as written");
+        }
+        let file = dir.path().join("b.bru");
+        std::fs::write(&file, "meta {\n  name: A\n  tags: [\n    smoke\n}\n").unwrap();
+        let err = RequestFile::open(&file).unwrap_err().to_string();
+        assert!(err.contains("the list of `tags` is never ended"), "{err}");
+    }
+
+    #[test]
+    fn butter_tags_are_trimmed_and_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.butter");
+        std::fs::write(
+            &file,
+            "name = \"A\"\ntags = [\" smoke \", \"\", \"SMOKE\", \"api\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            RequestFile::open(&file).unwrap().request().tags,
+            ["smoke", "api"]
+        );
+        assert_eq!(
+            super::super::parse_tags("smoke, api  nightly,,"),
+            ["smoke", "api", "nightly"]
+        );
     }
 }

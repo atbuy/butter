@@ -538,6 +538,21 @@ impl Dict {
         }
     }
 
+    /// Sets a list value, such as tags, written one item a line between
+    /// `[` and `]`; an empty list removes the entry.
+    pub fn set_list(&mut self, key: &str, values: &[String]) {
+        if values.is_empty() {
+            self.remove(key);
+            return;
+        }
+        if self.entry(key).is_none() {
+            self.push(key, "");
+        }
+        if let Some(entry) = self.entry_mut(key) {
+            entry.set_list(values);
+        }
+    }
+
     /// Adds an entry after the last one, even if the key already exists
     /// (headers, for example, may repeat).
     pub fn push(&mut self, key: &str, value: &str) -> &mut Entry {
@@ -640,6 +655,39 @@ impl Entry {
             ": ".clone_into(&mut self.sep);
         }
         value.clone_into(&mut self.value);
+    }
+
+    /// The items of a list value, written `[a, b]` or one a line between
+    /// `[` and `]`; a plain value is a list of one.
+    pub fn list(&self) -> Vec<String> {
+        let raw = self.value_raw.trim();
+        let inner = raw
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(raw);
+        inner
+            .split(['\n', ','])
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Makes the value a list, one item a line between `[` and `]`.
+    pub fn set_list(&mut self, values: &[String]) {
+        let nl = self.newline.as_str();
+        let mut raw = format!("[{nl}");
+        for value in values {
+            raw.push_str(&self.indent);
+            raw.push_str(INDENT);
+            raw.push_str(value.trim());
+            raw.push_str(nl);
+        }
+        raw.push_str(&self.indent);
+        raw.push(']');
+        self.value_raw = raw;
+        ": ".clone_into(&mut self.sep);
+        self.value = values.join("\n");
     }
 
     /// Enables or disables the entry.
