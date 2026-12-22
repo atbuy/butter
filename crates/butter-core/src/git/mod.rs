@@ -300,6 +300,16 @@ impl Status {
 }
 
 /// A commit that changed a file.
+/// A staged file and the lines it adds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Staged {
+    /// Relative to the top folder, with `/` between parts.
+    pub path: String,
+    /// Each added line's number in the staged file, and its text.
+    pub added: Vec<(u32, String)>,
+    pub binary: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
     pub id: String,
@@ -840,6 +850,166 @@ impl Repo {
     pub fn go_on(&self, operation: Operation) -> Result<String, GitError> {
         let out = self.git([operation.command(), "--continue"], None)?;
         Ok(message(&out, &[]))
+    }
+
+    /// The lines each staged file adds, against the last commit: the files
+    /// a commit would take, from the whole repository. A file only moved
+    /// adds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `git` can't be run or fails.
+    pub fn staged_additions(&self) -> Result<Vec<Staged>, GitError> {
+        let names = self.git(
+            [
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--diff-filter=ACMR",
+            ],
+            None,
+        )?;
+        let names: Vec<String> = String::from_utf8_lossy(&names)
+            .split('\0')
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let out = self.git(
+            [
+                "diff",
+                "--cached",
+                "-U0",
+                "--no-color",
+                "--no-ext-diff",
+                "--diff-filter=ACMR",
+            ],
+            None,
+        )?;
+        let text = String::from_utf8_lossy(&out);
+        // One part per file, in the order the names came.
+        let mut parts: Vec<String> = Vec::new();
+        for line in text.lines() {
+            if line.starts_with("diff --git ") || parts.is_empty() {
+                parts.push(String::new());
+            }
+            if let Some(part) = parts.last_mut() {
+                part.push_str(line);
+                part.push('\n');
+            }
+        }
+        if parts.len() != names.len() {
+            return Err(GitError::Unreadable(
+                "the staged changes don't match the staged files".to_owned(),
+            ));
+        }
+        Ok(names
+            .into_iter()
+            .zip(parts)
+            .map(|(path, part)| {
+                let diff = FileDiff::parse(&part);
+                let added = diff
+                    .hunks
+                    .iter()
+                    .flat_map(|h| &h.lines)
+                    .filter(|l| l.kind == diff::LineKind::Added)
+                    .map(|l| (l.new.unwrap_or(0), l.text.clone()))
+                    .collect();
+                Staged {
+                    path,
+                    added,
+                    binary: diff.binary,
+                }
+            })
+            .collect())
+    }
+
+    /// The collection's files a commit could take: those Git knows and
+    /// those it doesn't ignore, relative to the top folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `git` can't be run or fails.
+    pub fn files(&self) -> Result<Vec<String>, GitError> {
+        let mut args = vec![
+            "ls-files".to_owned(),
+            "-z".to_owned(),
+            "--cached".to_owned(),
+            "--others".to_owned(),
+            "--exclude-standard".to_owned(),
+        ];
+        if !self.prefix.is_empty() {
+            args.extend(["--".to_owned(), self.prefix.clone()]);
+        }
+        let out = self.git(args, None)?;
+        let mut files: Vec<String> = String::from_utf8_lossy(&out)
+            .split('\0')
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .collect();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// The staged text of the file at `path` (relative to the top folder).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `git` can't be run, the file isn't staged, or
+    /// it isn't text.
+    pub fn index_text(&self, path: &str) -> Result<String, GitError> {
+        let out = self.git(["show", &format!(":{path}")], None)?;
+        String::from_utf8(out).map_err(|_| GitError::Unreadable(path.to_owned()))
+    }
+
+    /// Stages `text` as the file at `path` (relative to the top folder),
+    /// whatever the working tree holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `git` can't be run or fails.
+    pub fn set_index_text(&self, path: &str, text: &str) -> Result<(), GitError> {
+        let listed = self.git(["ls-files", "-s", "--", path], None)?;
+        let listed = String::from_utf8_lossy(&listed);
+        let mode = listed
+            .split_whitespace()
+            .next()
+            .filter(|m| m.starts_with("100"))
+            .unwrap_or("100644")
+            .to_owned();
+        let id = self.git(["hash-object", "-w", "--stdin"], Some(text.as_bytes()))?;
+        let id = String::from_utf8_lossy(&id).trim().to_owned();
+        self.git(
+            [
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("{mode},{id},{path}"),
+            ],
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Takes the files at `paths` (relative to the top folder) out of the
+    /// next commit, keeping their changes in the working tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `git` can't be run or fails.
+    pub fn unstage_files(&self, paths: &[&str]) -> Result<(), GitError> {
+        let mut args = vec!["reset", "-q", "--"];
+        args.extend(paths);
+        self.git(args, None).map(drop)
+    }
+
+    /// A path relative to the top folder as a path relative to the
+    /// collection, if it is in the collection.
+    pub fn in_collection(&self, path: &str) -> Option<PathBuf> {
+        self.collection_path(path)
     }
 
     /// The commits that changed the file at `path` (relative to the

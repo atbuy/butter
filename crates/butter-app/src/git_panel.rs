@@ -33,6 +33,8 @@ use gpui_component::{
 use crate::actions::CommitChanges;
 use crate::conflict_view::{ConflictView, ConflictViewEvent};
 use crate::diff_view::{self, Row};
+use crate::secret_findings::{Check, SecretFindings, SecretFindingsEvent};
+use crate::session::Session;
 use crate::theme;
 
 /// Where the panel's tab sits among the collection's files.
@@ -91,6 +93,12 @@ type Question = (String, std::sync::mpsc::SyncSender<Option<String>>);
 
 pub struct GitPanel {
     repo: Repo,
+    /// Where the secret check finds the collection's secrets and the
+    /// findings to pass over.
+    session: Entity<Session>,
+    /// What the secret check found before a commit, shown in place of the
+    /// diff until the commit is made or given up.
+    findings: Option<(Entity<SecretFindings>, Subscription)>,
     status: Arc<Status>,
     /// Request names by file, so the list can say "List orders".
     names: HashMap<PathBuf, String>,
@@ -121,6 +129,7 @@ impl GitPanel {
     pub fn new(
         repo: Repo,
         status: Arc<Status>,
+        session: Entity<Session>,
         collection: &Collection,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -132,6 +141,8 @@ impl GitPanel {
         });
         let mut this = Self {
             repo,
+            session,
+            findings: None,
             status: Arc::new(Status::default()),
             names: names(collection),
             selected: None,
@@ -504,11 +515,57 @@ impl GitPanel {
                 || self.status.operation == Some(Operation::Merge))
     }
 
-    /// Commits what is staged with the message typed.
+    /// Commits what is staged with the message typed, once the secret
+    /// check finds nothing in it; what it finds is shown first.
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_commit(cx) {
             return;
         }
+        self.busy = true;
+        self.notice = None;
+        cx.notify();
+        let check = Check::new(self.repo.clone(), self.session.read(cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx.background_spawn(async move { check.run() }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match found {
+                    Ok(found) if found.is_empty() => this.commit_now(window, cx),
+                    Ok(found) => this.show_findings(found, window, cx),
+                    Err(err) => this.fail(format!("The secret check failed: {err}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_findings(
+        &mut self,
+        found: Vec<butter_core::secret_check::Finding>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (repo, session) = (self.repo.clone(), self.session.clone());
+        let view = cx.new(|cx| SecretFindings::new(repo, session, found, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            match event {
+                SecretFindingsEvent::Changed => cx.emit(GitPanelEvent::Changed),
+                SecretFindingsEvent::Commit => {
+                    this.findings = None;
+                    this.commit_now(window, cx);
+                }
+                SecretFindingsEvent::Cancel => this.findings = None,
+            }
+            cx.notify();
+        });
+        self.showing_log = false;
+        self.findings = Some((view, subscription));
+    }
+
+    /// Commits what is staged, without checking it.
+    fn commit_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().to_string();
         let amend = self.amend;
         self.run(
@@ -521,6 +578,12 @@ impl GitPanel {
                 this.message.update(cx, |m, cx| m.set_value("", window, cx));
             },
         );
+    }
+
+    /// What the secret check found, while it is shown.
+    #[cfg(test)]
+    pub fn findings(&self) -> Option<Entity<SecretFindings>> {
+        self.findings.as_ref().map(|(view, _)| view.clone())
     }
 
     fn on_commit(&mut self, _: &CommitChanges, window: &mut Window, cx: &mut Context<Self>) {
@@ -1222,6 +1285,7 @@ impl GitPanel {
                     cx.emit(GitPanelEvent::Open(path.clone()));
                     return;
                 }
+                this.findings = None;
                 this.select(
                     Some(Selection {
                         path: path.clone(),
@@ -1536,8 +1600,9 @@ fn names(collection: &Collection) -> HashMap<PathBuf, String> {
 }
 
 impl Focusable for GitPanel {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    /// The commit message: opening the panel is mostly to commit.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.message.read(cx).focus_handle(cx)
     }
 }
 
@@ -1547,6 +1612,8 @@ impl Render for GitPanel {
         let banners = self.render_banners(cx);
         let right = if self.showing_log {
             self.render_log(cx).into_any_element()
+        } else if let Some((findings, _)) = &self.findings {
+            findings.clone().into_any_element()
         } else {
             self.render_detail(cx)
         };

@@ -1,5 +1,6 @@
 //! The `butter` command.
 
+mod check_secrets;
 mod convert;
 mod export;
 mod import;
@@ -52,6 +53,10 @@ enum Command {
     #[command(after_long_help = EXPORT_EXAMPLES)]
     Export(ExportArgs),
 
+    /// Look for secrets in what a commit would take, or in a collection's files
+    #[command(after_long_help = CHECK_SECRETS_EXAMPLES)]
+    CheckSecrets(CheckSecretsArgs),
+
     /// Print a shell completion script
     #[command(after_long_help = COMPLETIONS_EXAMPLES)]
     Completions {
@@ -65,6 +70,59 @@ enum Command {
         /// A command to print the page of, such as `run`
         command: Option<String>,
     },
+}
+
+const CHECK_SECRETS_EXAMPLES: &str = "\
+Examples:
+  butter check-secrets --staged
+  butter check-secrets apis/shop
+  butter check-secrets apis/shop --output json
+
+What is looked for:
+  Secret values      the values of the collection's secret variables, as
+                     kept on this machine, wherever they turn up
+  Credentials        AWS, GitHub, GitLab, Slack, Stripe and Google keys and
+                     tokens, secret API keys (sk-...), private keys, JSON Web
+                     Tokens, bearer and basic credentials, passwords in URLs.
+                     Variables in their place, such as {{token}}, are fine.
+  Per-machine files  anything in a .butter folder, such as secrets.json and
+                     local.json, which never belongs in a repository
+
+What is read:
+  With --staged, the lines the staged changes add, in every staged file of
+  the repository: what the next commit would take. Lines already committed
+  aren't checked again.
+  Without it, the files of DIR that a commit could take: those Git knows and
+  those it doesn't ignore. Outside Git, every file in DIR, apart from hidden
+  folders and node_modules.
+
+Ignored findings:
+  Findings ignored in the app's Git panel are passed over here too, on the
+  same machine. Values are never printed whole.
+
+As a pre-commit hook:
+  Save this as .git/hooks/pre-commit and make it executable:
+    #!/bin/sh
+    exec butter check-secrets --staged
+
+Exit codes:
+  0  nothing found
+  1  something was found (listed)
+  2  DIR can't be read, or --staged was given outside a Git repository";
+
+#[derive(Debug, Args)]
+struct CheckSecretsArgs {
+    /// The collection or folder to check
+    #[arg(value_name = "DIR", default_value = ".")]
+    dir: PathBuf,
+
+    /// Check what is staged for the next commit, in the whole repository
+    #[arg(long)]
+    staged: bool,
+
+    /// Output format
+    #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
+    output: Format,
 }
 
 const NEW_EXAMPLES: &str = "\
@@ -748,6 +806,7 @@ fn main() -> ExitCode {
         Command::Import(args) => import::import(&args),
         Command::Convert(args) => convert::convert(&args),
         Command::Export(args) => export::export(&args),
+        Command::CheckSecrets(args) => check_secrets::check(&args),
         Command::Man { command } => man(command.as_deref()),
     };
     ExitCode::from(outcome as u8)

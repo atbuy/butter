@@ -72,6 +72,10 @@ impl Session {
             history: None,
             recording: true,
             sent: Vec::new(),
+            // Tests never reach this computer's keyring.
+            #[cfg(test)]
+            secrets: Some(Arc::new(butter_core::secrets::MemoryStore::new())),
+            #[cfg(not(test))]
             secrets: None,
         }
     }

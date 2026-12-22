@@ -2292,6 +2292,101 @@ fn the_git_panel_resolves_a_conflicted_request_field_by_field(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn secrets_in_the_staged_changes_are_shown_before_committing(cx: &mut TestAppContext) {
+    use butter_core::secrets::SecretStore as _;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    commit_all(&f.root);
+    let secrets = Arc::new(butter_core::secrets::MemoryStore::new());
+    secrets.set("Staging", "password", "s3cret-value").unwrap();
+    cx.update(|_, cx| {
+        f.session
+            .update(cx, |session, _| session.use_secret_store(secrets.clone()));
+    });
+    // Staging's password written into a request, a token into another, and
+    // a key into a file outside the requests.
+    let token = format!("ghp_{}", "k7".repeat(18));
+    fs::write(
+        f.root.join(LIST),
+        f.read(LIST)
+            .replace("status=open", "status=open&key=s3cret-value"),
+    )
+    .unwrap();
+    fs::write(
+        f.root.join(HEALTH),
+        format!("{}\n# {token}\n", f.read(HEALTH)),
+    )
+    .unwrap();
+    fs::write(f.root.join("notes.txt"), "AKIAIOSFODNN7EXAMPLE\n").unwrap();
+    git(&f.root, &["add", "."]);
+    let panel = f.open_git_panel(cx);
+
+    let message = cx.read_entity(&panel, |p, _| p.message());
+    cx.update(|window, cx| {
+        let focus = message.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_input("Check the health");
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    let repo = butter_core::git::Repo::discover(&f.root).unwrap();
+    assert_eq!(
+        repo.last_message().unwrap(),
+        "Add the shop",
+        "not committed yet"
+    );
+    let findings = cx.read_entity(&panel, |p, _| p.findings()).expect("shown");
+    let kinds = |cx: &mut VisualTestContext| {
+        cx.read_entity(&findings, |v, _| {
+            v.findings().iter().map(|f| f.kind.id()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(kinds(cx), ["github-token", "aws-key", "secret-variable"]);
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        let at = cx.debug_bounds(id).map(|b| b.center());
+        cx.simulate_click(
+            at.unwrap_or_else(|| panic!("no {id}")),
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+    };
+
+    // The password's value becomes {{password}} again, as staged too.
+    click(cx, "finding-secret-2");
+    assert_eq!(kinds(cx), ["github-token", "aws-key"]);
+    let staged = repo.index_text(&repo.repo_path(Path::new(LIST))).unwrap();
+    assert!(staged.contains("key={{password}}"), "{staged}");
+
+    // The token moves to a new secret of the environment chosen.
+    click(cx, "finding-secret-0");
+    click(cx, "finding-secret-save");
+    assert_eq!(kinds(cx), ["aws-key"]);
+    assert_eq!(
+        secrets.get("local", "githubToken").unwrap(),
+        Some(token.clone())
+    );
+    let staged = repo.index_text(&repo.repo_path(Path::new(HEALTH))).unwrap();
+    assert!(
+        staged.contains("{{githubToken}}") && !staged.contains(&token),
+        "{staged}"
+    );
+
+    // The key is passed over, now and from then on.
+    click(cx, "finding-ignore-0");
+    assert_eq!(kinds(cx), Vec::<&str>::new());
+    let ignored = cx.update(|_, cx| {
+        f.session
+            .read(cx)
+            .local()
+            .ignores_secret("value:AKIAIOSFODNN7EXAMPLE")
+    });
+    assert!(ignored);
+
+    click(cx, "findings-commit");
+    assert_eq!(repo.last_message().unwrap(), "Check the health");
+    assert!(cx.read_entity(&panel, |p, _| p.findings()).is_none());
+}
+
+#[gpui::test]
 fn git_s_questions_are_asked_in_a_dialog_and_never_kept(cx: &mut TestAppContext) {
     let (f, cx) = open(TabMode::Tabs, cx);
     commit_all(&f.root);

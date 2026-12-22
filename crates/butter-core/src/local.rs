@@ -51,9 +51,44 @@ pub struct LocalSettings {
     /// The proxy requests go through.
     #[serde(default, skip_serializing_if = "ProxySetting::is_default")]
     proxy: ProxySetting,
+    /// Findings of the secret check to pass over (see
+    /// [`crate::secret_check`]), kept as salted hashes so the values aren't
+    /// written down here.
+    #[serde(default, skip_serializing_if = "IgnoredSecrets::is_empty")]
+    ignored_secrets: IgnoredSecrets,
     /// Keys of later versions, kept on save.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What the secret check passes over: SHA-256 hashes of a salt and each
+/// finding's key, in hex.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IgnoredSecrets {
+    #[serde(default)]
+    salt: String,
+    #[serde(default)]
+    hashes: Vec<String>,
+}
+
+impl IgnoredSecrets {
+    fn is_empty(&self) -> bool {
+        self.hashes.is_empty()
+    }
+
+    fn hash(&self, key: &str) -> String {
+        use sha2::Digest as _;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(self.salt.as_bytes());
+        hasher.update([0]);
+        hasher.update(key.as_bytes());
+        hasher.finalize().iter().fold(String::new(), |mut hex, b| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+            hex
+        })
+    }
 }
 
 /// Which proxy requests go through.
@@ -204,6 +239,31 @@ impl LocalSettings {
         let mut text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
         text.push('\n');
         crate::collection::request_file::write_atomically(&Self::path(root), &text)
+    }
+
+    /// Whether the secret check passes over findings of `key` (see
+    /// [`crate::secret_check::Finding::key`]).
+    pub fn ignores_secret(&self, key: &str) -> bool {
+        let ignored = &self.ignored_secrets;
+        !ignored.salt.is_empty() && ignored.hashes.contains(&ignored.hash(key))
+    }
+
+    /// Has the secret check pass over findings of `key` from now on.
+    pub fn ignore_secret(&mut self, key: &str) {
+        let ignored = &mut self.ignored_secrets;
+        if ignored.salt.is_empty() {
+            use chacha20poly1305::aead::Generate as _;
+            let salt = chacha20poly1305::XNonce::generate();
+            ignored.salt = salt.iter().fold(String::new(), |mut hex, b| {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+                hex
+            });
+        }
+        let hash = ignored.hash(key);
+        if !ignored.hashes.contains(&hash) {
+            ignored.hashes.push(hash);
+        }
     }
 
     /// Whether sending with this environment asks first.

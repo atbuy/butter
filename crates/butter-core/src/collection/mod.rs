@@ -67,6 +67,44 @@ pub fn write_request(path: &Path, text: &str, request: &Request) -> Result<Strin
     Ok(file.text())
 }
 
+/// The text of the environment file at `path` once `change` is made to its
+/// environment, starting from `text`: only the parts that differ are
+/// rewritten, as saving does, and secrets' values are left out.
+///
+/// # Errors
+///
+/// Returns why `text` can't be read.
+pub fn rewrite_environment(
+    path: &Path,
+    text: &str,
+    change: impl FnOnce(&mut Environment),
+) -> Result<String, FileError> {
+    let mut file = EnvironmentFile::unsaved(path.to_path_buf(), text)?;
+    let mut environment = file.environment();
+    change(&mut environment);
+    file.set_environment(&environment);
+    Ok(file.text())
+}
+
+/// Whether `path`, relative to a collection, is one of its environment
+/// files.
+pub fn is_environment_file(path: &Path) -> bool {
+    let mut parts = path.components();
+    parts
+        .next()
+        .is_some_and(|c| c.as_os_str() == ENVIRONMENTS_DIR)
+        && parts.next().is_some()
+        && parts.next().is_none()
+        && path
+            .extension()
+            .is_some_and(|e| e == "butter" || e == "bru")
+}
+
+/// The folder of a collection's environment files.
+pub fn environments_dir(root: &Path) -> PathBuf {
+    root.join(ENVIRONMENTS_DIR)
+}
+
 pub use env_file::EnvironmentFile;
 pub use request_file::{FileError, RequestFile};
 pub use settings_file::SettingsFile;

@@ -33,6 +33,7 @@ mod recent;
 mod request_view;
 mod response_panel;
 mod response_text;
+mod secret_findings;
 mod session;
 mod settings;
 mod settings_dialog;

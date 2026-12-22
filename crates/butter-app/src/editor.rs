@@ -468,10 +468,14 @@ impl Editor {
     ) {
         if let Some(ix) = self.position(Path::new(git_panel::TAB_PATH), cx) {
             self.activate(ix, true, cx);
+            if let Some(TabView::GitPanel(view)) = self.tabs.get(ix).map(|t| &t.view) {
+                window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
+            }
             return;
         }
         let collection = Arc::clone(&self.collection);
-        let view = cx.new(|cx| GitPanel::new(repo, status, &collection, window, cx));
+        let session = self.session.clone();
+        let view = cx.new(|cx| GitPanel::new(repo, status, session, &collection, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 GitPanelEvent::Changed => cx.emit(EditorEvent::GitChanged),
@@ -481,12 +485,14 @@ impl Editor {
         self.tabs.insert(
             ix,
             OpenTab {
-                view: TabView::GitPanel(view),
+                view: TabView::GitPanel(view.clone()),
                 preview: false,
                 _subscription: subscription,
             },
         );
         self.activate(ix, true, cx);
+        // Ready to type the commit message.
+        window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
     }
 
     /// Gives the Git panel, when open, the status just read.
