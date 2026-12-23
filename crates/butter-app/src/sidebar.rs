@@ -22,7 +22,7 @@ use gpui::{
     ParentElement as _, Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement,
     Styled as _, Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::{
@@ -35,6 +35,7 @@ use crate::actions::{
     RunFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious, ToggleFolder,
 };
 use crate::theme::{self, Colors};
+use crate::ui;
 
 pub(crate) const ROW_HEIGHT: f32 = 28.0;
 const INDENT: f32 = 14.0;
@@ -1015,7 +1016,7 @@ impl Sidebar {
             .gap_1()
             .child(crate::history_list::sidebar_switch(false, cx))
             .child(
-                Button::new("new-request")
+                ui::button("new-request")
                     .ghost()
                     .small()
                     .icon(IconName::Plus)
@@ -1025,7 +1026,7 @@ impl Sidebar {
                     }),
             )
             .child(
-                Button::new("new-folder")
+                ui::button("new-folder")
                     .ghost()
                     .small()
                     .icon(Icon::empty().path("icons/folder-plus.svg"))
@@ -1035,7 +1036,7 @@ impl Sidebar {
                     }),
             )
             .child(
-                Button::new("run-collection")
+                ui::button("run-collection")
                     .ghost()
                     .small()
                     .icon(Icon::empty().path("icons/play.svg"))
@@ -1169,6 +1170,7 @@ fn tree_item(
         (d, None) => d,
     };
     element
+        .cursor_pointer()
         .role(gpui::Role::TreeItem)
         .aria_label(row.name.clone())
         .aria_level(row.depth + 1)

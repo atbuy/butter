@@ -19,19 +19,18 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_component::switch::Switch;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::actions::{self, CloseDialog, Quit, SaveRequest};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::session::Session;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 const NAV_WIDTH: f32 = 220.0;
 const MAX_HEIGHT: f32 = 640.0;
@@ -491,13 +490,13 @@ impl EnvEditor {
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("cancel")
+                            ui::button("cancel")
                                 .debug_selector(|| "env-prompt-cancel".to_owned())
                                 .label("Cancel")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
-                            Button::new("discard")
+                            ui::button("discard")
                                 .debug_selector(|| "env-prompt-discard".to_owned())
                                 .label("Don't save")
                                 .with_variant(ButtonVariant::Danger)
@@ -507,7 +506,7 @@ impl EnvEditor {
                                 }),
                         )
                         .child(
-                            Button::new("save")
+                            ui::button("save")
                                 .debug_selector(|| "env-prompt-save".to_owned())
                                 .primary()
                                 .label("Save")
@@ -1032,7 +1031,7 @@ impl EnvEditor {
                     .child(file.to_string_lossy().into_owned()),
             )
             .child(
-                Switch::new("confirm-before-sending")
+                ui::switch("confirm-before-sending")
                     .small()
                     .checked(confirms)
                     .label("Confirm before sending")
@@ -1142,7 +1141,7 @@ impl EnvEditor {
                         .child("No environments"),
                 )
                 .child(
-                    Button::new("first-environment")
+                    ui::button("first-environment")
                         .outline()
                         .icon(IconName::Plus)
                         .label("New environment")
@@ -1194,17 +1193,17 @@ impl EnvEditor {
                     .text_color(theme.danger)
                     .children(self.error.clone()),
             )
-            .child(Button::new("close").label("Close").on_click(cx.listener(
+            .child(ui::button("close").label("Close").on_click(cx.listener(
                 |this, _: &ClickEvent, window, cx| {
                     this.request_close(window, cx);
                 },
             )))
             .child(
-                Button::new("save")
+                ui::button("save")
                     .primary()
                     .label("Save")
                     .loading(self.saving)
-                    .disabled(!dirty || self.saving)
+                    .inactive(!dirty || self.saving)
                     .tooltip_with_action("Save", &SaveRequest, Some(actions::ENVIRONMENTS))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.save(window, cx, |_, _, _| {});
@@ -1229,7 +1228,7 @@ fn nav_row(
         .flex()
         .items_center()
         .rounded(cx.theme().radius)
-        .cursor_default()
+        .cursor_pointer()
         .when(selected, |d| d.bg(colors.selected).font_medium())
         .when(!selected, |d| d.hover(|d| d.bg(hover)))
         .child(content)

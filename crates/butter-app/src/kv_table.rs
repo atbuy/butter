@@ -24,14 +24,14 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
     px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::checkbox::Checkbox;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::headers;
 use crate::theme;
+use crate::ui;
 use crate::var_input::{Suggestion, VarInput};
 use crate::var_scope::VarScope;
 
@@ -525,7 +525,7 @@ impl KvTable {
                     })
                     .when(!blank, |d| {
                         d.child(
-                            Checkbox::new((self.id.clone(), ix))
+                            ui::checkbox((self.id.clone(), ix))
                                 .accessibility_label(format!("Use {name}"))
                                 .checked(row.enabled)
                                 .on_click(cx.listener(move |this, _: &bool, _, cx| {
@@ -576,7 +576,7 @@ impl KvTable {
                                 .invisible()
                                 .group_hover(group, gpui::Styled::visible)
                                 .child(
-                                    Button::new((
+                                    ui::button((
                                         SharedString::from(format!("{}-remove", self.id)),
                                         ix,
                                     ))
@@ -612,7 +612,7 @@ impl KvTable {
             .border_color(border)
             .when(!row.enabled, |d| d.opacity(0.55))
             .child(
-                Button::new((SharedString::from(format!("{}-operator", self.id)), ix))
+                ui::button((SharedString::from(format!("{}-operator", self.id)), ix))
                     .ghost()
                     .small()
                     .w_full()
@@ -702,7 +702,7 @@ impl KvTable {
             })
             .when(!blank, |d| {
                 d.child(
-                    Button::new((SharedString::from(format!("{}-secret", self.id)), ix))
+                    ui::button((SharedString::from(format!("{}-secret", self.id)), ix))
                         .ghost()
                         .xsmall()
                         .child(gpui_component::Icon::empty().path(icon).text_color(color))
@@ -723,7 +723,7 @@ impl Render for KvTable {
         let radius = theme.radius;
         let free = self.shape == Shape::Free;
         let bulk = self.bulk.as_ref().map(|(input, _)| input.clone());
-        let toggle = Button::new(SharedString::from(format!("{}-bulk", self.id)))
+        let toggle = ui::button(SharedString::from(format!("{}-bulk", self.id)))
             .ghost()
             .xsmall()
             .label(if bulk.is_some() {

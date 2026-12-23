@@ -17,17 +17,15 @@ use gpui::{
     IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::checkbox::Checkbox;
-use gpui_component::radio::{Radio, RadioGroup};
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::button::ButtonVariants as _;
+use gpui_component::radio::RadioGroup;
+use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 
 use crate::import_dialog::note_rows;
 use crate::paths::display_path;
 use crate::sidebar::sentence;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 use crate::workspace::plural;
 
 /// The stores secrets come from and go to.
@@ -405,7 +403,7 @@ impl Render for ExportForm {
                     FORMATS
                         .iter()
                         .fold(RadioGroup::vertical("format"), |group, format| {
-                            group.child(Radio::new(format.key()).label(choice(*format)))
+                            group.child(ui::radio(format.key()).label(choice(*format)))
                         })
                         .selected_index(selected)
                         .on_change(cx.listener(|this, ix: &usize, _, cx| {
@@ -416,7 +414,7 @@ impl Render for ExportForm {
                 ),
             )
             .child(
-                Checkbox::new("include-secrets")
+                ui::checkbox("include-secrets")
                     .label("Include secret values")
                     .checked(self.include_secrets)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -489,16 +487,16 @@ pub fn open_dialog(
                 .justify_end()
                 .gap_2()
                 .child(
-                    Button::new("cancel")
+                    ui::button("cancel")
                         .label("Cancel")
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 )
                 .child(
-                    Button::new("export")
+                    ui::button("export")
                         .primary()
                         .label("Export…")
                         .loading(busy)
-                        .disabled(!ready)
+                        .inactive(!ready)
                         .on_click(move |_, window, cx| {
                             export.update(cx, |form, cx| form.export(window, cx));
                         }),

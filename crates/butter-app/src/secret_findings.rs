@@ -16,15 +16,14 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::button::{ButtonVariant, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::session::{OpenSecrets, Session};
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 pub enum SecretFindingsEvent {
     /// The repository changed: read its status again.
@@ -347,36 +346,36 @@ impl SecretFindings {
                     .gap_2()
                     .pt_1()
                     .child(
-                        Button::new(("unstage", ix))
+                        ui::button(("unstage", ix))
                             .debug_selector(move || format!("finding-unstage-{ix}"))
                             .small()
                             .outline()
                             .label("Unstage file")
-                            .disabled(busy)
+                            .inactive(busy)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.unstage(ix, cx);
                             })),
                     )
                     .when_some(fix_label, |d, label| {
                         d.child(
-                            Button::new(("secret", ix))
+                            ui::button(("secret", ix))
                                 .debug_selector(move || format!("finding-secret-{ix}"))
                                 .small()
                                 .outline()
                                 .label(label)
-                                .disabled(busy || no_environment || making.is_some())
+                                .inactive(busy || no_environment || making.is_some())
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     this.make_secret(ix, window, cx);
                                 })),
                         )
                     })
                     .child(
-                        Button::new(("ignore", ix))
+                        ui::button(("ignore", ix))
                             .debug_selector(move || format!("finding-ignore-{ix}"))
                             .small()
                             .ghost()
                             .label("Ignore")
-                            .disabled(busy)
+                            .inactive(busy)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.ignore(ix, cx);
                             })),
@@ -400,7 +399,7 @@ impl SecretFindings {
             .gap_2()
             .pt_1()
             .child(
-                Button::new("making-environment")
+                ui::button("making-environment")
                     .small()
                     .outline()
                     .label(current.clone())
@@ -422,17 +421,17 @@ impl SecretFindings {
             )
             .child(div().w(px(220.0)).child(Input::new(&making.name).small()))
             .child(
-                Button::new("making-save")
+                ui::button("making-save")
                     .debug_selector(|| "finding-secret-save".to_owned())
                     .small()
                     .primary()
                     .label("Make secret")
                     .loading(self.busy)
-                    .disabled(self.busy)
+                    .inactive(self.busy)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_making(cx))),
             )
             .child(
-                Button::new("making-cancel")
+                ui::button("making-cancel")
                     .small()
                     .ghost()
                     .label("Cancel")
@@ -532,7 +531,7 @@ impl Render for SecretFindings {
                     })
                     .child(div().flex_1())
                     .child(
-                        Button::new("findings-cancel")
+                        ui::button("findings-cancel")
                             .debug_selector(|| "findings-cancel".to_owned())
                             .outline()
                             .label("Cancel")
@@ -541,7 +540,7 @@ impl Render for SecretFindings {
                             })),
                     )
                     .child(
-                        Button::new("findings-commit")
+                        ui::button("findings-commit")
                             .debug_selector(|| "findings-commit".to_owned())
                             .when(count == 0, ButtonVariants::primary)
                             .when(count > 0, |b| b.with_variant(ButtonVariant::Danger))
@@ -550,7 +549,7 @@ impl Render for SecretFindings {
                             } else {
                                 "Commit anyway"
                             })
-                            .disabled(busy)
+                            .inactive(busy)
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(SecretFindingsEvent::Commit);
                             })),

@@ -14,14 +14,14 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
-use gpui_component::button::Button;
-use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 
 use crate::history_list::day_label;
 use crate::sidebar::method_label;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 /// Where Git history tabs sit among the collection's files: a folder no
 /// request can be in, since `.butter` is the collection's own.
@@ -223,6 +223,7 @@ impl GitHistoryView {
                 let detail = format!("{} · {} · {when}", commit.short_id, commit.author);
                 v_flex()
                     .id(("git-commit", ix))
+                    .cursor_pointer()
                     .role(gpui::Role::ListItem)
                     .aria_label(SharedString::from(commit.subject.clone()))
                     .aria_description(SharedString::from(detail.clone()))
@@ -293,12 +294,12 @@ impl GitHistoryView {
                 ),
             )
             .child(
-                Button::new("restore")
+                ui::button("restore")
                     .outline()
                     .w(px(84.0))
                     .label("Restore")
                     .tooltip("Open the request as it was in this commit")
-                    .disabled(request.is_none())
+                    .inactive(request.is_none())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restore(cx))),
             );
         let body = match self.revision.as_ref().map(|r| &r.text) {

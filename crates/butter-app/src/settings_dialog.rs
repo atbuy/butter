@@ -14,13 +14,11 @@ use gpui::{
     Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Toggled, Window, div, point, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::kbd::Kbd;
-use gpui_component::switch::Switch;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::actions::{
@@ -30,6 +28,7 @@ use crate::keymap::{self, COMMANDS, Command, Group, UserKeys};
 use crate::python_view::{PythonView, PythonViewEvent};
 use crate::settings::{Appearance, Settings, TabMode};
 use crate::theme::{self, Preview};
+use crate::ui::{self, Inactive as _};
 
 const WIDTH: f32 = 900.0;
 const MAX_HEIGHT: f32 = 640.0;
@@ -389,7 +388,7 @@ impl SettingsDialog {
                     .items_center()
                     .gap_2()
                     .rounded(theme.radius)
-                    .cursor_default()
+                    .cursor_pointer()
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .when(selected && keyboard, |d| d.border_color(theme.ring))
@@ -416,7 +415,7 @@ impl SettingsDialog {
         let theme = cx.theme();
         let actions: Option<AnyElement> = match self.section {
             Section::Appearance => theme::user_dir().map(|dir| {
-                Button::new("themes-folder")
+                ui::button("themes-folder")
                     .small()
                     .ghost()
                     .icon(IconName::FolderOpen)
@@ -430,12 +429,12 @@ impl SettingsDialog {
             }),
             Section::Editor | Section::Scripts => None,
             Section::Shortcuts => Some(
-                Button::new("reset-all")
+                ui::button("reset-all")
                     .small()
                     .ghost()
                     .icon(Icon::empty().path("icons/rotate-ccw.svg"))
                     .label("Reset all")
-                    .disabled(!cx.global::<UserKeys>().any_changed())
+                    .inactive(!cx.global::<UserKeys>().any_changed())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reset_all(cx)))
                     .into_any_element(),
             ),
@@ -457,7 +456,7 @@ impl SettingsDialog {
             )
             .children(actions)
             .child(
-                Button::new("close")
+                ui::button("close")
                     .small()
                     .ghost()
                     .icon(IconName::Close)
@@ -585,7 +584,7 @@ impl SettingsDialog {
                         .gap_1p5()
                         .rounded(theme.radius - px(2.0))
                         .text_size(px(12.5))
-                        .cursor_default()
+                        .cursor_pointer()
                         .when(selected, |d| {
                             d.bg(theme.background)
                                 .font_medium()
@@ -641,7 +640,7 @@ impl SettingsDialog {
             )
             .child(
                 field("Keys").child(
-                    Switch::new("vim-mode")
+                    ui::switch("vim-mode")
                         .checked(self.vim_mode)
                         .label("Vim keys in the code editors")
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
@@ -651,7 +650,7 @@ impl SettingsDialog {
             )
             .child(
                 field("History").child(
-                    Switch::new("keep-history")
+                    ui::switch("keep-history")
                         .checked(self.keep_history)
                         .label("Keep the requests you send on this computer")
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
@@ -667,7 +666,7 @@ impl SettingsDialog {
             .child(field("Python").child(self.python.clone()))
             .child(
                 field("Completion").child(
-                    Switch::new("language-servers")
+                    ui::switch("language-servers")
                         .checked(self.language_servers)
                         .label("Use the language servers installed on this computer")
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
@@ -816,7 +815,7 @@ impl SettingsDialog {
             .child(div().flex_1().min_w_0().truncate().child(command.label))
             .when(changed && !recording, |d| {
                 d.child(
-                    Button::new(SharedString::from(format!("reset-{}", command.id)))
+                    ui::button(SharedString::from(format!("reset-{}", command.id)))
                         .xsmall()
                         .ghost()
                         .icon(Icon::empty().path("icons/rotate-ccw.svg"))

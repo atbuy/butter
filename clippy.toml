@@ -1,1 +1,11 @@
 doc-valid-idents = ["OpenAPI", "OpenCollection", "HTTPie", "cURL", "QuickJS", ".."]
+# Butter's controls come from crates/butter-app/src/ui.rs, which gives them the
+# pointer cursor and keeps it in step with their disabled state.
+disallowed-methods = [
+    { path = "gpui_component::button::Button::new", reason = "use ui::button, which shows the pointer" },
+    { path = "gpui_component::checkbox::Checkbox::new", reason = "use ui::checkbox, which shows the pointer" },
+    { path = "gpui_component::radio::Radio::new", reason = "use ui::radio, which shows the pointer" },
+    { path = "gpui_component::switch::Switch::new", reason = "use ui::switch, which shows the pointer" },
+    { path = "gpui_component::tab::Tab::new", reason = "use ui::tab, which shows the pointer" },
+    { path = "gpui_component::Disableable::disabled", reason = "use ui::Inactive::inactive, which also puts the arrow back" },
+]

@@ -21,7 +21,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Enter, Input, InputEvent, InputState, Undo};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::resizable::{h_resizable, resizable_panel};
@@ -43,6 +43,7 @@ use crate::script_help::ScriptPlace;
 use crate::session::Session;
 use crate::sidebar::sentence;
 use crate::theme;
+use crate::ui;
 use crate::var_input::VarInput;
 use crate::var_scope::{CollectionVars, VarScope};
 
@@ -100,9 +101,9 @@ impl Section {
 /// when it holds something that isn't counted.
 pub(crate) fn section_tab(label: &str, count: usize, set: bool, cx: &App) -> Tab {
     if count > 0 {
-        return Tab::new().label(format!("{label} {count}"));
+        return ui::tab().label(format!("{label} {count}"));
     }
-    let tab = Tab::new().label(label.to_owned());
+    let tab = ui::tab().label(label.to_owned());
     if !set {
         return tab;
     }
@@ -1154,7 +1155,7 @@ impl RequestView {
             .px_3()
             .py_2()
             .child(
-                Button::new("method")
+                ui::button("method")
                     .accessibility_label(format!("Method {label}"))
                     .outline()
                     .w(px(96.0))
@@ -1192,7 +1193,7 @@ impl RequestView {
                     .child(self.url_field.clone()),
             )
             .child(
-                Button::new("copy-as")
+                ui::button("copy-as")
                     .ghost()
                     .icon(IconName::Copy)
                     .accessibility_label("Copy as")
@@ -1200,13 +1201,13 @@ impl RequestView {
                     .dropdown_menu(|menu, _, cx| crate::copy_code::items(menu, cx)),
             )
             .child(if self.sending.is_some() {
-                Button::new("cancel")
+                ui::button("cancel")
                     .outline()
                     .w(px(84.0))
                     .label("Cancel")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx)))
             } else {
-                Button::new("send")
+                ui::button("send")
                     .primary()
                     .w(px(84.0))
                     .label("Send")
@@ -1243,7 +1244,7 @@ impl RequestView {
                 .child(div().flex_1().child(message))
                 .when(actions, |d| {
                     d.child(
-                        Button::new("reload-from-disk")
+                        ui::button("reload-from-disk")
                             .small()
                             .label("Load from disk")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1251,7 +1252,7 @@ impl RequestView {
                             })),
                     )
                     .child(
-                        Button::new("keep-mine")
+                        ui::button("keep-mine")
                             .small()
                             .ghost()
                             .label("Keep my edits")

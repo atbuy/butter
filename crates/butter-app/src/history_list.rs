@@ -11,12 +11,10 @@ use gpui::{
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 
 use crate::actions::{
@@ -27,6 +25,7 @@ use crate::response_panel::{error_title, status_color};
 use crate::session::Session;
 use crate::sidebar::{ROW_HEIGHT, TOOLBAR_HEIGHT};
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 pub enum HistoryListEvent {
     /// Show this sent request.
@@ -313,6 +312,7 @@ impl HistoryList {
         let focus = self.focus.clone();
         div()
             .id(("sent", ix))
+            .cursor_pointer()
             .role(gpui::Role::ListItem)
             .aria_label(format!("{} {}", summary.method, summary.name))
             .aria_description(format!("{outcome}, {time}"))
@@ -402,6 +402,7 @@ impl HistoryList {
         let focus = self.focus.clone();
         div()
             .id(("run", ix))
+            .cursor_pointer()
             .role(gpui::Role::ListItem)
             .aria_label(format!("Run {}", run.name))
             .aria_description(format!("{outcome}, {time}"))
@@ -686,12 +687,12 @@ impl Render for HistoryList {
                     .gap_1()
                     .child(sidebar_switch(true, cx))
                     .child(
-                        Button::new("clear-history")
+                        ui::button("clear-history")
                             .ghost()
                             .small()
                             .icon(Icon::empty().path("icons/trash.svg"))
                             .tooltip("Clear history")
-                            .disabled(!has_history)
+                            .inactive(!has_history)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.clear(window, cx);
                             })),

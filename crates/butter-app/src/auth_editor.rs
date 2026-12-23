@@ -13,13 +13,13 @@ use gpui::{
     Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _,
     Subscription, Window, div, px,
 };
-use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::radio::{Radio, RadioGroup};
+use gpui_component::radio::RadioGroup;
 use gpui_component::{Sizable as _, h_flex, v_flex};
 
 use crate::theme;
+use crate::ui;
 use crate::var_input::VarInput;
 use crate::var_scope::VarScope;
 
@@ -417,7 +417,7 @@ impl Render for AuthEditor {
             .gap_3()
             .child(
                 h_flex().child(
-                    Button::new("auth-kind")
+                    ui::button("auth-kind")
                         .outline()
                         .small()
                         .accessibility_label(format!("Auth {label}"))
@@ -453,8 +453,8 @@ impl Render for AuthEditor {
                                 ApiKeyPlacement::Header => 0,
                                 ApiKeyPlacement::Query => 1,
                             }))
-                            .child(Radio::new("header").label("Headers"))
-                            .child(Radio::new("query").label("Query params"))
+                            .child(ui::radio("header").label("Headers"))
+                            .child(ui::radio("query").label("Query params"))
                             .on_change(cx.listener(|this, ix: &usize, _, cx| {
                                 let placement = if *ix == 1 {
                                     ApiKeyPlacement::Query

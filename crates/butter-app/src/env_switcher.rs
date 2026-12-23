@@ -6,7 +6,7 @@ use gpui::{
     Anchor, Context, DismissEvent, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::{IconName, Sizable as _, h_flex};
@@ -14,6 +14,7 @@ use gpui_component::{IconName, Sizable as _, h_flex};
 use crate::actions::{self, ChooseEnvironment, EditEnvironments};
 use crate::session::Session;
 use crate::theme;
+use crate::ui;
 
 pub struct EnvSwitcher {
     session: Entity<Session>,
@@ -124,7 +125,7 @@ impl Render for EnvSwitcher {
                 .ok();
             })
             .trigger(
-                Button::new("environment")
+                ui::button("environment")
                     .ghost()
                     .small()
                     .child(label)

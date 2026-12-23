@@ -18,6 +18,7 @@ use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 
 use crate::code_editor::{CodeEditor, CodeEditorEvent};
 use crate::theme;
+use crate::ui;
 
 pub enum DocsEditorEvent {
     Changed,
@@ -153,7 +154,7 @@ impl Render for DocsEditor {
 
 /// "Done" while editing, "Edit" with docs, "Add docs" without.
 fn toggle_button(editing: bool, has_docs: bool) -> Button {
-    let button = Button::new("docs-toggle").ghost().small();
+    let button = ui::button("docs-toggle").ghost().small();
     if editing {
         button.icon(IconName::Check).label("Done")
     } else if has_docs {

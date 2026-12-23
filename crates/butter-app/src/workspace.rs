@@ -18,8 +18,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use notify::Watcher as _;
 
@@ -46,6 +45,7 @@ use crate::settings::{Appearance, Settings};
 use crate::settings_dialog::{Change, Section, SettingsDialog, SettingsDialogEvent};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 use crate::vim_mode;
 
 const HEADER_HEIGHT: f32 = 46.0;
@@ -1387,7 +1387,7 @@ impl Workspace {
     }
 
     fn settings_button() -> Button {
-        Button::new("settings")
+        ui::button("settings")
             .ghost()
             .icon(Icon::empty().path("icons/settings.svg"))
             .tooltip_with_action("Settings", &OpenSettings, Some(actions::WORKSPACE))
@@ -1423,7 +1423,7 @@ impl Workspace {
             Appearance::Dark => Icon::new(IconName::Moon),
         };
         let tip = format!("Appearance: {}", appearance.label());
-        Button::new("appearance")
+        ui::button("appearance")
             .ghost()
             .icon(icon)
             .tooltip(tip)
@@ -1446,7 +1446,7 @@ impl Workspace {
                 .child(Icon::new(IconName::TriangleAlert).text_color(theme.danger))
                 .child(div().flex_1().min_w_0().child(message))
                 .child(
-                    Button::new("dismiss-notice")
+                    ui::button("dismiss-notice")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Close)
@@ -1524,11 +1524,11 @@ impl Workspace {
             .flex_wrap()
             .gap_3()
             .child(
-                Button::new("open")
+                ui::button("open")
                     .primary()
                     .label("Open collection…")
                     .icon(IconName::FolderOpen)
-                    .disabled(opening)
+                    .inactive(opening)
                     .loading(opening)
                     .tooltip_with_action(
                         "Open collection",
@@ -1540,22 +1540,22 @@ impl Workspace {
                     }),
             )
             .child(
-                Button::new("new-collection")
+                ui::button("new-collection")
                     .outline()
                     .label("New collection…")
                     .icon(IconName::Plus)
-                    .disabled(opening)
+                    .inactive(opening)
                     .tooltip_with_action("New collection", &NewCollection, Some(actions::WORKSPACE))
                     .on_click(|_: &ClickEvent, window, cx| {
                         window.dispatch_action(Box::new(NewCollection), cx);
                     }),
             )
             .child(
-                Button::new("import")
+                ui::button("import")
                     .outline()
                     .label("Import…")
                     .icon(Icon::empty().path("icons/download.svg"))
-                    .disabled(opening)
+                    .inactive(opening)
                     .tooltip_with_action("Import", &ImportFile, Some(actions::WORKSPACE))
                     .on_click(|_: &ClickEvent, window, cx| {
                         window.dispatch_action(Box::new(ImportFile), cx);
@@ -1616,7 +1616,7 @@ impl Workspace {
                     .invisible()
                     .group_hover("recent-row", gpui::Styled::visible)
                     .child(
-                        Button::new(("remove-recent", index))
+                        ui::button(("remove-recent", index))
                             .ghost()
                             .xsmall()
                             .icon(IconName::Close)
@@ -1736,7 +1736,7 @@ impl Workspace {
             .child(div().flex_1())
             .child(open.environments.clone())
             .child(
-                Button::new("open")
+                ui::button("open")
                     .ghost()
                     .icon(IconName::FolderOpen)
                     .tooltip_with_action(

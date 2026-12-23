@@ -14,7 +14,6 @@ use gpui::{
     ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
@@ -23,6 +22,7 @@ use crate::code_editor::{CodeEditor, CodeEditorEvent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::paths::display_path;
 use crate::theme;
+use crate::ui;
 use crate::var_scope::VarScope;
 
 pub const CONTEXT: &str = "BodyEditor";
@@ -454,7 +454,7 @@ impl BodyEditor {
         h_flex()
             .gap_2()
             .child(
-                Button::new("body-kind")
+                ui::button("body-kind")
                     .outline()
                     .small()
                     .label(label)
@@ -484,7 +484,7 @@ impl BodyEditor {
             }))
             .when(can_format, |d| {
                 d.child(
-                    Button::new("format-body")
+                    ui::button("format-body")
                         .ghost()
                         .small()
                         .label("Format")
@@ -512,7 +512,7 @@ impl BodyEditor {
                     .border_b_1()
                     .border_color(border)
                     .child(
-                        Checkbox::new(("file-on", ix))
+                        ui::checkbox(("file-on", ix))
                             .checked(file.enabled)
                             .on_click(cx.listener(move |this, on: &bool, _, cx| {
                                 let on = *on;
@@ -540,7 +540,7 @@ impl BodyEditor {
                             .map(|t| div().text_size(px(12.0)).text_color(secondary).child(t)),
                     )
                     .child(
-                        Button::new(("file-remove", ix))
+                        ui::button(("file-remove", ix))
                             .ghost()
                             .xsmall()
                             .icon(IconName::Close)
@@ -633,7 +633,7 @@ impl Render for BodyEditor {
 }
 
 fn add_file_button(cx: &mut Context<BodyEditor>) -> Button {
-    Button::new("add-file")
+    ui::button("add-file")
         .small()
         .icon(IconName::Plus)
         .label("Add file…")

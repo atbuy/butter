@@ -22,12 +22,10 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     Window, div, px, uniform_list,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_component::checkbox::Checkbox;
+use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::actions::CommitChanges;
@@ -36,6 +34,7 @@ use crate::diff_view::{self, Row};
 use crate::secret_findings::{Check, SecretFindings, SecretFindingsEvent};
 use crate::session::Session;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 /// Where the panel's tab sits among the collection's files.
 pub const TAB_PATH: &str = ".butter/git-panel";
@@ -760,7 +759,7 @@ impl GitPanel {
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("askpass-cancel")
+                            ui::button("askpass-cancel")
                                 .label("Cancel")
                                 .debug_selector(|| "askpass-cancel".to_owned())
                                 .on_click(move |_, window, cx| {
@@ -769,7 +768,7 @@ impl GitPanel {
                                 }),
                         )
                         .child(
-                            Button::new("askpass-ok")
+                            ui::button("askpass-ok")
                                 .primary()
                                 .label("OK")
                                 .debug_selector(|| "askpass-ok".to_owned())
@@ -903,21 +902,21 @@ impl GitPanel {
                     }),
             )
             .child(
-                Button::new("git-stop")
+                ui::button("git-stop")
                     .small()
                     .outline()
                     .label("Stop")
-                    .disabled(running.stop.load(Ordering::Relaxed))
+                    .inactive(running.stop.load(Ordering::Relaxed))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop(cx))),
             )
         } else {
             let button = |id: &'static str, what: Remote, icon: &'static str| {
-                Button::new(id)
+                ui::button(id)
                     .small()
                     .ghost()
                     .icon(Icon::empty().path(icon))
                     .label(what.label())
-                    .disabled(busy)
+                    .inactive(busy)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.remote(what, window, cx);
                     }))
@@ -927,7 +926,7 @@ impl GitPanel {
                 .child(button("git-push", Remote::Push, "icons/upload.svg"))
         };
         bar.child(
-            Button::new("git-log")
+            ui::button("git-log")
                 .small()
                 .ghost()
                 .when(self.showing_log, |b| {
@@ -969,22 +968,22 @@ impl GitPanel {
                     .child(div().flex_1().child(text))
                     .when(operation != Operation::Merge, |d| {
                         d.child(
-                            Button::new("git-continue")
+                            ui::button("git-continue")
                                 .small()
                                 .outline()
                                 .label("Continue")
-                                .disabled(self.busy || conflicts > 0)
+                                .inactive(self.busy || conflicts > 0)
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.go_on(window, cx);
                                 })),
                         )
                     })
                     .child(
-                        Button::new("git-abort")
+                        ui::button("git-abort")
                             .small()
                             .outline()
                             .label("Abort")
-                            .disabled(self.busy)
+                            .inactive(self.busy)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.abort(window, cx);
                             })),
@@ -1019,7 +1018,7 @@ impl GitPanel {
                             .child(notice.text.clone()),
                     )
                     .child(
-                        Button::new("git-notice-close")
+                        ui::button("git-notice-close")
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
@@ -1061,22 +1060,22 @@ impl GitPanel {
                 h_flex()
                     .gap_2()
                     .child(
-                        Checkbox::new("git-amend")
+                        ui::checkbox("git-amend")
                             .label("Amend")
                             .checked(self.amend)
-                            .disabled(self.status.unborn || self.busy)
+                            .inactive(self.status.unborn || self.busy)
                             .on_click(cx.listener(|this, on: &bool, window, cx| {
                                 this.set_amend(*on, window, cx);
                             })),
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new("git-commit")
+                        ui::button("git-commit")
                             .primary()
                             .small()
                             .label(if self.amend { "Amend commit" } else { "Commit" })
                             .loading(self.busy)
-                            .disabled(!can_commit)
+                            .inactive(!can_commit)
                             .tooltip_with_action("Commit", &CommitChanges, Some(CONTEXT))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.commit(window, cx);
@@ -1121,11 +1120,11 @@ impl GitPanel {
                     .child(div().flex_1())
                     .when_some(action, |d, (id, label, stage)| {
                         d.child(
-                            Button::new(id)
+                            ui::button(id)
                                 .xsmall()
                                 .ghost()
                                 .label(label)
-                                .disabled(busy)
+                                .inactive(busy)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     if stage {
                                         this.stage_all(window, cx);
@@ -1184,12 +1183,12 @@ impl GitPanel {
         let group: SharedString = format!("{id}-group").into();
         let busy = self.busy;
         let icon_button = |id: &'static str, icon: Icon, tooltip: &'static str| {
-            Button::new(id)
+            ui::button(id)
                 .xsmall()
                 .ghost()
                 .icon(icon)
                 .tooltip(tooltip)
-                .disabled(busy)
+                .inactive(busy)
         };
         let actions = match section {
             Section::Staged => vec![
@@ -1222,6 +1221,7 @@ impl GitPanel {
         let is_request = self.names.contains_key(&path);
         h_flex()
             .id(id)
+            .cursor_pointer()
             .group(group.clone())
             .role(gpui::Role::ListItem)
             .aria_label(SharedString::from(name.clone()))
@@ -1388,11 +1388,11 @@ impl GitPanel {
                         .when(!state.untracked, |d| {
                             d.when(!staged, |d| {
                                 d.child(
-                                    Button::new(("discard-hunk", h))
+                                    ui::button(("discard-hunk", h))
                                         .xsmall()
                                         .ghost()
                                         .label("Discard")
-                                        .disabled(self.busy)
+                                        .inactive(self.busy)
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, window, cx| {
                                                 this.hunk(h, true, window, cx);
@@ -1401,11 +1401,11 @@ impl GitPanel {
                                 )
                             })
                             .child(
-                                Button::new(("stage-hunk", h))
+                                ui::button(("stage-hunk", h))
                                     .xsmall()
                                     .outline()
                                     .label(if staged { "Unstage hunk" } else { "Stage hunk" })
-                                    .disabled(self.busy)
+                                    .inactive(self.busy)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             this.hunk(h, false, window, cx);

@@ -12,17 +12,17 @@ use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::radio::{Radio, RadioGroup};
+use gpui_component::radio::RadioGroup;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::paths::display_path;
 use crate::sidebar::sentence;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 pub enum NewCollectionEvent {
     /// The collection was made in this folder.
@@ -198,7 +198,7 @@ impl Render for NewCollection {
                                 .child(display_path(&folder)),
                         )
                         .child(
-                            Button::new("choose-location")
+                            ui::button("choose-location")
                                 .small()
                                 .label("Change…")
                                 .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
@@ -212,7 +212,7 @@ impl Render for NewCollection {
                     RadioGroup::horizontal("format")
                         .selected_index(Some(selected))
                         .children(formats.iter().enumerate().map(|(i, f)| {
-                            Radio::new(("format", i)).label(crate::convert_dialog::format_label(*f))
+                            ui::radio(("format", i)).label(crate::convert_dialog::format_label(*f))
                         }))
                         .on_change(cx.listener(move |this, ix: &usize, _, cx| {
                             this.format = formats.get(*ix).copied().unwrap_or(Format::Butter);
@@ -261,16 +261,16 @@ pub fn open_dialog(
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("cancel")
+                        ui::button("cancel")
                             .label("Cancel")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
-                        Button::new("create")
+                        ui::button("create")
                             .primary()
                             .label("Create")
                             .loading(busy)
-                            .disabled(busy)
+                            .inactive(busy)
                             .on_click(move |_, _, cx| {
                                 create.update(cx, NewCollection::create);
                             }),

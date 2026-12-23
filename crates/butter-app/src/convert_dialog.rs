@@ -14,17 +14,17 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::radio::{Radio, RadioGroup};
+use gpui_component::button::ButtonVariants as _;
+use gpui_component::radio::RadioGroup;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::import_dialog::note_rows;
 use crate::paths::display_path;
 use crate::sidebar::sentence;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 use crate::workspace::plural;
 
 pub enum ConvertEvent {
@@ -333,7 +333,7 @@ impl ConvertForm {
                 self.targets
                     .iter()
                     .enumerate()
-                    .map(|(i, f)| Radio::new(("format", i)).label(format_label(*f))),
+                    .map(|(i, f)| ui::radio(("format", i)).label(format_label(*f))),
             )
             .on_change(cx.listener(|this, ix: &usize, _, cx| {
                 if let Some(to) = this.targets.get(*ix).copied() {
@@ -380,8 +380,8 @@ impl Render for ConvertForm {
                 v_flex().gap_1p5().child(label("Where")).child(
                     RadioGroup::vertical("place")
                         .selected_index(Some(selected))
-                        .child(Radio::new("here").label(format!("In {}", display_path(&self.root))))
-                        .child(Radio::new("new-folder").label("In a new folder"))
+                        .child(ui::radio("here").label(format!("In {}", display_path(&self.root))))
+                        .child(ui::radio("new-folder").label("In a new folder"))
                         .on_change(cx.listener(|this, ix: &usize, _, cx| {
                             let place = if *ix == 1 {
                                 Place::NewFolder(this.new_folder())
@@ -406,7 +406,7 @@ impl Render for ConvertForm {
                                 .child(display_path(&folder)),
                         )
                         .child(
-                            Button::new("choose-location")
+                            ui::button("choose-location")
                                 .small()
                                 .label("Change…")
                                 .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
@@ -468,10 +468,10 @@ pub fn open_dialog(
             (f.busy, f.ready(), f.loses())
         };
         let convert = form.clone();
-        let button = Button::new("convert")
+        let button = ui::button("convert")
             .label(if loses { "Convert anyway" } else { "Convert" })
             .loading(busy)
-            .disabled(!ready)
+            .inactive(!ready)
             .on_click(move |_, _, cx| convert.update(cx, ConvertForm::convert));
         let button = if loses {
             button.danger()
@@ -489,7 +489,7 @@ pub fn open_dialog(
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("cancel")
+                        ui::button("cancel")
                             .label("Cancel")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )

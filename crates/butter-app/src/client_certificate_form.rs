@@ -18,11 +18,10 @@ use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::paths::display_path;
@@ -30,6 +29,7 @@ use crate::response_panel::local_date;
 use crate::session::Session;
 use crate::sidebar::sentence;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 pub enum ClientCertificateFormEvent {
     /// A certificate was set for these servers.
@@ -296,7 +296,7 @@ impl ClientCertificateForm {
                 }
             }))
             .child(
-                Button::new(id)
+                ui::button(id)
                     .small()
                     .label(if path.is_some() {
                         "Change…"
@@ -440,16 +440,16 @@ pub fn open_dialog(
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("cancel")
+                        ui::button("cancel")
                             .label("Cancel")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
-                        Button::new("add-client-certificate")
+                        ui::button("add-client-certificate")
                             .primary()
                             .label("Add")
                             .loading(busy)
-                            .disabled(busy)
+                            .inactive(busy)
                             .on_click(move |_, _, cx| {
                                 add.update(cx, ClientCertificateForm::add);
                             }),

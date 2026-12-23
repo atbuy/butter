@@ -17,15 +17,15 @@ use gpui::{
     IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::response_panel::{certificate_details, local_date};
 use crate::session::Session;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 /// What a click on a row opens.
 type Details = Box<dyn Fn(&mut Window, &mut App)>;
@@ -357,7 +357,7 @@ impl CertificatesView {
             )
             .children(note.map(|note| div().flex_none().text_size(px(12.0)).child(note)))
             .child(
-                Button::new(SharedString::from(format!("{id}-remove")))
+                ui::button(SharedString::from(format!("{id}-remove")))
                     .debug_selector({
                         let id = id.clone();
                         move || format!("{id}-remove")
@@ -431,11 +431,11 @@ impl CertificatesView {
             })
             .collect();
         let session = self.session.clone();
-        let add = Button::new("add-client-certificate")
+        let add = ui::button("add-client-certificate")
             .small()
             .icon(IconName::Plus)
             .label("Add client certificate…")
-            .disabled(broken)
+            .inactive(broken)
             .on_click(move |_, window, cx| {
                 crate::client_certificate_form::open_dialog(
                     session.clone(),
@@ -513,11 +513,11 @@ impl CertificatesView {
                 )
             })
             .collect();
-        let add = Button::new("add-ca-file")
+        let add = ui::button("add-ca-file")
             .small()
             .icon(IconName::Plus)
             .label("Add file…")
-            .disabled(broken)
+            .inactive(broken)
             .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
                 Self::add_files(window, cx);
             }))

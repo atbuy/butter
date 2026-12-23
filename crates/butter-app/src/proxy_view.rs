@@ -13,12 +13,13 @@ use gpui::{
     ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::radio::{Radio, RadioGroup};
+use gpui_component::radio::RadioGroup;
 use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::session::Session;
 use crate::sidebar::sentence;
 use crate::theme;
+use crate::ui;
 
 pub enum ProxyViewEvent {
     Notice(String),
@@ -317,7 +318,7 @@ impl ProxyView {
                                 .child(Input::new(&self.password).mask_toggle()),
                         )
                         .child(
-                            gpui_component::button::Button::new("forget-proxy-password")
+                            ui::button("forget-proxy-password")
                                 .small()
                                 .label("Forget")
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -395,12 +396,12 @@ impl Render for ProxyView {
                                 RadioGroup::vertical("proxy-mode")
                                     .selected_index(Some(selected))
                                     .child(
-                                        Radio::new("system")
+                                        ui::radio("system")
                                             .label("System proxy")
                                             .child(note(self.system_line(), cx)),
                                     )
-                                    .child(Radio::new("off").label("No proxy"))
-                                    .child(Radio::new("custom").label("Custom proxy"))
+                                    .child(ui::radio("off").label("No proxy"))
+                                    .child(ui::radio("custom").label("Custom proxy"))
                                     .on_change(cx.listener(|this, ix: &usize, _, cx| {
                                         let mode = match ix {
                                             0 => ProxyMode::System,

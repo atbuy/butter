@@ -18,13 +18,14 @@ use gpui::{
     AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::tab::{Tab, TabBar};
+use gpui_component::tab::TabBar;
 use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::code_editor::{CodeEditor, CodeEditorEvent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::script_help::{ScriptHelp, ScriptPlace};
 use crate::theme;
+use crate::ui;
 
 pub enum ScriptEditorEvent {
     Changed,
@@ -150,8 +151,8 @@ fn language_switch<V: 'static>(
         .segmented()
         .xsmall()
         .selected_index(usize::from(python))
-        .child(Tab::new().label(label("JavaScript", marks[0] && python)))
-        .child(Tab::new().label(label("Python", marks[1] && !python)))
+        .child(ui::tab().label(label("JavaScript", marks[0] && python)))
+        .child(ui::tab().label(label("Python", marks[1] && !python)))
         .on_click(cx.listener(move |this, ix: &usize, _, cx| {
             on_pick(this, *ix == 1, cx);
             cx.notify();

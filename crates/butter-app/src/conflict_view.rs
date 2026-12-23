@@ -16,11 +16,12 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::button::ButtonVariants as _;
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use crate::code_editor::CodeEditor;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 /// What a footer's main button does.
 type Save = fn(&mut ConflictView, &mut Context<ConflictView>);
@@ -322,6 +323,7 @@ impl ConflictView {
             let cell = |id: (&'static str, usize), text: String, chosen: bool, side: Side| {
                 div()
                     .id(id)
+                    .cursor_pointer()
                     .role(gpui::Role::RadioButton)
                     .aria_label(SharedString::from(format!(
                         "{} from {}",
@@ -443,38 +445,38 @@ impl ConflictView {
             .child(div().flex_1())
             .when(as_text, |d| {
                 d.child(
-                    Button::new("edit-as-text")
+                    ui::button("edit-as-text")
                         .outline()
                         .label("Edit as text")
-                        .disabled(self.busy)
+                        .inactive(self.busy)
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.edit_as_text(window, cx);
                         })),
                 )
             })
             .child(
-                Button::new("take-ours")
+                ui::button("take-ours")
                     .outline()
                     .label(format!("Take {}", ours_label.to_lowercase()))
-                    .disabled(self.busy)
+                    .inactive(self.busy)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.take(Side::Ours, cx))),
             )
             .child(
-                Button::new("take-theirs")
+                ui::button("take-theirs")
                     .outline()
                     .label(format!("Take {}", theirs_label.to_lowercase()))
-                    .disabled(self.busy)
+                    .inactive(self.busy)
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| this.take(Side::Theirs, cx)),
                     ),
             )
             .when_some(save, |d, (label, save)| {
                 d.child(
-                    Button::new("save-resolved")
+                    ui::button("save-resolved")
                         .primary()
                         .label(label)
                         .loading(self.busy)
-                        .disabled(self.busy)
+                        .inactive(self.busy)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| save(this, cx))),
                 )
             })
@@ -527,19 +529,19 @@ impl Render for ConflictView {
                             .border_t_1()
                             .border_color(cx.theme().border)
                             .child(
-                                Button::new("delete-file")
+                                ui::button("delete-file")
                                     .outline()
                                     .label("Delete the file")
-                                    .disabled(self.busy)
+                                    .inactive(self.busy)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.keep(false, cx);
                                     })),
                             )
                             .child(
-                                Button::new("keep-file")
+                                ui::button("keep-file")
                                     .primary()
                                     .label("Keep the file")
-                                    .disabled(self.busy)
+                                    .inactive(self.busy)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.keep(true, cx);
                                     })),

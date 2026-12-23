@@ -24,7 +24,7 @@ use gpui::{
     IntoElement, MouseButton, MouseUpEvent, ParentElement as _, Render, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, img, px,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
@@ -42,6 +42,7 @@ use crate::settings_view::{
 };
 use crate::sidebar::method_label;
 use crate::theme;
+use crate::ui;
 use crate::var_scope::CollectionVars;
 
 pub const TAB_BAR_HEIGHT: f32 = 36.0;
@@ -1102,7 +1103,7 @@ impl Editor {
                     .invisible()
                     .group_hover(group, gpui::Styled::visible)
                     .child(
-                        Button::new(("close-tab", ix))
+                        ui::button(("close-tab", ix))
                             .accessibility_label(close)
                             .ghost()
                             .xsmall()
@@ -1258,7 +1259,7 @@ pub fn confirm_unsaved(
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("cancel")
+                        ui::button("cancel")
                             .debug_selector(|| "cancel".to_owned())
                             .label("Cancel")
                             .on_click(move |_, window, cx| {
@@ -1267,7 +1268,7 @@ pub fn confirm_unsaved(
                             }),
                     )
                     .child(
-                        Button::new("discard")
+                        ui::button("discard")
                             .debug_selector(|| "discard".to_owned())
                             .label("Don't save")
                             .with_variant(ButtonVariant::Danger)
@@ -1280,7 +1281,7 @@ pub fn confirm_unsaved(
                             }),
                     )
                     .child(
-                        Button::new("save")
+                        ui::button("save")
                             .debug_selector(|| "save".to_owned())
                             .primary()
                             .label("Save")

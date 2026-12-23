@@ -24,7 +24,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window,
     div, img, px,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::kbd::Kbd;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{
@@ -36,6 +36,7 @@ use crate::doc_view::{CODE_SIZE, DocView};
 use crate::engine::{Outcome, Sent, capitalized};
 use crate::response_text::{self, Doc};
 use crate::theme;
+use crate::ui;
 use crate::var_scope::MASK;
 
 /// The views of a response, each on its own tab.
@@ -685,7 +686,7 @@ impl ResponsePanel {
             .when(!shown.sent.secrets.is_empty(), |row| {
                 let reveal = self.reveal;
                 row.child(
-                    Button::new("reveal-secrets")
+                    ui::button("reveal-secrets")
                         .ghost()
                         .xsmall()
                         .label(if reveal {
@@ -768,7 +769,7 @@ impl ResponsePanel {
             .when_some(wanted, |d, server| {
                 d.child(
                     h_flex().pt_2().child(
-                        Button::new("add-client-certificate")
+                        ui::button("add-client-certificate")
                             .outline()
                             .small()
                             .label("Add client certificate…")
@@ -781,7 +782,7 @@ impl ResponsePanel {
             .when(proxy, |d| {
                 d.child(
                     h_flex().pt_2().child(
-                        Button::new("proxy-settings")
+                        ui::button("proxy-settings")
                             .outline()
                             .small()
                             .label("Proxy settings…")
@@ -805,7 +806,7 @@ impl ResponsePanel {
             .pt_2()
             .gap_2()
             .child(
-                Button::new("trust-certificate")
+                ui::button("trust-certificate")
                     .outline()
                     .small()
                     .label("Trust certificate…")
@@ -814,7 +815,7 @@ impl ResponsePanel {
                     })),
             )
             .child(
-                Button::new("skip-checks")
+                ui::button("skip-checks")
                     .ghost()
                     .small()
                     .label("Skip checks…")
@@ -846,7 +847,7 @@ impl ResponsePanel {
             }))
             .when_some(text_view, |tools, view| {
                 tools.child(
-                    Button::new("find")
+                    ui::button("find")
                         .ghost()
                         .xsmall()
                         .icon(Icon::empty().path("icons/search.svg"))
@@ -858,7 +859,7 @@ impl ResponsePanel {
             })
             .when(self.can_copy(), |tools| {
                 tools.child(
-                    Button::new("copy-response")
+                    ui::button("copy-response")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Copy)
@@ -867,7 +868,7 @@ impl ResponsePanel {
                 )
             })
             .child(
-                Button::new("save-response")
+                ui::button("save-response")
                     .ghost()
                     .xsmall()
                     .icon(Icon::empty().path("icons/download.svg"))
@@ -876,7 +877,7 @@ impl ResponsePanel {
             )
             .when(is_html, |tools| {
                 tools.child(
-                    Button::new("open-in-browser")
+                    ui::button("open-in-browser")
                         .ghost()
                         .xsmall()
                         .icon(Icon::empty().path("icons/external-link.svg"))
@@ -900,7 +901,7 @@ impl ResponsePanel {
                     View::Tests => "Tests".into(),
                     View::Timeline => "Timeline".into(),
                 };
-                let tab = Tab::new().label(label);
+                let tab = ui::tab().label(label);
                 match checks {
                     Some(counts) if view == View::Tests => tests_tab(tab, counts, cx),
                     _ => tab,
@@ -1132,7 +1133,7 @@ impl ResponsePanel {
         };
         let link = location.map(|at| {
             let text = at.to_string();
-            Button::new(SharedString::from(format!("{}-at-{}", id.0, id.1)))
+            ui::button(SharedString::from(format!("{}-at-{}", id.0, id.1)))
                 .link()
                 .xsmall()
                 .label(text.clone())

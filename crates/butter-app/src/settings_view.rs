@@ -20,7 +20,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::tab::TabBar;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 
@@ -36,6 +36,7 @@ use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsE
 use crate::script_help::ScriptPlace;
 use crate::session::Session;
 use crate::theme;
+use crate::ui;
 use crate::var_scope::{CollectionVars, VarScope};
 
 /// The parts of the settings, each on its own tab.
@@ -741,7 +742,7 @@ impl SettingsView {
             .when(self.is_collection(), |d| {
                 d.child(div().flex_1())
                     .child(
-                        Button::new("convert")
+                        ui::button("convert")
                             .small()
                             .ghost()
                             .label("Convert…")
@@ -750,7 +751,7 @@ impl SettingsView {
                             }),
                     )
                     .child(
-                        Button::new("export")
+                        ui::button("export")
                             .small()
                             .ghost()
                             .label("Export…")
@@ -782,7 +783,7 @@ impl SettingsView {
                 .child(div().flex_1().child(message))
                 .when(actions, |d| {
                     d.child(
-                        Button::new("reload-from-disk")
+                        ui::button("reload-from-disk")
                             .small()
                             .label("Load from disk")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -790,7 +791,7 @@ impl SettingsView {
                             })),
                     )
                     .child(
-                        Button::new("keep-mine")
+                        ui::button("keep-mine")
                             .small()
                             .ghost()
                             .label("Keep my edits")

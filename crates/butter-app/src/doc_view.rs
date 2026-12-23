@@ -17,7 +17,7 @@ use gpui::{
     Styled as _, StyledText, Subscription, Task, UniformListScrollHandle, Window,
     combine_highlights, div, font, px, uniform_list,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -28,6 +28,7 @@ use crate::actions::{
 };
 use crate::response_text::{Doc, MOST_MATCHES};
 use crate::theme;
+use crate::ui;
 
 pub const LINE_HEIGHT: f32 = 19.0;
 pub const CODE_SIZE: f32 = 12.5;
@@ -455,7 +456,7 @@ impl DocView {
                         .child(label),
                 )
                 .child(
-                    Button::new("find-previous")
+                    ui::button("find-previous")
                         .ghost()
                         .xsmall()
                         .icon(Icon::empty().path("icons/chevron-up.svg"))
@@ -465,7 +466,7 @@ impl DocView {
                         })),
                 )
                 .child(
-                    Button::new("find-next")
+                    ui::button("find-next")
                         .ghost()
                         .xsmall()
                         .icon(Icon::empty().path("icons/chevron-down.svg"))
@@ -475,7 +476,7 @@ impl DocView {
                         })),
                 )
                 .child(
-                    Button::new("find-close")
+                    ui::button("find-close")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Close)

@@ -46,6 +46,7 @@ mod settings_dialog;
 mod settings_view;
 mod sidebar;
 mod theme;
+mod ui;
 mod var_input;
 mod var_scope;
 mod vim_mode;

@@ -17,12 +17,13 @@ use gpui::{
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::radio::{Radio, RadioGroup};
+use gpui_component::radio::RadioGroup;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use crate::session::{Session, default_python};
 use crate::sidebar::sentence;
 use crate::theme;
+use crate::ui;
 
 pub enum PythonViewEvent {
     Notice(String),
@@ -484,7 +485,7 @@ impl PythonView {
                     .children(
                         picks
                             .iter()
-                            .map(|&pick| Radio::new(id(pick)).label(label(pick))),
+                            .map(|&pick| ui::radio(id(pick)).label(label(pick))),
                     )
                     .on_change(cx.listener(move |this, ix: &usize, _, cx| {
                         let pick = this.picks()[*ix];
@@ -541,9 +542,9 @@ impl Render for PythonView {
                 v_flex().gap_1().child(heading("Python scripts", cx)).child(
                     RadioGroup::vertical("python-answer")
                         .selected_index(Some(answer))
-                        .child(Radio::new("ask").label("Ask before they run"))
-                        .child(Radio::new("run").label("Run them"))
-                        .child(Radio::new("refuse").label("Don't run them"))
+                        .child(ui::radio("ask").label("Ask before they run"))
+                        .child(ui::radio("run").label("Run them"))
+                        .child(ui::radio("refuse").label("Don't run them"))
                         .on_change(cx.listener(|this, ix: &usize, _, cx| {
                             let answer = match ix {
                                 0 => None,

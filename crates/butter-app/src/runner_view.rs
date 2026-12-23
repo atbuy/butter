@@ -25,13 +25,10 @@ use gpui::{
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::checkbox::Checkbox;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputState};
 use gpui_component::resizable::{h_resizable, resizable_panel};
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::actions::{self, RunCollection};
 use crate::engine::{self, Outcome, RunHandle, RunUpdate, Sent};
@@ -39,6 +36,7 @@ use crate::response_panel::{ResponsePanel, ResponsePanelEvent, status_color};
 use crate::session::Session;
 use crate::sidebar::{ROW_HEIGHT, method_label};
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 /// Where runner tabs sit among the collection's files: a folder no request
 /// can be in. A folder's runner is at `.butter/run/<folder>`, the
@@ -865,6 +863,7 @@ impl RunnerView {
                     .into();
                 let item = *i;
                 row_frame(("done", ix), selected, cx)
+                    .cursor_pointer()
                     .when(selected && keyboard, |d| d.border_color(theme.ring))
                     .aria_label(format!("{} {}", result.method, result.name))
                     .aria_description(description.join(", "))
@@ -1029,7 +1028,7 @@ impl RunnerView {
             .child(div().flex_1())
             .when(has_failed && !past, |d| {
                 d.child(
-                    Button::new("run-failed")
+                    ui::button("run-failed")
                         .outline()
                         .icon(Icon::empty().path("icons/list-restart.svg"))
                         .label("Run failed")
@@ -1042,7 +1041,7 @@ impl RunnerView {
             .map(|d| {
                 if running {
                     d.child(
-                        Button::new("stop-run")
+                        ui::button("stop-run")
                             .outline()
                             .w(px(96.0))
                             .icon(Icon::empty().path("icons/square.svg"))
@@ -1056,7 +1055,7 @@ impl RunnerView {
                         "Run"
                     };
                     d.child(
-                        Button::new("start-run")
+                        ui::button("start-run")
                             .primary()
                             .min_w(px(96.0))
                             .icon(Icon::empty().path("icons/play.svg"))
@@ -1127,10 +1126,10 @@ impl RunnerView {
                     .child(label("ms")),
             )
             .child(
-                Checkbox::new("stop-on-failure")
+                ui::checkbox("stop-on-failure")
                     .label("Stop on first failure")
                     .checked(self.bail)
-                    .disabled(locked)
+                    .inactive(locked)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.bail = *checked;
                         cx.notify();
@@ -1160,7 +1159,7 @@ impl RunnerView {
                         )
                         .when(!locked, |d| {
                             d.child(
-                                Button::new("clear-data")
+                                ui::button("clear-data")
                                     .ghost()
                                     .xsmall()
                                     .icon(gpui_component::IconName::Close)
@@ -1171,11 +1170,11 @@ impl RunnerView {
                             )
                         }),
                     None => d.child(
-                        Button::new("choose-data")
+                        ui::button("choose-data")
                             .ghost()
                             .small()
                             .label("Choose…")
-                            .disabled(locked)
+                            .inactive(locked)
                             .tooltip("A CSV or JSON file, one round for each row")
                             .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
                                 Self::choose_data_file(window, cx);

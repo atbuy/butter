@@ -17,18 +17,17 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::checkbox::Checkbox;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::radio::{Radio, RadioGroup};
+use gpui_component::radio::RadioGroup;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::paths::display_path;
 use crate::sidebar::sentence;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 /// The most requests listed under one note of the report.
 const MAX_PLACES: usize = 5;
@@ -571,7 +570,7 @@ impl ImportForm {
             h_flex()
                 .gap_1p5()
                 .child(
-                    Checkbox::new(("kind", kind as usize))
+                    ui::checkbox(("kind", kind as usize))
                         .label(kind.label())
                         .checked(self.loaded.kinds.contains(&kind))
                         .on_click(
@@ -586,7 +585,7 @@ impl ImportForm {
                 .gap_1p5()
                 .min_w_0()
                 .child(
-                    Checkbox::new(("host", i))
+                    ui::checkbox(("host", i))
                         .label(host.clone())
                         .checked(self.hosts.contains(host))
                         .on_click(cx.listener(move |this, _: &bool, _, cx| {
@@ -708,7 +707,7 @@ impl ImportForm {
                                         .child(display_path(&folder)),
                                 )
                                 .child(
-                                    Button::new("choose-location")
+                                    ui::button("choose-location")
                                         .small()
                                         .label("Change…")
                                         .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
@@ -725,7 +724,7 @@ impl ImportForm {
                                 RadioGroup::horizontal("format")
                                     .selected_index(Some(selected))
                                     .children(formats.iter().enumerate().map(|(i, f)| {
-                                        Radio::new(("format", i))
+                                        ui::radio(("format", i))
                                             .label(crate::convert_dialog::format_label(*f))
                                     }))
                                     .on_change(cx.listener(move |this, ix: &usize, _, cx| {
@@ -964,13 +963,13 @@ pub fn open_dialog(
                 .w_full()
                 .justify_end()
                 .gap_2()
-                .child(Button::new("save-report").label("Save report…").on_click(
+                .child(ui::button("save-report").label("Save report…").on_click(
                     move |_, window, cx| {
                         save.update(cx, |f, cx| f.save_report(window, cx));
                     },
                 ))
                 .child(
-                    Button::new("done")
+                    ui::button("done")
                         .primary()
                         .label("Done")
                         .on_click(move |_, _, cx| done.update(cx, ImportForm::done)),
@@ -982,16 +981,16 @@ pub fn open_dialog(
                 .justify_end()
                 .gap_2()
                 .child(
-                    Button::new("cancel")
+                    ui::button("cancel")
                         .label("Cancel")
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 )
                 .child(
-                    Button::new("import")
+                    ui::button("import")
                         .primary()
                         .label("Import")
                         .loading(busy)
-                        .disabled(busy || !ready)
+                        .inactive(busy || !ready)
                         .on_click(move |_, _, cx| import.update(cx, ImportForm::import)),
                 )
         };

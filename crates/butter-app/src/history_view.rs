@@ -13,14 +13,14 @@ use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
 };
-use gpui_component::button::Button;
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use jiff::Zoned;
 
 use crate::engine::{Outcome, Sent};
 use crate::history_list::{day_label, local};
 use crate::response_panel::ResponsePanel;
 use crate::theme;
+use crate::ui::{self, Inactive as _};
 
 /// Where history tabs sit among the collection's files: a folder no
 /// request can be in, since `.butter` is the collection's own.
@@ -194,12 +194,12 @@ impl HistoryView {
                     .child(self.when()),
             )
             .child(
-                Button::new("restore")
+                ui::button("restore")
                     .outline()
                     .w(px(84.0))
                     .label("Restore")
                     .tooltip("Open the request as it was sent")
-                    .disabled(self.request.is_none())
+                    .inactive(self.request.is_none())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restore(cx))),
             )
     }
