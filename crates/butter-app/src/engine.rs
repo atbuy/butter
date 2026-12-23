@@ -47,6 +47,28 @@ pub struct Job {
     pub secrets: Option<std::sync::Arc<dyn SecretStore>>,
     /// Set to stop the request's scripts.
     pub cancel: Arc<AtomicBool>,
+    /// Whether the Python scripts run.
+    pub python: PythonRun,
+}
+
+/// Whether a send's or run's Python scripts run. They aren't sandboxed, so
+/// they run only once the user allowed it for the collection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PythonRun {
+    #[default]
+    Undecided,
+    Refused,
+    Allowed(butter_core::python::Setup),
+}
+
+impl PythonRun {
+    fn access(&self) -> sending::PythonAccess<'_> {
+        match self {
+            PythonRun::Undecided => sending::PythonAccess::Undecided,
+            PythonRun::Refused => sending::PythonAccess::Refused,
+            PythonRun::Allowed(setup) => sending::PythonAccess::Allowed(setup),
+        }
+    }
 }
 
 /// How a send ended.
@@ -211,6 +233,7 @@ pub struct RunJob {
     pub history: Option<Store>,
     /// The id the run's sends are kept under.
     pub run_id: String,
+    pub python: PythonRun,
 }
 
 /// What a run tells the UI as it goes.
@@ -318,6 +341,7 @@ fn run_on_this_thread(
         limits: Limits::default(),
         settings: &job.settings,
         cancel,
+        python: job.python.access(),
     };
     let mut memory = job.memory.clone();
     let started = std::time::SystemTime::now();
@@ -465,6 +489,7 @@ fn with_send<T>(job: &mut Job, f: impl FnOnce(&sending::Send<'_>, &mut Memory) -
         limits: Limits::default(),
         cancel: &job.cancel,
         iteration: None,
+        python: job.python.access(),
     };
     f(&send, &mut job.memory)
 }

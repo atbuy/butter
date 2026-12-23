@@ -203,6 +203,9 @@ impl TrustedCertificate {
     }
 }
 
+/// The key of the collection's Python, read by [`LocalSettings::python`].
+const PYTHON: &str = "python";
+
 impl LocalSettings {
     /// The file the settings of the collection in `root` are kept in.
     pub fn path(root: &Path) -> PathBuf {
@@ -363,6 +366,25 @@ impl LocalSettings {
     }
 
     /// The files of certificate authorities trusted for the collection.
+    /// The Python the collection's Python scripts run with here; `None`
+    /// for the one chosen for all collections. Kept under `python` with the
+    /// keys this version doesn't know, so a value it can't read, as from a
+    /// later version, counts as none and is kept as it is.
+    pub fn python(&self) -> Option<crate::python::Choice> {
+        serde_json::from_value(self.other.get(PYTHON)?.clone()).ok()
+    }
+
+    pub fn set_python(&mut self, choice: Option<crate::python::Choice>) {
+        match choice.and_then(|c| serde_json::to_value(c).ok()) {
+            Some(value) => {
+                self.other.insert(PYTHON.to_owned(), value);
+            }
+            None => {
+                self.other.remove(PYTHON);
+            }
+        }
+    }
+
     pub fn proxy(&self) -> &ProxySetting {
         &self.proxy
     }
@@ -558,7 +580,7 @@ mod tests {
         fs::create_dir_all(root.join(LOCAL_DIR)).unwrap();
         fs::write(
             LocalSettings::path(root),
-            r#"{ "python": { "interpreter": "/usr/bin/python3" } }"#,
+            r#"{ "laterSetting": { "interpreter": "/usr/bin/python3" } }"#,
         )
         .unwrap();
         let mut settings = LocalSettings::load(root).unwrap();
@@ -575,6 +597,20 @@ mod tests {
         assert!(text.contains("/usr/bin/python3"), "{text}");
         assert!(root.join(LOCAL_DIR).join(".gitignore").is_file());
         assert_eq!(LocalSettings::load(root).unwrap(), settings);
+
+        // A Python this version can't read counts as none, and is kept.
+        fs::write(
+            LocalSettings::path(root),
+            r#"{ "python": { "kind": "later" } }"#,
+        )
+        .unwrap();
+        let mut settings = LocalSettings::load(root).unwrap();
+        assert_eq!(settings.python(), None);
+        settings.save(root).unwrap();
+        let text = fs::read_to_string(LocalSettings::path(root)).unwrap();
+        assert!(text.contains("\"later\""), "{text}");
+        settings.set_python(Some(crate::python::Choice::System));
+        assert_eq!(settings.python(), Some(crate::python::Choice::System));
     }
 
     #[test]

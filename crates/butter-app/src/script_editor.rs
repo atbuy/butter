@@ -5,15 +5,19 @@
 //! request) and the test script. Both report edits and take new text without
 //! reporting it, as when the file changed on disk. A blank script counts as
 //! none, so saving removes its file.
+//!
+//! In a `.butter` collection each script can also be written in Python: a
+//! switch above the scripts shows one language's or the other's.
 
 use butter_core::model::KeyValue;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px,
+    AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
+use gpui_component::tab::{Tab, TabBar};
+use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::code_editor::{CodeEditor, CodeEditorEvent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
@@ -35,20 +39,13 @@ impl Script {
     fn new<V: EventEmitter<ScriptEditorEvent>>(
         title: &'static str,
         name: &'static str,
+        language: &'static str,
         text: Option<&str>,
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
-        let editor = cx.new(|cx| {
-            CodeEditor::new(
-                name,
-                "javascript",
-                text.unwrap_or_default(),
-                None,
-                window,
-                cx,
-            )
-        });
+        let editor = cx
+            .new(|cx| CodeEditor::new(name, language, text.unwrap_or_default(), None, window, cx));
         let subscription = cx.subscribe(&editor, |_, _, CodeEditorEvent::Changed, cx| {
             cx.emit(ScriptEditorEvent::Changed);
         });
@@ -81,21 +78,27 @@ impl Script {
             .update(cx, |editor, cx| editor.set_text(&text, window, cx));
     }
 
-    fn render(&self, cx: &gpui::App) -> impl IntoElement {
+    /// The script under its title, with `switch` at the end of the title's
+    /// line.
+    fn render(&self, switch: Option<AnyElement>, cx: &gpui::App) -> impl IntoElement {
         let theme = cx.theme();
         v_flex()
             .flex_1()
             .min_h(px(160.0))
             .gap_1()
             .child(
-                div()
+                h_flex()
                     .h(px(24.0))
-                    .flex()
                     .items_center()
-                    .text_size(px(11.5))
-                    .font_semibold()
-                    .text_color(theme::colors(cx).text_secondary)
-                    .child(self.title),
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_semibold()
+                            .text_color(theme::colors(cx).text_secondary)
+                            .child(self.title),
+                    )
+                    .children(switch),
             )
             .child(
                 div()
@@ -110,78 +113,229 @@ impl Script {
     }
 }
 
+/// The JavaScript or Python switch. A language with scripts that aren't
+/// shown has a dot after its name.
+fn language_switch<V: 'static>(
+    id: &'static str,
+    python: bool,
+    marks: [bool; 2],
+    cx: &mut Context<V>,
+    on_pick: impl Fn(&mut V, bool, &mut Context<V>) + 'static,
+) -> AnyElement {
+    let label = |name: &str, marked: bool| -> SharedString {
+        if marked {
+            format!("{name} •").into()
+        } else {
+            name.to_owned().into()
+        }
+    };
+    TabBar::new(id)
+        .segmented()
+        .xsmall()
+        .selected_index(usize::from(python))
+        .child(Tab::new().label(label("JavaScript", marks[0] && python)))
+        .child(Tab::new().label(label("Python", marks[1] && !python)))
+        .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+            on_pick(this, *ix == 1, cx);
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// The scripts of a Script section, as [`ScriptsEditor::take_changed`]
+/// reports them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptTexts {
+    pub pre: Option<String>,
+    pub post: Option<String>,
+    pub python_pre: Option<String>,
+    pub python_post: Option<String>,
+}
+
 /// The pre-request and post-response scripts.
 pub struct ScriptsEditor {
     pre: Script,
     post: Script,
+    /// The Python scripts, where the collection can hold them.
+    python: Option<[Script; 2]>,
+    /// Whether the Python scripts are shown.
+    showing_python: bool,
 }
 
 impl EventEmitter<ScriptEditorEvent> for ScriptsEditor {}
 
 impl ScriptsEditor {
+    /// With `python`, the collection holds Python scripts too.
     pub fn new(
-        pre: Option<&str>,
-        post: Option<&str>,
+        texts: &ScriptTexts,
+        python: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
-            pre: Script::new("Before the request", "Pre-request script", pre, window, cx),
-            post: Script::new(
-                "After the response",
-                "Post-response script",
-                post,
+        let python = python.then(|| {
+            [
+                Script::new(
+                    "Before the request",
+                    "Pre-request Python script",
+                    "python",
+                    texts.python_pre.as_deref(),
+                    window,
+                    cx,
+                ),
+                Script::new(
+                    "After the response",
+                    "Post-response Python script",
+                    "python",
+                    texts.python_post.as_deref(),
+                    window,
+                    cx,
+                ),
+            ]
+        });
+        let mut this = Self {
+            pre: Script::new(
+                "Before the request",
+                "Pre-request script",
+                "javascript",
+                texts.pre.as_deref(),
                 window,
                 cx,
             ),
+            post: Script::new(
+                "After the response",
+                "Post-response script",
+                "javascript",
+                texts.post.as_deref(),
+                window,
+                cx,
+            ),
+            python,
+            showing_python: false,
+        };
+        this.show_what_is_there();
+        this
+    }
+
+    /// Shows Python when only Python scripts are there.
+    fn show_what_is_there(&mut self) {
+        let [js, py] = self.marks();
+        if js != py {
+            self.showing_python = py;
         }
     }
 
-    /// The scripts, pre-request then post-response, after reading the
-    /// editors. Returns `None` when neither changed since last asked.
-    pub fn take_changed(&mut self, cx: &gpui::App) -> Option<[Option<String>; 2]> {
-        let pre = self.pre.read(cx);
-        let post = self.post.read(cx);
-        (pre || post).then(|| [self.pre.text.clone(), self.post.text.clone()])
+    /// Whether there are JavaScript scripts, and Python ones.
+    fn marks(&self) -> [bool; 2] {
+        [
+            self.pre.text.is_some() || self.post.text.is_some(),
+            self.python
+                .as_ref()
+                .is_some_and(|[pre, post]| pre.text.is_some() || post.text.is_some()),
+        ]
+    }
+
+    fn texts(&self) -> ScriptTexts {
+        let python = |i: usize| self.python.as_ref().and_then(|p| p[i].text.clone());
+        ScriptTexts {
+            pre: self.pre.text.clone(),
+            post: self.post.text.clone(),
+            python_pre: python(0),
+            python_post: python(1),
+        }
+    }
+
+    /// The scripts after reading the editors. Returns `None` when none
+    /// changed since last asked.
+    pub fn take_changed(&mut self, cx: &gpui::App) -> Option<ScriptTexts> {
+        let mut changed = self.pre.read(cx);
+        changed |= self.post.read(cx);
+        if let Some([pre, post]) = &mut self.python {
+            changed |= pre.read(cx);
+            changed |= post.read(cx);
+        }
+        changed.then(|| self.texts())
     }
 
     /// Shows new scripts. Not reported as an edit.
     pub fn set_scripts(
         &mut self,
-        pre: Option<&str>,
-        post: Option<&str>,
+        texts: &ScriptTexts,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pre.set(pre, window, cx);
-        self.post.set(post, window, cx);
+        self.pre.set(texts.pre.as_deref(), window, cx);
+        self.post.set(texts.post.as_deref(), window, cx);
+        if let Some([pre, post]) = &mut self.python {
+            pre.set(texts.python_pre.as_deref(), window, cx);
+            post.set(texts.python_post.as_deref(), window, cx);
+        }
         cx.notify();
     }
 
     /// Puts the caret on `line` of the pre-request script, or of the
-    /// post-response one.
-    pub fn go_to(&self, post: bool, line: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let script = if post { &self.post } else { &self.pre };
+    /// post-response one, in JavaScript or Python.
+    pub fn go_to(
+        &mut self,
+        post: bool,
+        python: bool,
+        line: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.showing_python = python && self.python.is_some();
+        let script = if let (Some([pre, post_py]), true) = (&self.python, python) {
+            if post { post_py } else { pre }
+        } else if post {
+            &self.post
+        } else {
+            &self.pre
+        };
         script
             .editor
             .update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+        cx.notify();
     }
 
-    /// The pre-request and post-response editors.
-    pub fn editors(&self) -> [Entity<CodeEditor>; 2] {
-        [self.pre.editor.clone(), self.post.editor.clone()]
+    /// Every editor: pre-request and post-response, then the Python ones.
+    pub fn editors(&self) -> Vec<Entity<CodeEditor>> {
+        let mut out = vec![self.pre.editor.clone(), self.post.editor.clone()];
+        if let Some([pre, post]) = &self.python {
+            out.extend([pre.editor.clone(), post.editor.clone()]);
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub fn show_python(&mut self, python: bool, cx: &mut Context<Self>) {
+        self.showing_python = python && self.python.is_some();
+        cx.notify();
     }
 }
 
 impl Render for ScriptsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let switch = self.python.is_some().then(|| {
+            language_switch(
+                "script-language",
+                self.showing_python,
+                self.marks(),
+                cx,
+                |this: &mut Self, python, _| {
+                    this.showing_python = python;
+                },
+            )
+        });
+        let (pre, post) = match (&self.python, self.showing_python) {
+            (Some([pre, post]), true) => (pre, post),
+            _ => (&self.pre, &self.post),
+        };
         v_flex()
             .size_full()
             .px_3()
             .pb_3()
             .gap_3()
-            .child(self.pre.render(cx))
-            .child(self.post.render(cx))
+            .child(pre.render(switch, cx))
+            .child(post.render(None, cx))
     }
 }
 
@@ -190,23 +344,30 @@ pub struct TestsChange {
     /// The assertions, when the section has them.
     pub assertions: Option<Vec<KeyValue>>,
     pub tests: Option<String>,
+    pub python: Option<String>,
 }
 
 /// The assertions (for a request) and the test script.
 pub struct TestsEditor {
     assertions: Option<(Entity<KvTable>, Vec<KeyValue>, Subscription)>,
     tests: Script,
+    /// The Python test script, where the collection can hold one.
+    python: Option<Script>,
+    showing_python: bool,
 }
 
 impl EventEmitter<ScriptEditorEvent> for TestsEditor {}
 
 impl TestsEditor {
     /// With `assertions`, the section has an assertions table above the
-    /// script: folders and collections have none.
+    /// script: folders and collections have none. With `python`, the
+    /// collection holds Python scripts too, such as `python_tests`.
     pub fn new(
         id: &'static str,
         assertions: Option<&[KeyValue]>,
         tests: Option<&str>,
+        python: bool,
+        python_tests: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -222,15 +383,40 @@ impl TestsEditor {
             });
             (table, pairs.to_vec(), subscription)
         });
+        let tests = Script::new(
+            "Test script",
+            "Test script",
+            "javascript",
+            tests,
+            window,
+            cx,
+        );
+        let python = python.then(|| {
+            Script::new(
+                "Test script",
+                "Python test script",
+                "python",
+                python_tests,
+                window,
+                cx,
+            )
+        });
+        let showing_python =
+            tests.text.is_none() && python.as_ref().is_some_and(|p| p.text.is_some());
         Self {
             assertions,
-            tests: Script::new("Test script", "Test script", tests, window, cx),
+            tests,
+            python,
+            showing_python,
         }
     }
 
     /// What changed since last asked: `None` when nothing did.
     pub fn take_changed(&mut self, cx: &gpui::App) -> Option<TestsChange> {
         let mut changed = self.tests.read(cx);
+        if let Some(python) = &mut self.python {
+            changed |= python.read(cx);
+        }
         let assertions = self.assertions.as_mut().map(|(table, last, _)| {
             let pairs = table.read(cx).pairs();
             if pairs != last.as_slice() {
@@ -242,14 +428,16 @@ impl TestsEditor {
         changed.then(|| TestsChange {
             assertions,
             tests: self.tests.text.clone(),
+            python: self.python.as_ref().and_then(|p| p.text.clone()),
         })
     }
 
-    /// Shows new assertions and test script. Not reported as an edit.
+    /// Shows new assertions and test scripts. Not reported as an edit.
     pub fn set_tests(
         &mut self,
         assertions: &[KeyValue],
         tests: Option<&str>,
+        python: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -258,6 +446,9 @@ impl TestsEditor {
             table.update(cx, |table, cx| table.set_pairs(assertions, window, cx));
         }
         self.tests.set(tests, window, cx);
+        if let Some(script) = &mut self.python {
+            script.set(python, window, cx);
+        }
         cx.notify();
     }
 
@@ -266,11 +457,24 @@ impl TestsEditor {
         self.assertions.as_ref().map(|(table, ..)| table.clone())
     }
 
-    /// Puts the caret on `line` of the test script.
-    pub fn go_to_line(&self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.tests
+    /// Puts the caret on `line` of the test script, in JavaScript or Python.
+    pub fn go_to_line(
+        &mut self,
+        python: bool,
+        line: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.showing_python = python && self.python.is_some();
+        let script = self
+            .python
+            .as_ref()
+            .filter(|_| python)
+            .unwrap_or(&self.tests);
+        script
             .editor
             .update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+        cx.notify();
     }
 
     /// Puts the caret in assertion `row`, from 1.
@@ -281,14 +485,35 @@ impl TestsEditor {
         }
     }
 
-    /// The test script's editor.
-    pub fn editor(&self) -> Entity<CodeEditor> {
-        self.tests.editor.clone()
+    /// The test script's editors: JavaScript, then Python.
+    pub fn editors(&self) -> Vec<Entity<CodeEditor>> {
+        let mut out = vec![self.tests.editor.clone()];
+        out.extend(self.python.as_ref().map(|p| p.editor.clone()));
+        out
     }
 }
 
 impl Render for TestsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let marks = [
+            self.tests.text.is_some(),
+            self.python.as_ref().is_some_and(|p| p.text.is_some()),
+        ];
+        let switch = self.python.is_some().then(|| {
+            language_switch(
+                "tests-language",
+                self.showing_python,
+                marks,
+                cx,
+                |this: &mut Self, python, _| {
+                    this.showing_python = python;
+                },
+            )
+        });
+        let script = match (&self.python, self.showing_python) {
+            (Some(python), true) => python,
+            _ => &self.tests,
+        };
         v_flex()
             .size_full()
             .px_3()
@@ -297,6 +522,6 @@ impl Render for TestsEditor {
             .when_some(self.assertions.as_ref(), |d, (table, ..)| {
                 d.child(table.clone())
             })
-            .child(self.tests.render(cx))
+            .child(script.render(switch, cx))
     }
 }

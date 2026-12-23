@@ -110,11 +110,14 @@ impl SettingsFile {
                         ..Defaults::default()
                     },
                 };
-                [
-                    defaults.script_pre_request,
-                    defaults.script_post_response,
-                    defaults.tests,
-                ] = self.file.butter_scripts();
+                (
+                    [
+                        defaults.script_pre_request,
+                        defaults.script_post_response,
+                        defaults.tests,
+                    ],
+                    defaults.python,
+                ) = super::request_file::split_scripts(self.file.butter_scripts());
                 defaults
             }
         }
@@ -155,11 +158,14 @@ impl SettingsFile {
                         ("auth", old.auth != defaults.auth),
                     ],
                 );
-                self.file.scripts = Some([
-                    defaults.script_pre_request.clone(),
-                    defaults.script_post_response.clone(),
-                    defaults.tests.clone(),
-                ]);
+                self.file.scripts = Some(super::request_file::scripts_of(
+                    [
+                        defaults.script_pre_request.as_ref(),
+                        defaults.script_post_response.as_ref(),
+                        defaults.tests.as_ref(),
+                    ],
+                    &defaults.python,
+                ));
             }
         }
     }

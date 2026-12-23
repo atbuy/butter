@@ -31,7 +31,8 @@ use crate::code_editor::CodeEditor;
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::proxy_view::{ProxyView, ProxyViewEvent};
-use crate::script_editor::{ScriptEditorEvent, ScriptsEditor, TestsEditor};
+use crate::python_view::{PythonView, PythonViewEvent};
+use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsEditor};
 use crate::session::Session;
 use crate::theme;
 use crate::var_scope::{CollectionVars, VarScope};
@@ -49,10 +50,12 @@ pub enum Section {
     Certificates,
     /// The collection's only.
     Proxy,
+    /// A `.butter` collection's only.
+    Python,
 }
 
 impl Section {
-    const ALL: [Section; 8] = [
+    const ALL: [Section; 9] = [
         Section::Headers,
         Section::Auth,
         Section::Vars,
@@ -61,6 +64,7 @@ impl Section {
         Section::Docs,
         Section::Certificates,
         Section::Proxy,
+        Section::Python,
     ];
 
     fn label(self) -> &'static str {
@@ -73,6 +77,7 @@ impl Section {
             Section::Docs => "Docs",
             Section::Certificates => "Certificates",
             Section::Proxy => "Proxy",
+            Section::Python => "Python",
         }
     }
 }
@@ -142,6 +147,9 @@ pub struct SettingsView {
     certificates: Option<Entity<CertificatesView>>,
     /// The collection's proxy on this machine; none for a folder.
     proxy: Option<Entity<ProxyView>>,
+    /// The collection's Python on this machine; none for a folder or a
+    /// `.bru` collection.
+    python: Option<Entity<PythonView>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -237,13 +245,26 @@ impl SettingsView {
                 Self::edited(cx);
             },
         ));
-        let (scripts, tests) = Self::make_script_editors(&defaults, &mut subscriptions, window, cx);
+        let python =
+            session.read(cx).collection().format == butter_core::collection::Format::Butter;
+        let (scripts, tests) =
+            Self::make_script_editors(&defaults, python, &mut subscriptions, window, cx);
         let certificates = is_collection.then(|| {
             let view = cx.new(|cx| CertificatesView::new(session.clone(), cx));
             subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
             subscriptions.push(cx.subscribe(
                 &view,
                 |_, _, CertificatesViewEvent::Notice(message), cx| {
+                    cx.emit(SettingsViewEvent::Notice(message.clone()));
+                },
+            ));
+            view
+        });
+        let python_view = (is_collection && python).then(|| {
+            let view = cx.new(|cx| PythonView::new(session.clone(), window, cx));
+            subscriptions.push(cx.subscribe(
+                &view,
+                |_, _, PythonViewEvent::Notice(message), cx| {
                     cx.emit(SettingsViewEvent::Notice(message.clone()));
                 },
             ));
@@ -277,6 +298,7 @@ impl SettingsView {
             tests,
             certificates,
             proxy,
+            python: python_view,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -285,24 +307,17 @@ impl SettingsView {
     /// The Script and Tests sections' editors.
     fn make_script_editors(
         defaults: &Defaults,
+        python: bool,
         subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<ScriptsEditor>, Entity<TestsEditor>) {
-        let scripts = cx.new(|cx| {
-            ScriptsEditor::new(
-                defaults.script_pre_request.as_deref(),
-                defaults.script_post_response.as_deref(),
-                window,
-                cx,
-            )
-        });
+        let scripts = cx.new(|cx| ScriptsEditor::new(&script_texts(defaults), python, window, cx));
         subscriptions.push(cx.subscribe(
             &scripts,
             |this, scripts, ScriptEditorEvent::Changed, cx| {
-                if let Some([pre, post]) = scripts.update(cx, |s, cx| s.take_changed(cx)) {
-                    this.draft.script_pre_request = pre;
-                    this.draft.script_post_response = post;
+                if let Some(texts) = scripts.update(cx, |s, cx| s.take_changed(cx)) {
+                    set_script_texts(&mut this.draft, texts);
                     Self::edited(cx);
                 }
             },
@@ -312,6 +327,8 @@ impl SettingsView {
                 "settings-assertions",
                 None,
                 defaults.tests.as_deref(),
+                python,
+                defaults.python.tests.as_deref(),
                 window,
                 cx,
             )
@@ -320,6 +337,7 @@ impl SettingsView {
             cx.subscribe(&tests, |this, tests, ScriptEditorEvent::Changed, cx| {
                 if let Some(change) = tests.update(cx, |t, cx| t.take_changed(cx)) {
                     this.draft.tests = change.tests;
+                    this.draft.python.tests = change.python;
                     Self::edited(cx);
                 }
             }),
@@ -415,6 +433,11 @@ impl SettingsView {
     }
 
     #[cfg(test)]
+    pub fn python(&self) -> Option<Entity<PythonView>> {
+        self.python.clone()
+    }
+
+    #[cfg(test)]
     pub fn has_conflict(&self) -> bool {
         self.conflict.is_some()
     }
@@ -437,11 +460,11 @@ impl SettingsView {
             Part::PreRequest | Part::PostResponse => {
                 let post = spot.part == Part::PostResponse;
                 self.scripts
-                    .update(cx, |e, cx| e.go_to(post, line, window, cx));
+                    .update(cx, |e, cx| e.go_to(post, spot.python, line, window, cx));
             }
             Part::Tests => self
                 .tests
-                .update(cx, |e, cx| e.go_to_line(line, window, cx)),
+                .update(cx, |e, cx| e.go_to_line(spot.python, line, window, cx)),
             Part::Assertions => {}
         }
     }
@@ -534,16 +557,12 @@ impl SettingsView {
         self.docs
             .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
         let d = &self.draft;
-        let (pre, post, tests) = (
-            d.script_pre_request.clone(),
-            d.script_post_response.clone(),
-            d.tests.clone(),
-        );
-        self.scripts.update(cx, |e, cx| {
-            e.set_scripts(pre.as_deref(), post.as_deref(), window, cx);
+        let (scripts, tests, python) = (script_texts(d), d.tests.clone(), d.python.tests.clone());
+        self.scripts
+            .update(cx, |e, cx| e.set_scripts(&scripts, window, cx));
+        self.tests.update(cx, |e, cx| {
+            e.set_tests(&[], tests.as_deref(), python.as_deref(), window, cx);
         });
-        self.tests
-            .update(cx, |e, cx| e.set_tests(&[], tests.as_deref(), window, cx));
         self.update_scope(cx);
     }
 
@@ -566,7 +585,8 @@ impl SettingsView {
         let has_focus = |editor: &Entity<CodeEditor>, cx: &App| {
             editor.read(cx).focus_handle(cx).is_focused(window)
         };
-        let [pre, post] = self.scripts.read(cx).editors();
+        let script_editors = self.scripts.read(cx).editors();
+        let test_editors = self.tests.read(cx).editors();
         if self
             .docs
             .read(cx)
@@ -577,24 +597,28 @@ impl SettingsView {
             self.draft.docs.clone_from(&docs);
             self.docs
                 .update(cx, |e, cx| e.set_docs(docs.as_deref(), window, cx));
-        } else if has_focus(&pre, cx) || has_focus(&post, cx) {
-            if has_focus(&pre, cx) {
-                self.draft.script_pre_request = self.saved.script_pre_request.clone();
-            } else {
-                self.draft.script_post_response = self.saved.script_post_response.clone();
+        } else if let Some(focused) = script_editors.iter().position(|e| has_focus(e, cx)) {
+            let saved = script_texts(&self.saved);
+            let mut texts = script_texts(&self.draft);
+            match focused {
+                0 => texts.pre = saved.pre,
+                1 => texts.post = saved.post,
+                2 => texts.python_pre = saved.python_pre,
+                _ => texts.python_post = saved.python_post,
             }
-            let (pre, post) = (
-                self.draft.script_pre_request.clone(),
-                self.draft.script_post_response.clone(),
-            );
-            self.scripts.update(cx, |e, cx| {
-                e.set_scripts(pre.as_deref(), post.as_deref(), window, cx);
+            set_script_texts(&mut self.draft, texts.clone());
+            self.scripts
+                .update(cx, |e, cx| e.set_scripts(&texts, window, cx));
+        } else if let Some(focused) = test_editors.iter().position(|e| has_focus(e, cx)) {
+            if focused == 0 {
+                self.draft.tests.clone_from(&self.saved.tests);
+            } else {
+                self.draft.python.tests.clone_from(&self.saved.python.tests);
+            }
+            let (tests, python) = (self.draft.tests.clone(), self.draft.python.tests.clone());
+            self.tests.update(cx, |e, cx| {
+                e.set_tests(&[], tests.as_deref(), python.as_deref(), window, cx);
             });
-        } else if has_focus(&self.tests.read(cx).editor(), cx) {
-            let tests = self.saved.tests.clone();
-            self.draft.tests.clone_from(&tests);
-            self.tests
-                .update(cx, |e, cx| e.set_tests(&[], tests.as_deref(), window, cx));
         } else {
             return;
         }
@@ -766,11 +790,13 @@ impl SettingsView {
         )
     }
 
-    /// The sections shown: certificates and the proxy are the collection's
-    /// only.
+    /// The sections shown: certificates, the proxy and Python are the
+    /// collection's only, and Python a `.butter` collection's.
     fn sections(&self) -> &'static [Section] {
-        if self.certificates.is_some() {
+        if self.python.is_some() {
             &Section::ALL
+        } else if self.certificates.is_some() {
+            &Section::ALL[..8]
         } else {
             &Section::ALL[..6]
         }
@@ -785,7 +811,12 @@ impl SettingsView {
                 .certificates
                 .as_ref()
                 .map_or(0, |view| view.read(cx).count()),
-            Section::Auth | Section::Script | Section::Tests | Section::Docs | Section::Proxy => 0,
+            Section::Auth
+            | Section::Script
+            | Section::Tests
+            | Section::Docs
+            | Section::Proxy
+            | Section::Python => 0,
         }
     }
 
@@ -840,6 +871,10 @@ impl SettingsView {
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             Section::Proxy => self
                 .proxy
+                .clone()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+            Section::Python => self
+                .python
                 .clone()
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
         }
@@ -909,6 +944,23 @@ impl Render for SettingsView {
 /// How wide the sections grow: a tab is as wide as the window, and
 /// two-column tables any wider are hard to read across.
 const SETTINGS_MAX_WIDTH: f32 = 960.0;
+
+/// Settings' pre-request and post-response scripts, in both languages.
+fn script_texts(defaults: &Defaults) -> ScriptTexts {
+    ScriptTexts {
+        pre: defaults.script_pre_request.clone(),
+        post: defaults.script_post_response.clone(),
+        python_pre: defaults.python.pre_request.clone(),
+        python_post: defaults.python.post_response.clone(),
+    }
+}
+
+fn set_script_texts(defaults: &mut Defaults, texts: ScriptTexts) {
+    defaults.script_pre_request = texts.pre;
+    defaults.script_post_response = texts.post;
+    defaults.python.pre_request = texts.python_pre;
+    defaults.python.post_response = texts.python_post;
+}
 
 #[cfg(test)]
 mod tests {

@@ -137,7 +137,12 @@ impl Collection {
         file.set_defaults(defaults);
         file.save()?;
         if self.format == Format::Butter {
-            self.write_scripts(Path::new(""), "collection", defaults_scripts(defaults))?;
+            self.write_scripts(
+                Path::new(""),
+                "collection",
+                defaults_scripts(defaults),
+                &defaults.python,
+            )?;
         }
         Ok(())
     }
@@ -196,17 +201,27 @@ impl Collection {
         Ok((name, unstored))
     }
 
-    /// Writes the non-empty scripts as `<stem>.pre.js`, `<stem>.post.js`
-    /// and `<stem>.test.js` in `dir`, as `.butter` collections keep them.
+    /// Writes the non-empty scripts as `<stem>.pre.js`, `<stem>.post.py`
+    /// and so on in `dir`, as `.butter` collections keep them.
     fn write_scripts(
         &self,
         dir: &Path,
         stem: &str,
         scripts: [Option<&String>; 3],
+        python: &crate::model::PythonScripts,
     ) -> Result<(), EditError> {
-        for (suffix, text) in ["pre", "post", "test"].into_iter().zip(scripts) {
+        let all = scripts
+            .into_iter()
+            .map(|t| ("js", t))
+            .zip(["pre", "post", "test"]);
+        let py = python
+            .as_array()
+            .into_iter()
+            .map(|t| ("py", t))
+            .zip(["pre", "post", "test"]);
+        for ((ext, text), suffix) in all.chain(py) {
             if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
-                let path = self.root.join(dir).join(format!("{stem}.{suffix}.js"));
+                let path = self.root.join(dir).join(format!("{stem}.{suffix}.{ext}"));
                 fs::write(&path, text).map_err(|source| EditError::Io { path, source })?;
             }
         }
@@ -288,12 +303,17 @@ impl Collection {
                             request.script_post_response.as_ref(),
                             request.tests.as_ref(),
                         ];
-                        for (suffix, text) in ["pre", "post", "test"].iter().zip(texts) {
+                        let all = texts
+                            .into_iter()
+                            .map(|t| ("js", t))
+                            .chain(request.python.as_array().into_iter().map(|t| ("py", t)));
+                        for ((ext, text), suffix) in all.zip(["pre", "post", "test"].iter().cycle())
+                        {
                             if text.is_some_and(|t| !t.trim().is_empty()) {
-                                scripts.push(dir.join(format!("{stem}.{suffix}.js")));
+                                scripts.push(dir.join(format!("{stem}.{suffix}.{ext}")));
                             }
                         }
-                        self.write_scripts(dir, &stem, texts)?;
+                        self.write_scripts(dir, &stem, texts, &request.python)?;
                     }
                     request_seq = request_seq.map(|s| s.saturating_add(1));
                 }
@@ -321,7 +341,12 @@ impl Collection {
                         file.save()?;
                     }
                     if self.format == Format::Butter {
-                        self.write_scripts(&path, "folder", defaults_scripts(defaults))?;
+                        self.write_scripts(
+                            &path,
+                            "folder",
+                            defaults_scripts(defaults),
+                            &defaults.python,
+                        )?;
                     }
                     folder_seq = folder_seq.map(|s| s.saturating_add(1));
                     // What is made inside goes if the folder is removed.

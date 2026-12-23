@@ -19,7 +19,7 @@ butter-vim = { version = "0.1.0", path = "../butter-vim" }
 env_logger = { version = "0.11.13", default-features = false, features = ["auto-color"] }
 # The UI toolkit is pinned to exact versions and upgraded on purpose.
 gpui = "=0.3.0"
-gpui-component = { version = "=1.0.0", features = ["tree-sitter", "tree-sitter-graphql", "tree-sitter-html", "tree-sitter-javascript"] }
+gpui-component = { version = "=1.0.0", features = ["tree-sitter", "tree-sitter-graphql", "tree-sitter-html", "tree-sitter-javascript", "tree-sitter-python"] }
 gpui-kit-assets = "=1.0.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 jiff = "0.2.46"

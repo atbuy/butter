@@ -28,11 +28,14 @@ impl RequestFile {
             Doc::Bru(doc) => bru(doc, &old, request),
             Doc::Butter(file) => {
                 butter_file(file, &old, request);
-                self.scripts = Some([
-                    request.script_pre_request.clone(),
-                    request.script_post_response.clone(),
-                    request.tests.clone(),
-                ]);
+                self.scripts = Some(super::request_file::scripts_of(
+                    [
+                        request.script_pre_request.as_ref(),
+                        request.script_post_response.as_ref(),
+                        request.tests.as_ref(),
+                    ],
+                    &request.python,
+                ));
             }
         }
     }

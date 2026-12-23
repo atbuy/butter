@@ -1,8 +1,10 @@
 //! Where Butter keeps its own files, following the XDG base directories.
 //!
-//! Settings go under `$XDG_CONFIG_HOME/butter` (default `~/.config/butter`)
-//! and state such as the recent collections under `$XDG_STATE_HOME/butter`
-//! (default `~/.local/state/butter`).
+//! Settings go under `$XDG_CONFIG_HOME/butter` (default `~/.config/butter`),
+//! state such as the recent collections under `$XDG_STATE_HOME/butter`
+//! (default `~/.local/state/butter`), and Butter's own Python environment
+//! under `$XDG_DATA_HOME/butter` (default `~/.local/share/butter`). The
+//! command line uses the same places.
 
 use std::ffi::OsString;
 use std::fs;
@@ -17,6 +19,21 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Butter's state folder.
 pub fn state_dir() -> Option<PathBuf> {
     base_dir("XDG_STATE_HOME", ".local/state")
+}
+
+/// Butter's data folder, for its own Python environment.
+pub fn data_dir() -> Option<PathBuf> {
+    base_dir("XDG_DATA_HOME", ".local/share")
+}
+
+/// Where the answers about running collections' Python scripts are kept.
+pub fn python_trust_file() -> Option<PathBuf> {
+    state_dir().map(|d| d.join("python-trust.json"))
+}
+
+/// The Python settings for all collections.
+pub fn python_defaults_file() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("python.json"))
 }
 
 #[cfg(not(test))]

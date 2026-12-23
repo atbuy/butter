@@ -51,6 +51,73 @@ impl ScriptRequest {
         }
     }
 
+    /// The request as the next script sees it: the body a script set
+    /// taking the place of the stored one.
+    pub(super) fn settled(&self) -> Self {
+        let mut out = self.clone();
+        if let Some(body) = out.new_body.take() {
+            let (mode, value) = match body {
+                NewBody::None => ("none", Value::Null),
+                NewBody::Text(text) => (
+                    if self.body_mode == "none" {
+                        "text"
+                    } else {
+                        self.body_mode
+                    },
+                    Value::String(text),
+                ),
+                NewBody::Json(text) => (
+                    if self.body_mode == "none" {
+                        "json"
+                    } else {
+                        self.body_mode
+                    },
+                    Value::String(text),
+                ),
+                NewBody::Fields(fields) => (
+                    "form",
+                    fields
+                        .into_iter()
+                        .map(|(name, value)| Value::from(vec![name, value]))
+                        .collect(),
+                ),
+                NewBody::GraphQl { query, variables } => {
+                    let old = |key: &str| self.body.get(key).cloned().unwrap_or_default();
+                    let mut object = Map::new();
+                    object.insert(
+                        "query".into(),
+                        query.map_or_else(|| old("query"), Value::String),
+                    );
+                    object.insert(
+                        "variables".into(),
+                        variables.map_or_else(|| old("variables"), Value::String),
+                    );
+                    ("graphql", Value::Object(object))
+                }
+            };
+            out.body_mode = mode;
+            out.body = value;
+        }
+        out
+    }
+
+    /// Takes on what a later script left, `next`, which started from
+    /// [`ScriptRequest::settled`]: a body it set wins over an earlier one.
+    pub(super) fn carry_on(&mut self, next: Self) {
+        let body = next.new_body.or_else(|| self.new_body.take());
+        *self = Self {
+            name: next.name,
+            method: next.method,
+            url: next.url,
+            headers: next.headers,
+            body_mode: self.body_mode,
+            body: std::mem::take(&mut self.body),
+            new_body: body,
+            timeout_ms: next.timeout_ms,
+            max_redirects: next.max_redirects,
+        };
+    }
+
     /// Puts the changes a script made into `request`, touching only what
     /// changed, so a script that changes nothing leaves the request as it
     /// was. The timeout and redirect limit aren't part of a request; the

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::bru::Document;
 use crate::model::{
     ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, Method,
-    PartValue, Request, RequestKind, Variable,
+    PartValue, PythonScripts, Request, RequestKind, Variable,
 };
 
 /// The names of the blocks that hold a request's method and URL.
@@ -104,6 +104,7 @@ pub(super) fn request(doc: &Document, fallback_name: &str) -> Request {
         script_pre_request: text(doc, "script:pre-request"),
         script_post_response: text(doc, "script:post-response"),
         tests: text(doc, "tests"),
+        python: PythonScripts::default(),
         docs: text(doc, "docs"),
         settings: pairs(doc, "settings"),
     }
@@ -247,6 +248,7 @@ pub(super) fn defaults(doc: &Document, default_auth: &str) -> Defaults {
         script_pre_request: text(doc, "script:pre-request"),
         script_post_response: text(doc, "script:post-response"),
         tests: text(doc, "tests"),
+        python: PythonScripts::default(),
         docs: text(doc, "docs"),
     }
 }

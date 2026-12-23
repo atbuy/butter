@@ -425,3 +425,74 @@ fn reports_are_checked_before_anything_is_sent() {
         stderr(&output)
     );
 }
+
+/// `butter` with its settings and state in `home`, so answers it keeps
+/// stay there.
+fn butter_at_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_butter"))
+        .current_dir(dir)
+        .args(args)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env_remove("BUTTER_PYTHON")
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("CI")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn python_scripts_run_once_they_are_allowed() {
+    if butter_core::python::system_python().is_none() {
+        return;
+    }
+    let base = server();
+    let dir = collection(&base);
+    write_files(
+        dir.path(),
+        &[(
+            "orders/list.test.py",
+            "@test(\"python sees the path\")\ndef _():\n    expect(res(\"path\")).to.equal(\"/orders\")\n\n@test(\"python fails too\")\ndef _():\n    assert res.status == 201\n".to_owned(),
+        )],
+    );
+    let home = tempfile::tempdir().unwrap();
+    let args = [
+        "test",
+        "orders/list.butter",
+        "--env",
+        "ci",
+        "--color",
+        "never",
+    ];
+
+    // No one to ask, and no flag: nothing is sent.
+    let output = butter_at_home(dir.path(), home.path(), &args);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    let err = stderr(&output);
+    assert!(err.contains("has Python scripts"), "{err}");
+    assert!(err.contains("--allow-python"), "{err}");
+
+    let mut allowed = args.to_vec();
+    allowed.extend(["--allow-python", "--python", "system", "-r", "json"]);
+    let output = butter_at_home(dir.path(), home.path(), &allowed);
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}{}", stderr(&output));
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let runs = json["requests"][0]["scripts"].to_string();
+    assert!(runs.contains("python sees the path"), "{runs}");
+    assert!(runs.contains("assert res.status == 201 failed"), "{runs}");
+    assert!(runs.contains("orders/list.test.py"), "{runs}");
+    assert_eq!(json["summary"]["tests"]["failed"], 2);
+
+    // A path that isn't a Python is explained.
+    let mut missing = args.to_vec();
+    missing.extend(["--allow-python", "--python", "/no/such/python"]);
+    let output = butter_at_home(dir.path(), home.path(), &missing);
+    let out = stdout(&output);
+    assert!(
+        out.contains("there is no Python at /no/such/python"),
+        "{out}"
+    );
+}

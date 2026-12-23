@@ -505,6 +505,13 @@ Secrets in CI:
   --env-file FILE, a .env file of NAME=VALUE lines. These values win over every other and are hidden in all output
   when the environment marks the variable secret.
 
+Python scripts:
+  Python scripts aren't sandboxed, so they run only once allowed: Butter
+  asks at a terminal and keeps the answer for the collection, and in CI
+  --allow-python runs them. --python (or BUTTER_PYTHON) picks the Python:
+  butter (an environment Butter makes for scripts, the default), project
+  (the collection's .venv), system, pyenv[:VERSION], conda:ENV or a path.
+
 Exit codes:
   0  every request passed: its assertions and tests when it has any,
      otherwise a 1xx, 2xx or 3xx response
@@ -512,8 +519,8 @@ Exit codes:
      with no assertions or tests to check it, could not be prepared, or
      one of its scripts failed
   2  wrong usage, a broken request file, no request matched the filters,
-     the collection, environment or data file can't be used, or a report
-     can't be written
+     the collection, environment or data file can't be used, a report
+     can't be written, or Python scripts weren't allowed to run
   3  a request got no response: DNS, connection, TLS or timeout";
 
 const RUN_EXAMPLES: &str = "\
@@ -549,7 +556,15 @@ Scripts and tests:
   Values scripts and post-response variables set carry over to the next
   requests of the run; an environment value set with { persist: true } is
   saved to the environment's file. Scripts can also stop the run or choose
-  the request that runs next. Python scripts don't run yet.
+  the request that runs next.
+  Python scripts, the .pre.py, .post.py and .test.py files beside a .butter
+  file, run after the JavaScript ones of the same place, with the same API
+  and the same 10 seconds, but not sandboxed: they run only once allowed.
+  Butter asks at a terminal and keeps the answer for the collection;
+  --allow-python runs them without asking. --python (or BUTTER_PYTHON)
+  picks the Python: butter (an environment Butter makes for scripts, the
+  default), project (the collection's .venv), system, pyenv[:VERSION],
+  conda:ENV or a path.
 
 Dynamic values:
   {{$uuid}}, {{$timestamp}}, {{$isoTimestamp}}, {{$randomInt}},
@@ -740,6 +755,25 @@ struct SendArgs {
                 \"localhost,.internal,10.0.0.0/8\", or * for all"
     )]
     no_proxy: Option<String>,
+
+    /// The Python that runs Python scripts
+    #[arg(
+        long,
+        value_name = "PYTHON",
+        env = "BUTTER_PYTHON",
+        value_parser = parse_python,
+        help = "The Python that runs Python scripts: butter (Butter's own environment), project \
+                (the collection's .venv), system, pyenv[:VERSION], conda:ENV, or a path"
+    )]
+    python: Option<butter_core::python::Choice>,
+
+    /// Run the collection's Python scripts without asking
+    #[arg(
+        long,
+        help = "Run the collection's Python scripts without asking. They aren't sandboxed: \
+                allow only collections you trust"
+    )]
+    allow_python: bool,
 }
 
 #[derive(Debug, Args)]
@@ -925,6 +959,10 @@ fn parse_pair(text: &str) -> Result<(String, String), String> {
                 })
         }
     }
+}
+
+fn parse_python(text: &str) -> Result<butter_core::python::Choice, String> {
+    text.parse()
 }
 
 fn parse_duration(text: &str) -> Result<Duration, String> {

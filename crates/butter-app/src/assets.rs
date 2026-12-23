@@ -130,6 +130,7 @@ const FILES: &[(&str, &[u8])] = &[
         "icons/keyboard.svg",
         include_bytes!("../assets/icons/keyboard.svg"),
     ),
+    ("icons/code.svg", include_bytes!("../assets/icons/code.svg")),
     (
         "icons/refresh-cw.svg",
         include_bytes!("../assets/icons/refresh-cw.svg"),

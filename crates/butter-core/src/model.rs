@@ -242,6 +242,8 @@ pub struct Request {
     pub script_pre_request: Option<String>,
     pub script_post_response: Option<String>,
     pub tests: Option<String>,
+    /// Python scripts, beside a `.butter` file; `.bru` files can't hold them.
+    pub python: PythonScripts,
     pub docs: Option<String>,
     /// Per-request options, such as URL encoding.
     pub settings: Vec<KeyValue>,
@@ -257,7 +259,34 @@ pub struct Defaults {
     pub script_pre_request: Option<String>,
     pub script_post_response: Option<String>,
     pub tests: Option<String>,
+    /// Python scripts, beside a `.butter` file; `.bru` files can't hold them.
+    pub python: PythonScripts,
     pub docs: Option<String>,
+}
+
+/// The Python scripts of a request, folder or collection, kept in the files
+/// beside its `.butter` file (`get-user.pre.py`, `folder.test.py`, …).
+/// They run after the JavaScript ones of the same phase and level.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PythonScripts {
+    pub pre_request: Option<String>,
+    pub post_response: Option<String>,
+    pub tests: Option<String>,
+}
+
+impl PythonScripts {
+    pub fn is_empty(&self) -> bool {
+        self.pre_request.is_none() && self.post_response.is_none() && self.tests.is_none()
+    }
+
+    /// The scripts as pre-request, post-response, tests.
+    pub fn as_array(&self) -> [Option<&String>; 3] {
+        [
+            self.pre_request.as_ref(),
+            self.post_response.as_ref(),
+            self.tests.as_ref(),
+        ]
+    }
 }
 
 /// A variable in an environment.

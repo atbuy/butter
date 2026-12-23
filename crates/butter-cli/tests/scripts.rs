@@ -216,7 +216,7 @@ fn a_failed_pre_request_script_stops_the_send_and_says_where() {
 }
 
 #[test]
-fn sidecar_scripts_run_and_python_ones_are_noted() {
+fn sidecar_scripts_run_and_refused_python_ones_are_noted() {
     let base = server();
     let dir = tempfile::tempdir().unwrap();
     write_files(
@@ -247,13 +247,30 @@ fn sidecar_scripts_run_and_python_ones_are_noted() {
             ("users/list.post.py", "print('later')\n".to_owned()),
         ],
     );
-    let output = butter(dir.path(), &["run", ".", "--color", "never"]);
+    // Running this collection's Python scripts was refused on this machine.
+    let state = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(state.path().join("butter")).unwrap();
+    fs::write(
+        state.path().join("butter/python-trust.json"),
+        serde_json::json!({ "collections": { root.to_string_lossy(): false } }).to_string(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_butter"))
+        .current_dir(dir.path())
+        .args(["run", ".", "--color", "never"])
+        .env("XDG_STATE_HOME", state.path())
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("CI")
+        .output()
+        .unwrap();
     let out = stdout(&output);
     assert_eq!(output.status.code(), Some(0), "{out}{}", stderr(&output));
     assert!(out.contains("✓ the folder's tests run too"), "{out}");
     assert!(out.contains("✓ runtime values keep their type"), "{out}");
     assert!(
-        out.contains("! `users/list.post.py` didn't run: Python scripts aren't supported yet"),
+        out.contains("! `users/list.post.py` didn't run: this collection's Python scripts are set not to run on this machine"),
         "{out}"
     );
     // Folder tests run before the request's.

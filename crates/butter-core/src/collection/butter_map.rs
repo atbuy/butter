@@ -11,7 +11,7 @@ use toml_edit::{Document, Item, Table, TableLike, Value};
 use crate::butter::line_at;
 use crate::model::{
     ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, PartValue,
-    Request, RequestKind, Variable,
+    PythonScripts, Request, RequestKind, Variable,
 };
 
 pub(super) type Parsed = Document<String>;
@@ -382,6 +382,7 @@ pub(super) fn request(doc: &Parsed, reader: &mut Reader<'_>, fallback_name: &str
         script_pre_request: None,
         script_post_response: None,
         tests: None,
+        python: PythonScripts::default(),
         docs: reader.string(root, "docs").filter(|d| !d.is_empty()),
         settings: reader.pairs(root, "settings", "value"),
     }
@@ -397,6 +398,7 @@ pub(super) fn defaults(doc: &Parsed, reader: &mut Reader<'_>, default_auth: Auth
         script_pre_request: None,
         script_post_response: None,
         tests: None,
+        python: PythonScripts::default(),
         docs: reader.string(root, "docs").filter(|d| !d.is_empty()),
     }
 }

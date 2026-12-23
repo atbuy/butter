@@ -1,6 +1,7 @@
 //! `butter run`: sending a request, or every request in a folder.
 
 use std::fs;
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -16,7 +17,7 @@ use butter_core::prepare::Context;
 use butter_core::runner::{self, Event, Runner, Settings, Verdict};
 use butter_core::script::Limits;
 use butter_core::secrets::{self, MemoryStore, SecretStore};
-use butter_core::sending::Memory;
+use butter_core::sending::{Memory, PythonAccess};
 use butter_core::snippet;
 use butter_core::vars::{Layer, Source, Variables};
 
@@ -90,6 +91,13 @@ pub async fn run(args: RunArgs) -> Outcome {
         }
     };
     let options = send_options(&args.send);
+    let python = match PythonGate::new(&plan, &args.send) {
+        Ok(python) => python,
+        Err(message) => {
+            report::usage_error(&message);
+            return Outcome::Usage;
+        }
+    };
 
     let collection = &plan.collection;
     let items = plan.items();
@@ -132,6 +140,7 @@ pub async fn run(args: RunArgs) -> Outcome {
         limits: Limits::default(),
         settings: &settings,
         cancel: &cancel,
+        python: python.access(),
     };
     let mut memory = Memory::new();
     let totals = runner
@@ -468,4 +477,92 @@ fn read_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
             })
         })
         .collect()
+}
+
+/// Whether the run's Python scripts run, and with which Python.
+pub enum PythonGate {
+    /// There are none, or the user hasn't decided (they don't run).
+    Closed,
+    Refused,
+    Open(butter_core::python::Setup),
+}
+
+impl PythonGate {
+    /// Works it out from the flags and the answer kept for the collection,
+    /// asking when there is no answer and someone is at the terminal.
+    ///
+    /// # Errors
+    ///
+    /// The collection has Python scripts and no one can be asked.
+    pub fn new(plan: &Plan, args: &SendArgs) -> Result<Self, String> {
+        let collection = &plan.collection;
+        let has_python = plan.items().iter().any(|(folders, entry)| {
+            !entry.request.python.is_empty()
+                || folders.iter().any(|f| !f.defaults.python.is_empty())
+                || !collection.defaults.python.is_empty()
+        });
+        if !has_python {
+            return Ok(Self::Closed);
+        }
+        let root = &collection.root;
+        let open = || Self::Open(butter_core::python::setup_for(root, args.python.clone()));
+        if args.allow_python {
+            return Ok(open());
+        }
+        let file = butter_core::python::trust_file();
+        let mut trust = file.as_deref().map_or_else(
+            butter_core::python::Trust::default,
+            butter_core::python::Trust::load,
+        );
+        match trust.decision(root) {
+            Some(true) => return Ok(open()),
+            Some(false) => return Ok(Self::Refused),
+            None => {}
+        }
+        let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        if !terminal {
+            return Err(format!(
+                "the collection `{}` has Python scripts, and running them hasn't been allowed on this machine: \
+                 pass --allow-python to run them (they aren't sandboxed)",
+                collection.name
+            ));
+        }
+        let allow = ask_python(&collection.name);
+        trust.decide(root, Some(allow));
+        if let Some(file) = &file
+            && let Err(err) = trust.save(file)
+        {
+            report::warning(&format!(
+                "the answer wasn't kept, so Butter will ask again: {}: {err}",
+                file.display()
+            ));
+        }
+        Ok(if allow { open() } else { Self::Refused })
+    }
+
+    pub fn access(&self) -> PythonAccess<'_> {
+        match self {
+            Self::Closed => PythonAccess::Undecided,
+            Self::Refused => PythonAccess::Refused,
+            Self::Open(setup) => PythonAccess::Allowed(setup),
+        }
+    }
+}
+
+/// Asks at the terminal whether to run a collection's Python scripts.
+fn ask_python(collection: &str) -> bool {
+    use std::io::Write as _;
+    let mut err = std::io::stderr().lock();
+    let _ = write!(
+        err,
+        "The collection `{collection}` has Python scripts. They aren't sandboxed: they can do \
+         anything you can on this machine.\nRun them? Butter keeps the answer for this collection. [y/N] "
+    );
+    let _ = err.flush();
+    drop(err);
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }

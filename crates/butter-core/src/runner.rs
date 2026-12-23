@@ -26,7 +26,7 @@ use crate::http::{Client, Exchange, HttpRequest, Options, SendError};
 use crate::model::Environment;
 use crate::script::Limits;
 use crate::secrets::SecretStore;
-use crate::sending::{Iteration, Memory, NotReady, Report, Send};
+use crate::sending::{Iteration, Memory, NotReady, PythonAccess, Report, Send};
 use crate::vars::Layer;
 
 /// One row of a data file: column names and values.
@@ -371,6 +371,8 @@ pub struct Runner<'a> {
     pub settings: &'a Settings,
     /// Set from another thread to stop the run, and any script running.
     pub cancel: &'a Arc<AtomicBool>,
+    /// Whether the Python scripts run.
+    pub python: PythonAccess<'a>,
 }
 
 impl Runner<'_> {
@@ -477,6 +479,7 @@ impl Runner<'_> {
             limits: self.limits,
             cancel: self.cancel,
             iteration: Some(iteration),
+            python: self.python,
         };
         let mut ran = Ran {
             iteration: iteration.index,

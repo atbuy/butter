@@ -14,7 +14,7 @@ use butter_core::runner::{
 };
 use butter_core::script::Limits;
 use butter_core::secrets::MemoryStore;
-use butter_core::sending::Memory;
+use butter_core::sending::{Memory, PythonAccess};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
@@ -138,6 +138,7 @@ async fn run(
         limits: Limits::default(),
         settings,
         cancel,
+        python: PythonAccess::Undecided,
     };
     let mut ran = Vec::new();
     let mut sending = Vec::new();

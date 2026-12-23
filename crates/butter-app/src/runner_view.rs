@@ -383,7 +383,7 @@ impl RunnerView {
         if self.running.is_some() {
             return;
         }
-        let settings = match self.settings(only, cx) {
+        let settings = match self.settings(only.clone(), cx) {
             Ok(settings) => settings,
             Err(problem) => {
                 self.problem = Some(problem);
@@ -395,6 +395,14 @@ impl RunnerView {
             cx.emit(RunnerEvent::RunAgain {
                 start: self.start.clone(),
                 settings,
+            });
+            return;
+        }
+        if self.session.read(cx).run_asks_about_python(&self.start) {
+            let this = cx.entity().downgrade();
+            crate::python_prompt::ask(&self.session, window, cx, move |window, cx| {
+                this.update(cx, |this, cx| this.request_run(only.clone(), window, cx))
+                    .ok();
             });
             return;
         }

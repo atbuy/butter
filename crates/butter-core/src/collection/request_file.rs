@@ -67,13 +67,42 @@ pub struct RequestFile {
     path: PathBuf,
     pub(super) doc: Doc,
     saved: String,
-    /// A `.butter` file's scripts to write beside it when saving:
-    /// pre-request, post-response and tests. `None` leaves them as they are.
-    pub(super) scripts: Option<[Option<String>; 3]>,
+    /// A `.butter` file's scripts to write beside it when saving, in the
+    /// order of [`SCRIPT_SUFFIXES`]. `None` leaves them as they are.
+    pub(super) scripts: Option<[Option<String>; 6]>,
 }
 
-/// The files beside a `.butter` file that hold its scripts, by phase.
-const SCRIPT_SUFFIXES: [&str; 3] = ["pre.js", "post.js", "test.js"];
+/// The files beside a `.butter` file that hold its scripts: JavaScript, then
+/// Python, each pre-request, post-response, tests.
+pub(super) const SCRIPT_SUFFIXES: [&str; 6] = [
+    "pre.js", "post.js", "test.js", "pre.py", "post.py", "test.py",
+];
+
+/// The scripts of a request or settings, in the order of [`SCRIPT_SUFFIXES`].
+pub(super) fn scripts_of(
+    js: [Option<&String>; 3],
+    python: &crate::model::PythonScripts,
+) -> [Option<String>; 6] {
+    let [pre, post, tests] = js;
+    let [py_pre, py_post, py_tests] = python.as_array();
+    [pre, post, tests, py_pre, py_post, py_tests].map(Option::<&String>::cloned)
+}
+
+/// Splits scripts in the order of [`SCRIPT_SUFFIXES`] into the JavaScript
+/// ones and the Python ones.
+pub(super) fn split_scripts(
+    scripts: [Option<String>; 6],
+) -> ([Option<String>; 3], crate::model::PythonScripts) {
+    let [pre, post, tests, py_pre, py_post, py_tests] = scripts;
+    (
+        [pre, post, tests],
+        crate::model::PythonScripts {
+            pre_request: py_pre,
+            post_response: py_post,
+            tests: py_tests,
+        },
+    )
+}
 
 #[derive(Debug, Clone)]
 pub(super) enum Doc {
@@ -168,11 +197,14 @@ impl RequestFile {
                 };
                 let mut reader = butter_map::Reader::new(parsed.raw());
                 let mut request = butter_map::request(&parsed, &mut reader, &stem);
-                [
-                    request.script_pre_request,
-                    request.script_post_response,
-                    request.tests,
-                ] = self.butter_scripts();
+                (
+                    [
+                        request.script_pre_request,
+                        request.script_post_response,
+                        request.tests,
+                    ],
+                    request.python,
+                ) = split_scripts(self.butter_scripts());
                 request
             }
         }
@@ -180,7 +212,7 @@ impl RequestFile {
 
     /// A `.butter` file's scripts: those set to be saved, or else those in
     /// the files beside it. A file that can't be read counts as empty.
-    pub(super) fn butter_scripts(&self) -> [Option<String>; 3] {
+    pub(super) fn butter_scripts(&self) -> [Option<String>; 6] {
         if let Some(scripts) = &self.scripts {
             return scripts.clone();
         }
@@ -314,9 +346,9 @@ impl RequestFile {
 }
 
 /// Writes the scripts of the `.butter` file at `path` beside it, as
-/// `<stem>.pre.js`, `<stem>.post.js` and `<stem>.test.js`: only those that
-/// differ from what is there. A blank script removes its file.
-fn save_scripts(path: &Path, scripts: &[Option<String>; 3]) -> Result<(), FileError> {
+/// `<stem>.pre.js`, `<stem>.post.py` and so on: only those that differ from
+/// what is there. A blank script removes its file.
+fn save_scripts(path: &Path, scripts: &[Option<String>; 6]) -> Result<(), FileError> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let stem = path
         .file_stem()

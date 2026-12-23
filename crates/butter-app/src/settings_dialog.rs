@@ -1,5 +1,6 @@
-//! The Settings dialog: the theme, how requests open, Vim keys and the
-//! keyboard shortcuts. Every change applies and is saved at once.
+//! The Settings dialog: the theme, how requests open, Vim keys, the Python
+//! that runs scripts and the keyboard shortcuts. Every change applies and is
+//! saved at once.
 //!
 //! The dialog shows the settings; the workspace owns them, so changes to
 //! `settings.json` go out as [`SettingsDialogEvent::Changed`]. Shortcuts are
@@ -24,6 +25,7 @@ use gpui_component::{
 
 use crate::actions::{self, CloseDialog, Quit};
 use crate::keymap::{self, COMMANDS, Command, Group, UserKeys};
+use crate::python_view::{PythonView, PythonViewEvent};
 use crate::settings::{Appearance, Settings, TabMode};
 use crate::theme::{self, Preview};
 
@@ -39,16 +41,23 @@ const SAMPLE_HEIGHT: f32 = 84.0;
 pub enum Section {
     Appearance,
     Editor,
+    Scripts,
     Shortcuts,
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 3] = [Section::Appearance, Section::Editor, Section::Shortcuts];
+    pub(crate) const ALL: [Section; 4] = [
+        Section::Appearance,
+        Section::Editor,
+        Section::Scripts,
+        Section::Shortcuts,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
             Section::Editor => "Editor",
+            Section::Scripts => "Scripts",
             Section::Shortcuts => "Keyboard shortcuts",
         }
     }
@@ -57,6 +66,7 @@ impl Section {
         match self {
             Section::Appearance => "icons/palette.svg",
             Section::Editor => "icons/panel-top.svg",
+            Section::Scripts => "icons/code.svg",
             Section::Shortcuts => "icons/keyboard.svg",
         }
     }
@@ -99,6 +109,8 @@ pub struct SettingsDialog {
     recording: Option<&'static str>,
     note: Option<Note>,
     error: Option<SharedString>,
+    /// The Python that runs scripts, for all collections.
+    python: Entity<PythonView>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,7 +156,13 @@ impl SettingsDialog {
                 )
                 .into()
             });
+        let python = cx.new(|cx| PythonView::for_all(window, cx));
+        let python_notice = cx.subscribe(&python, |this: &mut Self, _, event, cx| {
+            let PythonViewEvent::Notice(message) = event;
+            this.set_error(Some(message.clone()), cx);
+        });
         Self {
+            python,
             focus: cx.focus_handle(),
             section,
             theme: theme::active_name(cx),
@@ -157,7 +175,7 @@ impl SettingsDialog {
             recording: None,
             note: None,
             error,
-            _subscriptions: vec![typed, keys],
+            _subscriptions: vec![typed, keys, python_notice],
         }
     }
 
@@ -375,7 +393,7 @@ impl SettingsDialog {
                     })
                     .into_any_element()
             }),
-            Section::Editor => None,
+            Section::Editor | Section::Scripts => None,
             Section::Shortcuts => Some(
                 Button::new("reset-all")
                     .small()
@@ -1077,6 +1095,10 @@ impl Render for SettingsDialog {
         let content = match self.section {
             Section::Appearance => self.render_appearance(cx).into_any_element(),
             Section::Editor => self.render_editor(cx).into_any_element(),
+            Section::Scripts => v_flex()
+                .gap_7()
+                .child(field("Python").child(self.python.clone()))
+                .into_any_element(),
             Section::Shortcuts => self.render_shortcut_list(cx).into_any_element(),
         };
         h_flex()

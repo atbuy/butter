@@ -11,7 +11,7 @@ use butter_core::collection::Collection;
 use butter_core::http::Response;
 use butter_core::script::{ErrorKind, Limits, Phase};
 use butter_core::secrets::{MemoryStore, SecretStore as _};
-use butter_core::sending::{Memory, NotReady, Report, Send, VarScope};
+use butter_core::sending::{Memory, NotReady, PythonAccess, Report, Send, VarScope};
 
 fn write(root: &Path, files: &[(&str, &str)]) {
     for (path, text) in files {
@@ -83,6 +83,7 @@ fn with_send<T>(
         limits: Limits::default(),
         cancel,
         iteration: None,
+        python: PythonAccess::Undecided,
     };
     f(&send)
 }
@@ -383,6 +384,7 @@ fn unsaved_script_edits_run_and_saving_writes_them_beside_the_file() {
         limits: Limits::default(),
         cancel: &cancel,
         iteration: None,
+        python: PythonAccess::Undecided,
     };
     send.before(&send.scripts(), &mut Memory::new(), &mut report)
         .unwrap();
@@ -448,6 +450,7 @@ fn a_location_leads_back_to_its_script_or_assertion() {
             owner: Owner::Request("api/ping.butter".into()),
             part: Part::Tests,
             line: 4,
+            python: false,
         })
     );
     assert_eq!(

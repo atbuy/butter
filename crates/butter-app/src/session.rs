@@ -12,11 +12,12 @@ use butter_core::history::{Record, RunSummary, Store, Summary};
 use butter_core::http::ServerCertificate;
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
+use butter_core::python;
 use butter_core::secrets::SecretStore;
 use butter_core::sending::{Memory, Report};
 use gpui::{AppContext as _, Context, EventEmitter};
 
-use crate::engine::{Job, Outcome, RunJob, Sent};
+use crate::engine::{Job, Outcome, PythonRun, RunJob, Sent};
 
 pub enum SessionEvent {
     /// Another environment was chosen, or none.
@@ -48,6 +49,9 @@ pub struct Session {
     /// The secret store, when tests give their own; otherwise the
     /// collection's is opened where needed.
     secrets: Option<Arc<dyn SecretStore>>,
+    /// Whether the collection's Python scripts run on this machine: `None`
+    /// until the user answers.
+    python_answer: Option<bool>,
 }
 
 /// Opens a collection's secret store, off the UI thread: the keyring may
@@ -69,7 +73,6 @@ impl Session {
             }
         };
         Self {
-            collection,
             environment,
             memory: Memory::new(),
             captured: BTreeMap::new(),
@@ -84,6 +87,8 @@ impl Session {
             secrets: Some(Arc::new(butter_core::secrets::MemoryStore::new())),
             #[cfg(not(test))]
             secrets: None,
+            python_answer: python_answer(&collection.root),
+            collection,
         }
     }
 
@@ -369,6 +374,7 @@ impl Session {
             local: self.local.clone(),
             secrets: self.secrets.clone(),
             cancel: Arc::default(),
+            python: self.python_run(),
         }
     }
 
@@ -393,6 +399,7 @@ impl Session {
             data_file,
             history: self.history.clone().filter(|_| self.recording),
             run_id: Store::new_run_id(),
+            python: self.python_run(),
         }
     }
 
@@ -438,6 +445,97 @@ impl Session {
     /// # Errors
     ///
     /// Returns a message when they can't be read or saved.
+    /// Whether the collection's Python scripts run on this machine: `None`
+    /// until the user answers.
+    pub fn python_answer(&self) -> Option<bool> {
+        self.python_answer
+    }
+
+    /// Keeps the answer, or forgets it with `None` so Butter asks again.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when it can't be kept; it holds for this session
+    /// all the same.
+    pub fn set_python_answer(
+        &mut self,
+        allow: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.python_answer = allow;
+        cx.notify();
+        let Some(file) = crate::paths::python_trust_file() else {
+            return Ok(());
+        };
+        let mut trust = python::Trust::load(&file);
+        trust.decide(&self.collection.root, allow);
+        trust
+            .save(&file)
+            .map_err(|err| format!("Couldn't keep the answer: {err}"))
+    }
+
+    /// The Python chosen for this collection on this machine; `None` for
+    /// the one for all collections.
+    pub fn python_choice(&self) -> Option<python::Choice> {
+        self.local.python()
+    }
+
+    /// # Errors
+    ///
+    /// Returns a message when the choice can't be saved.
+    pub fn set_python_choice(
+        &mut self,
+        choice: Option<python::Choice>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let result = self.change_local(|local| local.set_python(choice), cx);
+        python::forget_found();
+        butter_core::script::stop_idle_workers();
+        result
+    }
+
+    /// The setup the collection's Python scripts run with.
+    pub fn python_setup(&self) -> python::Setup {
+        let choice = self.local.python().unwrap_or_else(default_python);
+        let data = crate::paths::data_dir().unwrap_or_else(|| self.collection.root.join(".butter"));
+        python::Setup {
+            choice,
+            venv: python::butter_venv(&data),
+        }
+    }
+
+    fn python_run(&self) -> PythonRun {
+        match self.python_answer {
+            None => PythonRun::Undecided,
+            Some(false) => PythonRun::Refused,
+            Some(true) => PythonRun::Allowed(self.python_setup()),
+        }
+    }
+
+    /// Whether sending `request`, at `path`, would run Python scripts the
+    /// user hasn't been asked about.
+    pub fn asks_about_python(&self, path: &Path, request: &Request) -> bool {
+        self.python_answer.is_none()
+            && (!request.python.is_empty()
+                || self.settings_have_python(&self.collection.folders_of(path)))
+    }
+
+    /// Whether running `start` (empty for the collection) would run Python
+    /// scripts the user hasn't been asked about.
+    pub fn run_asks_about_python(&self, start: &Path) -> bool {
+        self.python_answer.is_none()
+            && butter_core::runner::requests(&self.collection, start, None)
+                .iter()
+                .any(|(folders, entry)| {
+                    !entry.request.python.is_empty() || self.settings_have_python(folders)
+                })
+    }
+
+    fn settings_have_python(&self, folders: &[&butter_core::collection::Folder]) -> bool {
+        !self.collection.defaults.python.is_empty()
+            || folders.iter().any(|f| !f.defaults.python.is_empty())
+    }
+
     pub fn change_local(
         &mut self,
         change: impl FnOnce(&mut LocalSettings),
@@ -452,6 +550,20 @@ impl Session {
             .save(&self.collection.root)
             .map_err(|err| format!("Couldn't save the setting: {err}"))
     }
+}
+
+/// The answer kept on this machine about running the Python scripts of the
+/// collection at `root`.
+fn python_answer(root: &Path) -> Option<bool> {
+    let file = crate::paths::python_trust_file()?;
+    python::Trust::load(&file).decision(root)
+}
+
+/// The Python chosen for all collections.
+pub fn default_python() -> python::Choice {
+    crate::paths::python_defaults_file()
+        .and_then(|file| python::Defaults::load(&file).ok())
+        .map_or_default(|d| d.interpreter)
 }
 
 /// The collection's own spelling of `name`, when it has that environment.

@@ -11,12 +11,13 @@
 //! run has its own engine with a memory limit and a time limit, and can be
 //! stopped from another thread. [`run`] blocks, so call it off the UI thread.
 
+mod python;
 mod request;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +31,7 @@ use rquickjs::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
+pub use python::stop_idle_workers;
 pub use request::{NewBody, ScriptRequest};
 
 use crate::http::Response;
@@ -298,47 +300,89 @@ pub struct Outcome {
     pub error: Option<ScriptError>,
 }
 
-/// Runs scripts one after another in one engine, so variables one sets are
-/// there for the next. Stops at the first that fails. `cancel` stops the
-/// run from another thread.
+/// Runs JavaScript scripts one after another in one engine, so variables
+/// one sets are there for the next. Stops at the first that fails. `cancel`
+/// stops the run from another thread.
 pub fn run(
     scripts: &[Script],
     input: &Input<'_>,
     limits: Limits,
     cancel: &Arc<AtomicBool>,
 ) -> Outcome {
+    run_with(scripts, input, limits, cancel, None)
+}
+
+/// Where a run's Python scripts run: the interpreter's setup, and the
+/// collection they belong to.
+#[derive(Debug, Clone, Copy)]
+pub struct PythonHost<'a> {
+    pub setup: &'a crate::python::Setup,
+    pub root: &'a Path,
+}
+
+/// Whether a script is a Python one, by its file.
+pub fn is_python(script: &Script) -> bool {
+    script.file.extension().is_some_and(|e| e == "py")
+}
+
+/// Runs scripts one after another, JavaScript ones in one engine and Python
+/// ones in the collection's Python worker, so variables one sets are there
+/// for the next and a change to the request carries on. Stops at the first
+/// that fails. `cancel` stops the run from another thread. Without `python`,
+/// a Python script fails.
+pub fn run_with(
+    scripts: &[Script],
+    input: &Input<'_>,
+    limits: Limits,
+    cancel: &Arc<AtomicBool>,
+    python: Option<PythonHost<'_>>,
+) -> Outcome {
     let deadline = Instant::now() + limits.time;
-    let mut variables = input.variables.clone();
-    let mut runtime_layer = Layer::new(Source::Runtime);
-    for (name, value) in &input.runtime {
-        runtime_layer.set(name, &json_text(value), false);
-    }
-    match variables.layer_mut(&Source::Runtime) {
-        Some(layer) => *layer = runtime_layer,
-        None => variables.push(runtime_layer),
-    }
-    let state = Rc::new(RefCell::new(State {
-        variables,
-        runtime: input.runtime.clone(),
-        changes: Vec::new(),
-        logs: Vec::new(),
-        log_bytes: 0,
-        tests: Vec::new(),
-        control: Control::default(),
-        scripts: scripts.to_vec(),
-        deadline,
-        cancel: Arc::clone(cancel),
-    }));
+    let state = Rc::new(RefCell::new(State::new(input, scripts, deadline, cancel)));
     let mut request = input.request.clone();
-    let error = Engine {
-        scripts,
-        state: &state,
-        limits,
-        deadline,
-        cancel,
+    let mut error = None;
+    let mut start = 0;
+    while start < scripts.len() && error.is_none() {
+        let language = is_python(&scripts[start]);
+        let end = scripts[start..]
+            .iter()
+            .position(|s| is_python(s) != language)
+            .map_or(scripts.len(), |n| start + n);
+        let segment = &scripts[start..end];
+        state.borrow_mut().script_base = start;
+        let input = Input {
+            request: request.settled(),
+            ..input.clone()
+        };
+        let mut changed = input.request.clone();
+        let result = if language {
+            match python {
+                Some(host) => python::run(segment, &input, &mut changed, &state, host, limits),
+                None => Err(ScriptError {
+                    kind: ErrorKind::Thrown,
+                    message: "Python scripts can't run here".into(),
+                    location: None,
+                }),
+            }
+        } else {
+            Engine {
+                scripts: segment,
+                state: &state,
+                limits,
+                deadline,
+                cancel,
+            }
+            .run(&input, &mut changed)
+        };
+        match result {
+            Ok(()) => request.carry_on(changed),
+            Err(e) => error = Some(e),
+        }
+        let mut state = state.borrow_mut();
+        state.test_base = state.tests.iter().map(|(i, _)| i + 1).max().unwrap_or(0);
+        drop(state);
+        start = end;
     }
-    .run(input, &mut request)
-    .err();
 
     let state = Rc::try_unwrap(state).map_or_else(|rc| rc.borrow().clone(), RefCell::into_inner);
     let mut tests = state.tests;
@@ -398,6 +442,12 @@ struct State {
     log_bytes: usize,
     /// With the order the tests were declared in.
     tests: Vec<(u64, TestResult)>,
+    /// Added to the order the scripts report, which counts from 0 in each
+    /// engine: the tests of the scripts run before.
+    test_base: u64,
+    /// Where the scripts running now start in `scripts`: Python reports a
+    /// script by its place among those it was given.
+    script_base: usize,
     control: Control,
     /// For the locations of failed tests.
     scripts: Vec<Script>,
@@ -490,6 +540,7 @@ impl Engine<'_> {
         })?;
         let mut state = self.state.borrow_mut();
         for (index, name) in finished.unfinished {
+            let index = state.test_base + index;
             state.tests.push((
                 index,
                 TestResult {
@@ -503,12 +554,8 @@ impl Engine<'_> {
                 },
             ));
         }
-        request.method = finished.request.method;
-        request.url = finished.request.url;
-        request.headers = finished.request.headers;
-        request.new_body = finished.request.body;
-        request.timeout_ms = finished.request.timeout;
-        request.max_redirects = finished.request.max_redirects;
+        drop(state);
+        finished.request.apply(request);
         Ok(())
     }
 
@@ -730,6 +777,17 @@ struct FinishedRequest {
     max_redirects: Option<u32>,
 }
 
+impl FinishedRequest {
+    fn apply(self, request: &mut ScriptRequest) {
+        request.method = self.method;
+        request.url = self.url;
+        request.headers = self.headers;
+        request.new_body = self.body;
+        request.timeout_ms = self.timeout;
+        request.max_redirects = self.max_redirects;
+    }
+}
+
 /// A test result as the prelude reports it.
 #[derive(Deserialize)]
 struct ReportedTest {
@@ -743,8 +801,14 @@ struct ReportedFailure {
     message: String,
     expected: Option<String>,
     actual: Option<String>,
+    /// JavaScript's stack trace, to find where it failed in.
     #[serde(default)]
     stack: String,
+    /// Python's: which of the run's scripts, and the line in it.
+    #[serde(default)]
+    script: Option<usize>,
+    #[serde(default)]
+    line: Option<u32>,
 }
 
 /// The one function the prelude calls into Rust with: `host(op, argsJson)`.
@@ -757,63 +821,7 @@ fn host_function<'js>(
         ctx.clone(),
         move |ctx: Ctx<'js>, op: String, args: String| -> rquickjs::Result<Option<String>> {
             let args: Vec<Json> = serde_json::from_str(&args).unwrap_or_default();
-            let text = |i: usize| args.get(i).and_then(Json::as_str).unwrap_or_default();
-            let mut state = state.borrow_mut();
-            let result = match op.as_str() {
-                "log" => {
-                    state.log(text(0), text(1));
-                    Ok(None)
-                }
-                "test" => {
-                    let reported = args.into_iter().next().unwrap_or_default();
-                    if let Ok(test) = serde_json::from_value::<ReportedTest>(reported) {
-                        let failure = test.failure.map(|f| Failure {
-                            location: locate(&state.scripts, &f.stack),
-                            message: f.message,
-                            expected: f.expected,
-                            actual: f.actual,
-                        });
-                        state.tests.push((
-                            test.index,
-                            TestResult {
-                                name: test.name,
-                                failure,
-                            },
-                        ));
-                    }
-                    Ok(None)
-                }
-                "get" => Ok(state.get(text(0), text(1)).map(|v| v.to_string())),
-                "keys" => Ok(Some(Json::Object(state.all(text(0))).to_string())),
-                "set" => {
-                    let value = args.get(2).cloned().unwrap_or_default();
-                    let persist = args.get(3).and_then(Json::as_bool).unwrap_or(false);
-                    state.set(text(0), text(1), value, persist).map(|()| None)
-                }
-                "clear" => {
-                    let names: Vec<String> = state.runtime.keys().cloned().collect();
-                    for name in names {
-                        state.set("runtime", &name, Json::Null, false).ok();
-                    }
-                    Ok(None)
-                }
-                "interpolate" => Ok(Some(state.variables.resolve(text(0)).text)),
-                "sleep" => {
-                    let ms = args.first().and_then(Json::as_f64).unwrap_or(0.0);
-                    state.sleep(Duration::from_secs_f64(ms.clamp(0.0, 1e9) / 1000.0));
-                    Ok(None)
-                }
-                "control" => {
-                    match text(0) {
-                        "skip" => state.control.skip_request = true,
-                        "stop" => state.control.stop = true,
-                        _ => state.control.next_request = Some(text(1).to_owned()),
-                    }
-                    Ok(None)
-                }
-                other => Err(format!("unknown host call `{other}`")),
-            };
-            drop(state);
+            let result = state.borrow_mut().host_call(&op, &args);
             result.map_err(|message| Exception::throw_message(&ctx, &message))
         },
     )
@@ -825,6 +833,107 @@ fn host_function<'js>(
 }
 
 impl State {
+    fn new(
+        input: &Input<'_>,
+        scripts: &[Script],
+        deadline: Instant,
+        cancel: &Arc<AtomicBool>,
+    ) -> Self {
+        let mut variables = input.variables.clone();
+        let mut runtime_layer = Layer::new(Source::Runtime);
+        for (name, value) in &input.runtime {
+            runtime_layer.set(name, &json_text(value), false);
+        }
+        match variables.layer_mut(&Source::Runtime) {
+            Some(layer) => *layer = runtime_layer,
+            None => variables.push(runtime_layer),
+        }
+        Self {
+            variables,
+            runtime: input.runtime.clone(),
+            changes: Vec::new(),
+            logs: Vec::new(),
+            log_bytes: 0,
+            tests: Vec::new(),
+            test_base: 0,
+            script_base: 0,
+            control: Control::default(),
+            scripts: scripts.to_vec(),
+            deadline,
+            cancel: Arc::clone(cancel),
+        }
+    }
+
+    /// Answers a call from a script's API: `op` with its arguments. Returns
+    /// the answer as JSON text, if there is one, or an error for the script
+    /// to throw.
+    fn host_call(&mut self, op: &str, args: &[Json]) -> Result<Option<String>, String> {
+        let text = |i: usize| args.get(i).and_then(Json::as_str).unwrap_or_default();
+        match op {
+            "log" => {
+                self.log(text(0), text(1));
+                Ok(None)
+            }
+            "test" => {
+                let reported = args.first().cloned().unwrap_or_default();
+                if let Ok(test) = serde_json::from_value::<ReportedTest>(reported) {
+                    let failure = test.failure.map(|f| Failure {
+                        location: match (f.script, f.line) {
+                            (Some(index), Some(line)) => self
+                                .scripts
+                                .get(self.script_base + index)
+                                .map(|s| Location {
+                                    file: s.file.clone(),
+                                    line: line + s.line.max(1) - 1,
+                                }),
+                            _ => locate(&self.scripts, &f.stack),
+                        },
+                        message: f.message,
+                        expected: f.expected,
+                        actual: f.actual,
+                    });
+                    self.tests.push((
+                        self.test_base + test.index,
+                        TestResult {
+                            name: test.name,
+                            failure,
+                        },
+                    ));
+                }
+                Ok(None)
+            }
+            "get" => Ok(self.get(text(0), text(1)).map(|v| v.to_string())),
+            "keys" => Ok(Some(Json::Object(self.all(text(0))).to_string())),
+            "set" => {
+                let value = args.get(2).cloned().unwrap_or_default();
+                let persist = args.get(3).and_then(Json::as_bool).unwrap_or(false);
+                self.set(text(0), text(1), value, persist).map(|()| None)
+            }
+            "clear" => {
+                let names: Vec<String> = self.runtime.keys().cloned().collect();
+                for name in names {
+                    self.set("runtime", &name, Json::Null, false).ok();
+                }
+                Ok(None)
+            }
+            "interpolate" => Ok(Some(self.variables.resolve(text(0)).text)),
+            "sleep" => {
+                let ms = args.first().and_then(Json::as_f64).unwrap_or(0.0);
+                self.sleep(Duration::from_secs_f64(ms.clamp(0.0, 1e9) / 1000.0));
+                Ok(None)
+            }
+            "control" => {
+                match text(0) {
+                    "skip" => self.control.skip_request = true,
+                    "stop" => self.control.stop = true,
+                    _ => self.control.next_request = Some(text(1).to_owned()),
+                }
+                Ok(None)
+            }
+            other => Err(format!("unknown host call `{other}`")),
+        }
+    }
+
     fn log(&mut self, level: &str, text: &str) {
         if self.logs.len() > MAX_LOGS || self.log_bytes > MAX_LOG_BYTES {
             return;

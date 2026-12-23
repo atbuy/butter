@@ -53,6 +53,19 @@ const JS_SIDECARS: [(Phase, &str); 3] = [
 ];
 const PY_SIDECARS: [&str; 3] = ["pre.py", "post.py", "test.py"];
 
+/// Whether a send runs the collection's Python scripts. They aren't
+/// sandboxed, so they run only once the user allowed it for the collection.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum PythonAccess<'a> {
+    /// The user hasn't been asked yet: they don't run.
+    #[default]
+    Undecided,
+    /// The user said not to run them.
+    Refused,
+    /// They run, with this interpreter.
+    Allowed(&'a crate::python::Setup),
+}
+
 /// One request to send, and everything around it.
 #[derive(Clone, Copy)]
 pub struct Send<'a> {
@@ -72,6 +85,8 @@ pub struct Send<'a> {
     pub cancel: &'a Arc<AtomicBool>,
     /// The round of a collection run this send is in, when a run sends it.
     pub iteration: Option<Iteration<'a>>,
+    /// Whether the Python scripts run.
+    pub python: PythonAccess<'a>,
 }
 
 /// One round of a collection run: which it is, and the data file's row it
@@ -92,7 +107,7 @@ pub struct Scripts {
     pub pre_request: Vec<Script>,
     pub post_response: Vec<Script>,
     pub tests: Vec<Script>,
-    /// Script files that are there but don't run, such as Python ones.
+    /// Python scripts that don't run, as they aren't allowed to.
     pub not_run: Vec<PathBuf>,
 }
 
@@ -457,26 +472,27 @@ impl Send<'_> {
         levels.push(Level::Request(self.path, self.request));
 
         let mut found = Scripts::default();
-        let by_level: Vec<[Option<Script>; 3]> = levels
+        let by_level: Vec<[Vec<Script>; 3]> = levels
             .iter()
             .map(|level| self.level_scripts(level, &mut found.not_run))
             .collect();
         for scripts in &by_level {
-            found.pre_request.extend(scripts[0].clone());
-            found.tests.extend(scripts[2].clone());
+            found.pre_request.extend(scripts[0].iter().cloned());
+            found.tests.extend(scripts[2].iter().cloned());
         }
         for scripts in by_level.iter().rev() {
-            found.post_response.extend(scripts[1].clone());
+            found.post_response.extend(scripts[1].iter().cloned());
         }
         found
     }
 
     /// One level's pre-request, post-response and test scripts, as the
     /// request or settings hold them, unsaved edits included.
-    fn level_scripts(&self, level: &Level<'_>, not_run: &mut Vec<PathBuf>) -> [Option<Script>; 3] {
+    fn level_scripts(&self, level: &Level<'_>, not_run: &mut Vec<PathBuf>) -> [Vec<Script>; 3] {
         let root = &self.collection.root;
         let texts = level.texts();
         let mut out: [Option<Script>; 3] = [None, None, None];
+        let mut python: [Option<Script>; 3] = [None, None, None];
         match self.collection.format {
             Format::Butter => {
                 let (dir, stem) = level.sidecar_base();
@@ -489,9 +505,18 @@ impl Send<'_> {
                         });
                     }
                 }
-                for suffix in PY_SIDECARS {
+                for (i, suffix) in PY_SIDECARS.iter().enumerate() {
+                    let Some(source) = level.python()[i].filter(|t| !t.trim().is_empty()) else {
+                        continue;
+                    };
                     let file = dir.join(format!("{stem}.{suffix}"));
-                    if root.join(&file).is_file() {
+                    if matches!(self.python, PythonAccess::Allowed(_)) {
+                        python[i] = Some(Script {
+                            source: source.clone(),
+                            file,
+                            line: 1,
+                        });
+                    } else {
                         not_run.push(file);
                     }
                 }
@@ -518,7 +543,13 @@ impl Send<'_> {
                 }
             }
         }
-        out
+        let [js_pre, js_post, js_tests] = out;
+        let [py_pre, py_post, py_tests] = python;
+        [
+            js_pre.into_iter().chain(py_pre).collect(),
+            js_post.into_iter().chain(py_post).collect(),
+            js_tests.into_iter().chain(py_tests).collect(),
+        ]
     }
 
     /// The variables for `request`, with the session's values and the
@@ -559,10 +590,15 @@ impl Send<'_> {
         report: &mut Report,
     ) -> Result<Ready, NotReady> {
         for file in &scripts.not_run {
-            report.notes.push(format!(
-                "`{}` didn't run: Python scripts aren't supported yet",
-                file.display()
-            ));
+            let why = match self.python {
+                PythonAccess::Refused => {
+                    "this collection's Python scripts are set not to run on this machine"
+                }
+                _ => "this collection's Python scripts haven't been allowed to run on this machine",
+            };
+            report
+                .notes
+                .push(format!("`{}` didn't run: {why}", file.display()));
         }
         let mut request = self.request.clone();
         request.headers = prepare::merged_headers(self.request, self.context());
@@ -722,7 +758,14 @@ impl Send<'_> {
                 }),
             },
         };
-        let outcome = script::run(scripts, &input, self.limits, self.cancel);
+        let python = match self.python {
+            PythonAccess::Allowed(setup) => Some(script::PythonHost {
+                setup,
+                root: &self.collection.root,
+            }),
+            PythonAccess::Undecided | PythonAccess::Refused => None,
+        };
+        let outcome = script::run_with(scripts, &input, self.limits, self.cancel, python);
 
         let mut set = Vec::new();
         for (name, value) in &outcome.runtime {
@@ -885,6 +928,14 @@ impl Level<'_> {
         }
     }
 
+    /// The level's Python scripts by phase.
+    fn python(&self) -> [Option<&String>; 3] {
+        match self {
+            Level::Defaults(_, _, defaults) => defaults.python.as_array(),
+            Level::Request(_, request) => request.python.as_array(),
+        }
+    }
+
     /// A `.bru` level's file.
     fn bru_file(&self) -> PathBuf {
         match self {
@@ -907,6 +958,8 @@ pub struct Spot {
     pub part: Part,
     /// From 1: the line in the script's editor, or the assertion's row.
     pub line: u32,
+    /// The script is the Python one of its part.
+    pub python: bool,
 }
 
 /// Whose script or assertion a [`Spot`] is.
@@ -953,12 +1006,18 @@ pub fn locate(root: &Path, location: &Location) -> Option<Spot> {
         (".pre.js", Part::PreRequest),
         (".post.js", Part::PostResponse),
         (".test.js", Part::Tests),
+        (".pre.py", Part::PreRequest),
+        (".post.py", Part::PostResponse),
+        (".test.py", Part::Tests),
     ] {
         if let Some(stem) = name.strip_suffix(suffix) {
             return Some(Spot {
                 owner: owner(stem),
                 part,
                 line: location.line,
+                python: Path::new(suffix)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("py")),
             });
         }
     }
@@ -985,6 +1044,7 @@ pub fn locate(root: &Path, location: &Location) -> Option<Spot> {
             owner,
             part,
             line: location.line - first + 1,
+            python: false,
         });
     }
     // An assertion in a `.butter` request: its row is how many come before.
@@ -1000,5 +1060,6 @@ pub fn locate(root: &Path, location: &Location) -> Option<Spot> {
         owner: Owner::Request(file.clone()),
         part: Part::Assertions,
         line: u32::try_from(before).unwrap_or(u32::MAX),
+        python: false,
     })
 }

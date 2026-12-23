@@ -8,7 +8,7 @@ use butter_core::collection::{Collection, Format, ImportSettings, Node};
 use butter_core::import::{self, Import, ImportError, Item, Level, Options, Source};
 use butter_core::model::{
     ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, Method,
-    PartValue, Request, RequestKind, Variable,
+    PartValue, PythonScripts, Request, RequestKind, Variable,
 };
 use butter_core::secrets::{MemoryStore, SecretStore};
 
@@ -142,6 +142,7 @@ fn a_collection_file_its_order_and_its_settings() {
             ),
             script_post_response: None,
             tests: None,
+            python: PythonScripts::default(),
             docs: Some("Orders and users of the shop.\n".into()),
         })
     );
@@ -158,6 +159,7 @@ fn a_collection_file_its_order_and_its_settings() {
             script_pre_request: None,
             script_post_response: None,
             tests: Some("test('ok', () => expect(res.status).to.equal(200));\n".into()),
+            python: PythonScripts::default(),
             docs: Some("Everything about users.\n".into()),
         }
     );

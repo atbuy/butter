@@ -35,6 +35,23 @@ There is no keyring in CI, so secret values come from the job:
 
 These values win over the environment's, the folders' and the requests'. When the environment marks a variable as secret, its value is hidden in the terminal and in every report.
 
+## Python scripts
+
+Python scripts aren't sandboxed, so they run only once they are allowed. At a terminal, `butter test` asks the first time and keeps the answer for the collection on that machine; in CI, pass `--allow-python`. Without it, a collection with Python scripts stops the job before anything is sent.
+
+`--python`, or the `BUTTER_PYTHON` variable, picks the Python that runs them:
+
+| Value             | Python                                                                      |
+|-------------------|-----------------------------------------------------------------------------|
+| `butter`          | An environment Butter makes for its scripts the first time it needs it. The default. |
+| `project`         | The collection's `.venv`, or one in a folder above it.                      |
+| `system`          | `python3` on the `PATH`.                                                    |
+| `pyenv[:VERSION]` | A pyenv version, or the one `.python-version` names.                        |
+| `conda:ENV`       | A conda environment.                                                        |
+| a path            | That interpreter.                                                           |
+
+In CI, `--python system` uses the job's Python, and `--python project` the `.venv` your packages are installed in. The container image has no Python: install it first, such as with `apk add python3`.
+
 ## Reports
 
 Give `--reporter` once for each report:
@@ -69,7 +86,7 @@ Tags are set on the request's Docs tab in the app, or in its file: `tags = ["smo
 |------|-------------------------------------------------------------------------------------------------------------|
 | 0    | Every request passed.                                                                                       |
 | 1    | A request failed a check, got a 4xx or 5xx response with no checks to expect it, or a script failed.        |
-| 2    | Wrong usage, a broken request file, no request matched the filters, or a file that can't be read or written. |
+| 2    | Wrong usage, a broken request file, no request matched the filters, a file that can't be read or written, or Python scripts that weren't allowed to run. |
 | 3    | A request got no response: DNS, connection, TLS or timeout.                                                 |
 
 ## GitHub Actions

@@ -1267,11 +1267,11 @@ fn assertions_and_scripts_are_edited_saved_and_checked(cx: &mut TestAppContext) 
 
     // Type a post-response script and a test script, unsaved.
     f.section(Section::Script, cx);
-    let [_, post] = cx.read_entity(&scripts, |s, _| s.editors());
+    let post = cx.read_entity(&scripts, |s, _| s.editors()[1].clone());
     post.update_in(cx, |e, window, cx| e.go_to_line(1, window, cx));
     cx.simulate_input("console.warn(\"id\", res.body.id);");
     f.section(Section::Tests, cx);
-    let test_editor = cx.read_entity(&tests, |t, _| t.editor());
+    let test_editor = cx.read_entity(&tests, |t, _| t.editors()[0].clone());
     test_editor.update_in(cx, |e, window, cx| e.go_to_line(1, window, cx));
     cx.simulate_input("test(\"has id\", () => expect(res.body.id).to.equal(7));");
     cx.run_until_parked();
@@ -1355,6 +1355,76 @@ fn assertions_and_scripts_are_edited_saved_and_checked(cx: &mut TestAppContext) 
     let value = cx.read_entity(&table, |t, _| t.cell(1, true));
     let focused = cx.update(|window, cx| value.focus_handle(cx).is_focused(window));
     assert!(focused);
+}
+
+#[gpui::test]
+fn python_scripts_are_written_beside_the_request_and_run_once_allowed(cx: &mut TestAppContext) {
+    if butter_core::python::system_python().is_none() {
+        return;
+    }
+    let server = serve(|_| Some(json_reply(r#"{"id":7}"#)));
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.executor().allow_parking();
+    f.show(HEALTH, true, cx);
+    f.set_url(&format!("http://127.0.0.1:{}/health", server.port), cx);
+    let view = f.view(cx);
+    let (scripts, tests) = cx.read_entity(&view, |v, _| v.script_editors());
+
+    // Python is a switch away from JavaScript, in both sections.
+    f.section(Section::Script, cx);
+    scripts.update(cx, |s, cx| s.show_python(true, cx));
+    let post = cx.read_entity(&scripts, |s, _| s.editors()[3].clone());
+    post.update_in(cx, |e, window, cx| e.go_to_line(1, window, cx));
+    cx.simulate_input("console.log('py', res('id'))");
+    f.section(Section::Tests, cx);
+    tests.update_in(cx, |t, window, cx| t.go_to_line(true, 1, window, cx));
+    cx.run_until_parked();
+    let test_editor = cx.read_entity(&tests, |t, _| t.editors()[1].clone());
+    test_editor.update_in(cx, |e, window, cx| e.go_to_line(1, window, cx));
+    cx.simulate_input("test('py id', lambda: expect(res('id')).to.equal(7))");
+    cx.run_until_parked();
+    let draft = f.draft(cx);
+    assert_eq!(
+        draft.python.post_response.as_deref(),
+        Some("console.log('py', res('id'))")
+    );
+    assert_eq!(draft.script_post_response, None);
+    assert!(draft.python.tests.is_some());
+
+    // Until the collection's Python scripts are allowed, sends ask first.
+    let asks = cx.read_entity(&f.session, |s, _| {
+        s.asks_about_python(Path::new(HEALTH), &draft)
+    });
+    assert!(asks);
+    f.session.update(cx, |s, cx| {
+        s.set_python_choice(Some(butter_core::python::Choice::System), cx)
+            .unwrap();
+        s.set_python_answer(Some(true), cx).unwrap();
+    });
+    let asks = cx.read_entity(&f.session, |s, _| {
+        s.asks_about_python(Path::new(HEALTH), &draft)
+    });
+    assert!(!asks);
+
+    view.update_in(cx, |v, _, cx| v.send(cx));
+    f.wait_for_response(cx);
+    let response = f.response(cx);
+    assert_eq!(
+        cx.read_entity(&response, |r, cx| r.lines(View::Tests, cx)),
+        ["✓ py id"]
+    );
+    let timeline = cx.read_entity(&response, |r, cx| r.lines(View::Timeline, cx));
+    assert_eq!(timeline.last().map(String::as_str), Some("py 7"));
+
+    // Saving writes them beside the request.
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(f.root.join("health.post.py")).unwrap(),
+        "console.log('py', res('id'))"
+    );
+    assert!(f.root.join("health.test.py").exists());
+    assert!(!f.root.join("health.post.js").exists());
 }
 
 #[gpui::test]
@@ -2189,6 +2259,62 @@ fn the_collection_keeps_its_proxy_on_this_computer(cx: &mut TestAppContext) {
     let proxy = saved();
     assert_eq!(proxy.mode, ProxyMode::System);
     assert_eq!(proxy.url, "http://proxy.test:3128");
+}
+
+#[gpui::test]
+fn the_collection_keeps_its_python_on_this_computer(cx: &mut TestAppContext) {
+    use butter_core::local::LocalSettings;
+    use butter_core::python::Choice;
+
+    use crate::python_view::Pick;
+
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.open_settings("orders", cx);
+    let folder = f.settings(cx);
+    assert!(cx.read_entity(&folder, |s, _| s.python().is_none()));
+
+    f.open_settings("", cx);
+    let settings = f.settings(cx);
+    settings.update(cx, |s, cx| {
+        s.show_section(crate::settings_view::Section::Python, cx);
+    });
+    cx.run_until_parked();
+    let view = cx.read_entity(&settings, |s, _| s.python().unwrap());
+    let saved = || LocalSettings::load(&f.root).unwrap().python();
+    assert_eq!(saved(), None);
+
+    // A choice is kept at once; conda and a path wait for their field.
+    view.update(cx, |v, cx| v.set_pick(Pick::Project, cx));
+    assert_eq!(saved(), Some(Choice::Project));
+    view.update(cx, |v, cx| v.set_pick(Pick::Conda, cx));
+    assert_eq!(saved(), Some(Choice::Project));
+    view.update_in(cx, |v, window, cx| v.type_into("conda", " ", window, cx));
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.field_error().map(str::to_owned)),
+        Some("Name the conda environment.".to_owned())
+    );
+    view.update_in(cx, |v, window, cx| v.type_into("conda", "api", window, cx));
+    assert_eq!(saved(), Some(Choice::Conda { env: "api".into() }));
+    view.update(cx, |v, cx| v.set_pick(Pick::Pyenv, cx));
+    assert_eq!(saved(), Some(Choice::Pyenv { version: None }));
+    view.update_in(cx, |v, window, cx| {
+        v.type_into("version", "3.12.4", window, cx);
+    });
+    assert_eq!(
+        saved(),
+        Some(Choice::Pyenv {
+            version: Some("3.12.4".into())
+        })
+    );
+    view.update(cx, |v, cx| v.set_pick(Pick::Default, cx));
+    assert_eq!(saved(), None);
+
+    // Whether the scripts run is answered here too.
+    view.update(cx, |v, cx| v.set_answer(Some(false), cx));
+    assert_eq!(
+        cx.read_entity(&f.session, |s, _| s.python_answer()),
+        Some(false)
+    );
 }
 
 #[gpui::test]

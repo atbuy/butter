@@ -38,7 +38,7 @@ use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::engine::{self, Sent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::response_panel::{ResponsePanel, ResponsePanelEvent};
-use crate::script_editor::{ScriptEditorEvent, ScriptsEditor, TestsEditor};
+use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsEditor};
 use crate::session::Session;
 use crate::theme;
 use crate::var_input::VarInput;
@@ -182,6 +182,10 @@ pub struct RequestView {
 impl EventEmitter<RequestViewEvent> for RequestView {}
 
 impl RequestView {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one view's fields, each wired to its editor"
+    )]
     pub fn new(
         collection_vars: Arc<CollectionVars>,
         session: Entity<Session>,
@@ -259,7 +263,10 @@ impl RequestView {
                 }
             }
         }));
-        let (scripts, tests) = Self::make_script_editors(&request, &mut subscriptions, window, cx);
+        let python =
+            session.read(cx).collection().format == butter_core::collection::Format::Butter;
+        let (scripts, tests) =
+            Self::make_script_editors(&request, python, &mut subscriptions, window, cx);
         let response = cx.new(|_| ResponsePanel::new());
         subscriptions.push(cx.subscribe_in(&response, window, Self::on_response_event));
         Self {
@@ -292,26 +299,21 @@ impl RequestView {
     }
 
     /// The Script and Tests sections' editors.
+    /// The Script and Tests sections' editors. With `python`, the
+    /// collection can hold Python scripts.
     fn make_script_editors(
         request: &Request,
+        python: bool,
         subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<ScriptsEditor>, Entity<TestsEditor>) {
-        let scripts = cx.new(|cx| {
-            ScriptsEditor::new(
-                request.script_pre_request.as_deref(),
-                request.script_post_response.as_deref(),
-                window,
-                cx,
-            )
-        });
+        let scripts = cx.new(|cx| ScriptsEditor::new(&script_texts(request), python, window, cx));
         subscriptions.push(cx.subscribe(
             &scripts,
             |this, scripts, ScriptEditorEvent::Changed, cx| {
-                if let Some([pre, post]) = scripts.update(cx, |s, cx| s.take_changed(cx)) {
-                    this.draft.script_pre_request = pre;
-                    this.draft.script_post_response = post;
+                if let Some(texts) = scripts.update(cx, |s, cx| s.take_changed(cx)) {
+                    set_script_texts(&mut this.draft, texts);
                     Self::edited(cx);
                 }
             },
@@ -321,6 +323,8 @@ impl RequestView {
                 "assertions",
                 Some(&request.assertions),
                 request.tests.as_deref(),
+                python,
+                request.python.tests.as_deref(),
                 window,
                 cx,
             )
@@ -332,6 +336,7 @@ impl RequestView {
                         this.draft.assertions = assertions;
                     }
                     this.draft.tests = change.tests;
+                    this.draft.python.tests = change.python;
                     Self::edited(cx);
                 }
             }),
@@ -455,6 +460,18 @@ impl RequestView {
     /// that.
     pub fn request_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending.is_some() {
+            return;
+        }
+        if self
+            .session
+            .read(cx)
+            .asks_about_python(&self.path, &self.draft)
+        {
+            let this = cx.entity().downgrade();
+            crate::python_prompt::ask(&self.session, window, cx, move |window, cx| {
+                this.update(cx, |this, cx| this.request_send(window, cx))
+                    .ok();
+            });
             return;
         }
         let session = self.session.read(cx);
@@ -688,11 +705,11 @@ impl RequestView {
             Part::PreRequest | Part::PostResponse => {
                 let post = spot.part == Part::PostResponse;
                 self.scripts
-                    .update(cx, |e, cx| e.go_to(post, line, window, cx));
+                    .update(cx, |e, cx| e.go_to(post, spot.python, line, window, cx));
             }
             Part::Tests => self
                 .tests
-                .update(cx, |e, cx| e.go_to_line(line, window, cx)),
+                .update(cx, |e, cx| e.go_to_line(spot.python, line, window, cx)),
             Part::Assertions => self
                 .tests
                 .update(cx, |e, cx| e.go_to_assertion(line, window, cx)),
@@ -771,6 +788,7 @@ impl RequestView {
             script_pre_request: current.script_pre_request.clone(),
             script_post_response: current.script_post_response.clone(),
             tests: current.tests.clone(),
+            python: current.python.clone(),
             ..request
         };
         self.show_draft(window, cx);
@@ -870,17 +888,22 @@ impl RequestView {
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
         let r = &self.draft;
-        let (pre, post, tests, assertions) = (
-            r.script_pre_request.clone(),
-            r.script_post_response.clone(),
+        let (scripts, tests, python_tests, assertions) = (
+            script_texts(r),
             r.tests.clone(),
+            r.python.tests.clone(),
             r.assertions.clone(),
         );
-        self.scripts.update(cx, |e, cx| {
-            e.set_scripts(pre.as_deref(), post.as_deref(), window, cx);
-        });
+        self.scripts
+            .update(cx, |e, cx| e.set_scripts(&scripts, window, cx));
         self.tests.update(cx, |e, cx| {
-            e.set_tests(&assertions, tests.as_deref(), window, cx);
+            e.set_tests(
+                &assertions,
+                tests.as_deref(),
+                python_tests.as_deref(),
+                window,
+                cx,
+            );
         });
     }
 
@@ -952,31 +975,30 @@ impl RequestView {
         let has_focus = |editor: &Entity<CodeEditor>, cx: &App| {
             editor.read(cx).focus_handle(cx).is_focused(window)
         };
-        let [pre, post] = self.scripts.read(cx).editors();
-        if has_focus(&pre, cx) || has_focus(&post, cx) {
-            let saved = &self.saved;
-            let (pre, post) = if has_focus(&pre, cx) {
-                (
-                    saved.script_pre_request.clone(),
-                    self.draft.script_post_response.clone(),
-                )
+        let script_editors = self.scripts.read(cx).editors();
+        let test_editors = self.tests.read(cx).editors();
+        if let Some(focused) = script_editors.iter().position(|e| has_focus(e, cx)) {
+            let saved = script_texts(&self.saved);
+            let mut texts = script_texts(&self.draft);
+            match focused {
+                0 => texts.pre = saved.pre,
+                1 => texts.post = saved.post,
+                2 => texts.python_pre = saved.python_pre,
+                _ => texts.python_post = saved.python_post,
+            }
+            set_script_texts(&mut self.draft, texts.clone());
+            self.scripts
+                .update(cx, |e, cx| e.set_scripts(&texts, window, cx));
+        } else if let Some(focused) = test_editors.iter().position(|e| has_focus(e, cx)) {
+            if focused == 0 {
+                self.draft.tests.clone_from(&self.saved.tests);
             } else {
-                (
-                    self.draft.script_pre_request.clone(),
-                    saved.script_post_response.clone(),
-                )
-            };
-            self.draft.script_pre_request.clone_from(&pre);
-            self.draft.script_post_response.clone_from(&post);
-            self.scripts.update(cx, |e, cx| {
-                e.set_scripts(pre.as_deref(), post.as_deref(), window, cx);
-            });
-        } else if has_focus(&self.tests.read(cx).editor(), cx) {
-            let tests = self.saved.tests.clone();
-            self.draft.tests.clone_from(&tests);
+                self.draft.python.tests.clone_from(&self.saved.python.tests);
+            }
+            let (tests, python) = (self.draft.tests.clone(), self.draft.python.tests.clone());
             let assertions = self.draft.assertions.clone();
             self.tests.update(cx, |e, cx| {
-                e.set_tests(&assertions, tests.as_deref(), window, cx);
+                e.set_tests(&assertions, tests.as_deref(), python.as_deref(), window, cx);
             });
         } else if self
             .body
@@ -1345,6 +1367,23 @@ impl Render for RequestView {
                     ),
             )
     }
+}
+
+/// A request's pre-request and post-response scripts, in both languages.
+fn script_texts(request: &Request) -> ScriptTexts {
+    ScriptTexts {
+        pre: request.script_pre_request.clone(),
+        post: request.script_post_response.clone(),
+        python_pre: request.python.pre_request.clone(),
+        python_post: request.python.post_response.clone(),
+    }
+}
+
+fn set_script_texts(request: &mut Request, texts: ScriptTexts) {
+    request.script_pre_request = texts.pre;
+    request.script_post_response = texts.post;
+    request.python.pre_request = texts.python_pre;
+    request.python.post_response = texts.python_post;
 }
 
 #[cfg(test)]

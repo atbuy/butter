@@ -15,7 +15,7 @@ path = "src/main.rs"
 anstream = "1.0.1"
 anstyle = "1.0.15"
 butter-core = { version = "0.1.0", path = "../butter-core" }
-clap = { version = "4", features = ["derive", "string", "wrap_help"] }
+clap = { version = "4", features = ["derive", "env", "string", "wrap_help"] }
 clap_complete = "4.6.12"
 clap_mangen = "0.3.4"
 dotenvy = "0.15.7"

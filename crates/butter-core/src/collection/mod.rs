@@ -669,10 +669,11 @@ impl Loader<'_> {
         };
         if self.format == Format::Butter {
             let dir = rel.parent().unwrap_or(Path::new(""));
-            let (pre, post, tests) = self.scripts(dir, &stem);
+            let (pre, post, tests) = self.scripts(dir, &stem, "js");
             request.script_pre_request = pre;
             request.script_post_response = post;
             request.tests = tests;
+            request.python = self.python_scripts(dir, &stem);
         }
         Some(RequestEntry {
             path: rel.to_path_buf(),
@@ -685,20 +686,32 @@ impl Loader<'_> {
         if self.format != Format::Butter {
             return;
         }
-        let (pre, post, tests) = self.scripts(dir, stem);
+        let (pre, post, tests) = self.scripts(dir, stem, "js");
         defaults.script_pre_request = pre;
         defaults.script_post_response = post;
         defaults.tests = tests;
+        defaults.python = self.python_scripts(dir, stem);
     }
 
-    /// `<stem>.pre.js`, `<stem>.post.js` and `<stem>.test.js` in `dir`.
+    fn python_scripts(&mut self, dir: &Path, stem: &str) -> crate::model::PythonScripts {
+        let (pre_request, post_response, tests) = self.scripts(dir, stem, "py");
+        crate::model::PythonScripts {
+            pre_request,
+            post_response,
+            tests,
+        }
+    }
+
+    /// `<stem>.pre.<ext>`, `<stem>.post.<ext>` and `<stem>.test.<ext>` in
+    /// `dir`.
     fn scripts(
         &mut self,
         dir: &Path,
         stem: &str,
+        ext: &str,
     ) -> (Option<String>, Option<String>, Option<String>) {
         let mut read = |suffix: &str| {
-            let rel = dir.join(format!("{stem}.{suffix}.js"));
+            let rel = dir.join(format!("{stem}.{suffix}.{ext}"));
             match fs::read_to_string(self.root.join(&rel)) {
                 Ok(text) => Some(text).filter(|t| !t.trim().is_empty()),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => None,

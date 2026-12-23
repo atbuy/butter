@@ -151,6 +151,10 @@ pub async fn test(args: TestArgs) -> Outcome {
         Err(message) => return usage(&message),
     };
     let options = run::send_options(&args.send);
+    let python = match run::PythonGate::new(&plan, &args.send) {
+        Ok(python) => python,
+        Err(message) => return usage(&message),
+    };
 
     let collection = &plan.collection;
     let items = runner::requests(collection, &plan.start, settings.only.as_deref());
@@ -187,6 +191,7 @@ pub async fn test(args: TestArgs) -> Outcome {
         limits: Limits::default(),
         settings: &settings,
         cancel: &cancel,
+        python: python.access(),
     };
     let mut memory = Memory::new();
     let totals = runner
