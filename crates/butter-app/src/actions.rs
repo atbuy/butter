@@ -88,6 +88,34 @@ actions!(
         FormatBody,
         /// Put the caret in the shown request's URL, with the URL selected.
         FocusUrl,
+        /// Move the focus to the collection tree, showing it if hidden.
+        FocusSidebar,
+        /// Show the shown request's query and path params.
+        ShowParams,
+        /// Show the shown request's body.
+        ShowBody,
+        /// Show the shown request's headers, or the folder's.
+        ShowHeaders,
+        /// Show the shown request's auth, or the folder's.
+        ShowAuth,
+        /// Show the shown request's variables, or the folder's.
+        ShowVars,
+        /// Show the shown request's scripts, or the folder's.
+        ShowScript,
+        /// Show the shown request's tests, or the folder's.
+        ShowTests,
+        /// Show the shown request's docs, or the folder's.
+        ShowDocs,
+        /// Show the response formatted.
+        ShowPretty,
+        /// Show the response as it came.
+        ShowRaw,
+        /// Show the response's headers.
+        ShowResponseHeaders,
+        /// Show the response's test results.
+        ShowTestResults,
+        /// Show the response's timeline.
+        ShowTimeline,
         /// Send the shown request.
         SendRequest,
         /// Run the selected folder, or the folder of the selected request,
@@ -144,6 +172,8 @@ pub const SIDEBAR: &str = "Sidebar";
 pub const ENVIRONMENTS: &str = "Environments";
 /// The key context of the Settings dialog.
 pub const SETTINGS: &str = "Settings";
+/// The Settings dialog's list of pages.
+pub const SETTINGS_NAV: &str = "SettingsNav";
 /// The key context of a response's text.
 pub const RESPONSE_TEXT: &str = "ResponseText";
 /// The key context of the Git panel.

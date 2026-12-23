@@ -11,17 +11,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::{Collection, Node, SettingsFile};
-use butter_core::model::{Defaults, KeyValue};
+use butter_core::model::{Auth, Defaults, KeyValue};
 use butter_core::sending::{Part, Spot};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::tab::{Tab, TabBar};
+use gpui_component::tab::TabBar;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::actions::{ConvertCollection, ExportCollection, LeaveEditor, RevertEditor};
@@ -809,6 +809,15 @@ impl SettingsView {
 
     /// The sections shown: certificates, the proxy and Python are the
     /// collection's only, and Python a `.butter` collection's.
+    /// Shows the section with this label, such as "Auth", when this view
+    /// has one.
+    pub fn show_labelled(&mut self, label: &str, cx: &mut Context<Self>) {
+        if let Some(section) = self.sections().iter().find(|s| s.label() == label) {
+            self.section = *section;
+            cx.notify();
+        }
+    }
+
     fn sections(&self) -> &'static [Section] {
         if self.python.is_some() {
             &Section::ALL
@@ -837,6 +846,28 @@ impl SettingsView {
         }
     }
 
+    /// Whether a section without a count holds something, shown as a dot.
+    fn is_set(&self, section: Section) -> bool {
+        use crate::request_view::written;
+        let d = &self.draft;
+        match section {
+            Section::Auth => !matches!(d.auth, Auth::None | Auth::Inherit),
+            Section::Script => {
+                written(d.script_pre_request.as_deref())
+                    || written(d.script_post_response.as_deref())
+                    || written(d.python.pre_request.as_deref())
+                    || written(d.python.post_response.as_deref())
+            }
+            Section::Tests => written(d.tests.as_deref()) || written(d.python.tests.as_deref()),
+            Section::Docs => written(d.docs.as_deref()),
+            Section::Headers
+            | Section::Vars
+            | Section::Certificates
+            | Section::Proxy
+            | Section::Python => false,
+        }
+    }
+
     fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.sections();
         let selected = sections
@@ -849,13 +880,7 @@ impl SettingsView {
             .px_3()
             .selected_index(selected)
             .children(sections.iter().map(|&s| {
-                let count = self.count(s, cx);
-                let label: SharedString = if count > 0 {
-                    format!("{} {count}", s.label()).into()
-                } else {
-                    s.label().into()
-                };
-                Tab::new().label(label)
+                crate::request_view::section_tab(s.label(), self.count(s, cx), self.is_set(s), cx)
             }))
             .on_click(move |ix, _, cx| {
                 this.update(cx, |this, cx| {

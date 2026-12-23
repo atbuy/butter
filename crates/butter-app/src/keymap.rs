@@ -28,11 +28,12 @@ use crate::actions::{
     self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CommitChanges,
     CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython, CopySelection, DeleteItem, DuplicateItem,
     EditEnvironments, ExpandOrChild, ExportCollection, FindInText, FindNext, FindPrevious,
-    FocusUrl, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder,
-    NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem,
+    FocusSidebar, FocusUrl, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection,
+    NewFolder, NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem,
     ReopenClosedTab, RunCollection, RunFolder, SaveRequest, SelectAllText, SelectFirst, SelectLast,
-    SelectNext, SelectPrevious, SendRequest, ShowGitPanel, ToggleFolder, ToggleHistory,
-    ToggleSidebar,
+    SelectNext, SelectPrevious, SendRequest, ShowAuth, ShowBody, ShowDocs, ShowGitPanel,
+    ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders, ShowScript, ShowTestResults,
+    ShowTests, ShowTimeline, ShowVars, ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use gpui_component::input::ShowCompletions;
 
@@ -259,6 +260,78 @@ pub const COMMANDS: &[Command] = &[
         ["ctrl-shift-n"]
     ),
     command!(
+        "focusSidebar",
+        "Go to the requests",
+        General,
+        Window,
+        FocusSidebar,
+        ["ctrl-0"]
+    ),
+    command!(
+        "showParams",
+        "Show the params",
+        Requests,
+        Window,
+        ShowParams,
+        ["ctrl-1"]
+    ),
+    command!(
+        "showBody",
+        "Show the body",
+        Requests,
+        Window,
+        ShowBody,
+        ["ctrl-2"]
+    ),
+    command!(
+        "showHeaders",
+        "Show the headers",
+        Requests,
+        Window,
+        ShowHeaders,
+        ["ctrl-3"]
+    ),
+    command!(
+        "showAuth",
+        "Show the auth",
+        Requests,
+        Window,
+        ShowAuth,
+        ["ctrl-4"]
+    ),
+    command!(
+        "showVars",
+        "Show the variables",
+        Requests,
+        Window,
+        ShowVars,
+        ["ctrl-5"]
+    ),
+    command!(
+        "showScript",
+        "Show the scripts",
+        Requests,
+        Window,
+        ShowScript,
+        ["ctrl-6"]
+    ),
+    command!(
+        "showTests",
+        "Show the tests",
+        Requests,
+        Window,
+        ShowTests,
+        ["ctrl-7"]
+    ),
+    command!(
+        "showDocs",
+        "Show the docs",
+        Requests,
+        Window,
+        ShowDocs,
+        ["ctrl-8"]
+    ),
+    command!(
         "focusUrl",
         "Go to the URL",
         Requests,
@@ -390,6 +463,46 @@ pub const COMMANDS: &[Command] = &[
         FindInText,
         ["ctrl-f"]
     ),
+    command!(
+        "showPretty",
+        "Show the response formatted",
+        Response,
+        Window,
+        ShowPretty,
+        ["ctrl-alt-1"]
+    ),
+    command!(
+        "showRaw",
+        "Show the raw response",
+        Response,
+        Window,
+        ShowRaw,
+        ["ctrl-alt-2"]
+    ),
+    command!(
+        "showResponseHeaders",
+        "Show the response headers",
+        Response,
+        Window,
+        ShowResponseHeaders,
+        ["ctrl-alt-3"]
+    ),
+    command!(
+        "showTestResults",
+        "Show the test results",
+        Response,
+        Window,
+        ShowTestResults,
+        ["ctrl-alt-4"]
+    ),
+    command!(
+        "showTimeline",
+        "Show the timeline",
+        Response,
+        Window,
+        ShowTimeline,
+        ["ctrl-alt-5"]
+    ),
 ];
 
 /// Keys that can't be changed: moving around, and keys that mean the same
@@ -411,6 +524,10 @@ fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("right", ExpandOrChild, Some(actions::SIDEBAR)),
         KeyBinding::new("enter", ToggleFolder, Some(actions::SIDEBAR)),
         KeyBinding::new("space", ToggleFolder, Some(actions::SIDEBAR)),
+        KeyBinding::new("up", SelectPrevious, Some(actions::SETTINGS_NAV)),
+        KeyBinding::new("down", SelectNext, Some(actions::SETTINGS_NAV)),
+        KeyBinding::new("home", SelectFirst, Some(actions::SETTINGS_NAV)),
+        KeyBinding::new("end", SelectLast, Some(actions::SETTINGS_NAV)),
         KeyBinding::new("up", SelectPrevious, Some(actions::RUNNER)),
         KeyBinding::new("down", SelectNext, Some(actions::RUNNER)),
         KeyBinding::new("home", SelectFirst, Some(actions::RUNNER)),

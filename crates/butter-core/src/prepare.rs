@@ -26,6 +26,9 @@ pub struct Prepared {
     /// Variables that were missing or unavailable, each listed once. The
     /// request can still be sent; their placeholders stay as written.
     pub issues: Vec<Issue>,
+    /// Where each of `issues` was met, in the same order: "the URL",
+    /// "header X-Team", "the body", "the auth from Orders".
+    pub issue_places: Vec<Vec<String>>,
     /// Secret values in the request, in every form they appear in.
     pub secrets: Vec<String>,
     /// The dynamic values made for it, such as `$uuid`, with their values,
@@ -143,6 +146,7 @@ fn prepare_with(
 ) -> Result<Prepared, PrepareError> {
     let mut out = Filler {
         vars,
+        place: "the URL".to_owned(),
         issues: Vec::new(),
         secrets: Vec::new(),
         generated: Vec::new(),
@@ -157,18 +161,21 @@ fn prepare_with(
         .filter(|_| inherit_headers);
     for layer in inherited.chain(std::iter::once(&request.headers)) {
         for pair in layer.iter().filter(|p| p.enabled) {
+            out.place = format!("header {}", pair.name);
             let name = out.fill(&pair.name);
             let value = out.fill(&pair.value);
             headers.set(&name, value);
         }
     }
 
+    "the body".clone_into(&mut out.place);
     let (body, content_type) = encode_body(&request.body, &context.collection.root, &mut out)?;
     if let Some(content_type) = content_type {
         headers.set_default("Content-Type", content_type);
     }
 
     let mut url = url;
+    out.place = auth_place(request, context);
     let finish = apply_auth(
         effective_auth(request, context),
         &mut headers,
@@ -200,9 +207,11 @@ fn prepare_with(
         )
         .map_err(|why| PrepareError::Auth(format!("can't sign the request for AWS: {why}")))?,
     }
+    let (issues, issue_places) = out.issues.into_iter().unzip();
     Ok(Prepared {
         request: http,
-        issues: out.issues,
+        issues,
+        issue_places,
         secrets: with_encoded_forms(out.secrets),
         generated: out.generated,
     })
@@ -241,10 +250,79 @@ pub fn effective_auth<'a>(request: &'a Request, context: Context<'a>) -> &'a Aut
         .unwrap_or(&context.collection.defaults.auth)
 }
 
+/// Where the request's auth comes from, as a warning names it.
+fn auth_place(request: &Request, context: Context<'_>) -> String {
+    if !matches!(request.auth, Auth::Inherit) {
+        return "the auth".to_owned();
+    }
+    context
+        .folders
+        .iter()
+        .rev()
+        .find(|f| !matches!(f.defaults.auth, Auth::Inherit))
+        .map_or_else(
+            || "the auth from the collection".to_owned(),
+            |folder| format!("the auth from {}", folder.name),
+        )
+}
+
+impl Prepared {
+    /// One sentence for each issue: the variable, where it is used, and
+    /// how to give it a value.
+    pub fn warnings(&self, collection: &Collection) -> Vec<String> {
+        self.issues
+            .iter()
+            .zip(&self.issue_places)
+            .map(|(issue, places)| describe(issue, places, collection))
+            .collect()
+    }
+}
+
+fn describe(issue: &Issue, places: &[String], collection: &Collection) -> String {
+    let places = join_places(places);
+    match issue {
+        Issue::Missing(name) => {
+            let setters: Vec<String> = collection
+                .requests()
+                .into_iter()
+                .filter(|(_, entry)| {
+                    entry
+                        .request
+                        .vars_post_response
+                        .iter()
+                        .any(|v| v.enabled && v.name == *name)
+                })
+                .map(|(_, entry)| entry.request.name.clone())
+                .collect();
+            let fix = match setters.as_slice() {
+                [] => "Add it to an environment or the collection's variables.".to_owned(),
+                [one] => format!("Send {one} to set it."),
+                [first, ..] => format!("Send {first} or another request that sets it."),
+            };
+            format!("{{{{{name}}}}} has no value in {places}. {fix}")
+        }
+        Issue::SecretUnavailable { name, reason } => {
+            format!("Secret {{{{{name}}}}} in {places} has no value: {reason}.")
+        }
+        Issue::Cycle(name) => format!("{{{{{name}}}}} in {places} refers to itself."),
+    }
+}
+
+/// "the URL", "the URL and the body", "the URL, header A and the body".
+fn join_places(places: &[String]) -> String {
+    match places {
+        [] => "the request".to_owned(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// Fills placeholders, gathering issues and secrets across the whole request.
 struct Filler<'a> {
     vars: &'a Variables,
-    issues: Vec<Issue>,
+    /// The part being filled, for the issues met there.
+    place: String,
+    issues: Vec<(Issue, Vec<String>)>,
     secrets: Vec<String>,
     generated: Vec<(String, String)>,
 }
@@ -259,8 +337,13 @@ impl Filler<'_> {
         } = self.vars.resolve(text);
         self.generated.extend(generated);
         for issue in issues {
-            if !self.issues.contains(&issue) {
-                self.issues.push(issue);
+            match self.issues.iter_mut().find(|(known, _)| *known == issue) {
+                Some((_, places)) => {
+                    if !places.contains(&self.place) {
+                        places.push(self.place.clone());
+                    }
+                }
+                None => self.issues.push((issue, vec![self.place.clone()])),
             }
         }
         for secret in secrets {
@@ -587,4 +670,21 @@ fn apply_auth(
         Auth::Unknown { mode, .. } => return Err(PrepareError::UnsupportedAuth(mode.clone())),
     }
     Ok(Finish::Nothing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_places;
+
+    #[test]
+    fn places_read_as_a_list() {
+        let places =
+            |list: &[&str]| join_places(&list.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        assert_eq!(places(&["the URL"]), "the URL");
+        assert_eq!(places(&["the URL", "the body"]), "the URL and the body");
+        assert_eq!(
+            places(&["the URL", "header X-Team", "the body"]),
+            "the URL, header X-Team and the body"
+        );
+    }
 }

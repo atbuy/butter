@@ -245,7 +245,7 @@ impl RunnerView {
             selected: None,
             response,
             scroll: UniformListScrollHandle::new(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             work: Task::ready(()),
             tick: Task::ready(()),
             load: Task::ready(()),
@@ -754,14 +754,16 @@ impl RunnerView {
     fn render_lines(
         &mut self,
         range: std::ops::Range<usize>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        range.map(|ix| self.render_line(ix, cx)).collect()
+        // The selected row shows a ring while the list has keyboard focus.
+        let keyboard = window.last_input_was_keyboard() && self.focus.is_focused(window);
+        range.map(|ix| self.render_line(ix, keyboard, cx)).collect()
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm for each kind of line")]
-    fn render_line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_line(&self, ix: usize, keyboard: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let colors = theme::colors(cx);
         match &self.lines[ix] {
@@ -839,8 +841,9 @@ impl RunnerView {
                     None if result.verdict == Verdict::Skipped => {
                         ("—".to_owned(), colors.text_secondary)
                     }
-                    None => ("ERR".to_owned(), theme.danger),
+                    None => (String::new(), theme.danger),
                 };
+                let unanswered = result.status.is_none() && result.verdict != Verdict::Skipped;
                 let checks = checks_text(result);
                 let checks_color = if result.tests_failed + result.assertions_failed > 0 {
                     colors.status_server_error
@@ -862,6 +865,7 @@ impl RunnerView {
                     .into();
                 let item = *i;
                 row_frame(("done", ix), selected, cx)
+                    .when(selected && keyboard, |d| d.border_color(theme.ring))
                     .aria_label(format!("{} {}", result.method, result.name))
                     .aria_description(description.join(", "))
                     .aria_selected(selected)
@@ -871,14 +875,27 @@ impl RunnerView {
                     .when_some(checks, |d, checks| {
                         d.child(mono(11.0, checks_color).child(checks))
                     })
-                    .child(mono(11.0, status.1).w(px(30.0)).child(status.0))
-                    .child(
-                        mono(11.0, colors.text_secondary)
-                            .w(px(58.0))
-                            .flex()
-                            .justify_end()
-                            .child(time),
-                    )
+                    .when(unanswered, |d| {
+                        d.child(
+                            div()
+                                .w(px(88.0))
+                                .flex()
+                                .justify_end()
+                                .text_size(px(12.0))
+                                .text_color(status.1)
+                                .child("No response"),
+                        )
+                    })
+                    .when(!unanswered, |d| {
+                        d.child(mono(11.0, status.1).w(px(30.0)).child(status.0))
+                            .child(
+                                mono(11.0, colors.text_secondary)
+                                    .w(px(58.0))
+                                    .flex()
+                                    .justify_end()
+                                    .child(time),
+                            )
+                    })
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
                     })
@@ -1408,6 +1425,8 @@ fn row_frame(id: impl Into<gpui::ElementId>, selected: bool, cx: &App) -> gpui::
         } else {
             colors.text_secondary
         })
+        .border_1()
+        .border_color(gpui::transparent_black())
         .when(selected, |d| d.bg(colors.selected))
         .when(!selected, |d| d.hover(|s| s.bg(colors.raised)))
 }

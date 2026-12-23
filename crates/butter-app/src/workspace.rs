@@ -26,9 +26,11 @@ use notify::Watcher as _;
 use crate::actions::{
     self, ChooseEnvironment, CloseTab, CollectionSettings, ConvertCollection, CopyAsCurl,
     CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance, EditEnvironments, ExportCollection,
-    FocusUrl, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest,
-    NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab, RunCollection,
-    SaveRequest, SendRequest, ShowGitPanel, ShowHistory, ShowRequests, ToggleCopySecrets,
+    FocusSidebar, FocusUrl, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder,
+    NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab,
+    RunCollection, SaveRequest, SendRequest, ShowAuth, ShowBody, ShowDocs, ShowGitPanel,
+    ShowHeaders, ShowHistory, ShowParams, ShowPretty, ShowRaw, ShowRequests, ShowResponseHeaders,
+    ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars, ToggleCopySecrets,
     ToggleCopyVariables, ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
@@ -37,6 +39,8 @@ use crate::env_switcher::EnvSwitcher;
 use crate::history_list::{HistoryList, HistoryListEvent};
 use crate::paths::display_path;
 use crate::recent::Recent;
+use crate::request_view::Section as RequestSection;
+use crate::response_panel::View;
 use crate::session::{Session, SessionEvent};
 use crate::settings::{Appearance, Settings};
 use crate::settings_dialog::{Change, Section, SettingsDialog, SettingsDialogEvent};
@@ -732,6 +736,80 @@ impl Workspace {
     ) {
         if let Screen::Collection(open) = &self.screen {
             open.editor.update(cx, f);
+        }
+    }
+
+    fn on_focus_sidebar(&mut self, _: &FocusSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_history(false, window, cx);
+    }
+
+    /// The commands that show a section of the shown request or a view of
+    /// its response.
+    fn view_actions<E: gpui::InteractiveElement>(root: E, cx: &Context<Self>) -> E {
+        root.on_action(cx.listener(|this, _: &ShowParams, _, cx| {
+            this.show_section(RequestSection::Params, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowBody, _, cx| {
+            this.show_section(RequestSection::Body, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowHeaders, _, cx| {
+            this.show_section(RequestSection::Headers, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowAuth, _, cx| {
+            this.show_section(RequestSection::Auth, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowVars, _, cx| {
+            this.show_section(RequestSection::Vars, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowScript, _, cx| {
+            this.show_section(RequestSection::Script, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowTests, _, cx| {
+            this.show_section(RequestSection::Tests, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowDocs, _, cx| {
+            this.show_section(RequestSection::Docs, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowPretty, _, cx| {
+            this.show_response(View::Pretty, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowRaw, _, cx| {
+            this.show_response(View::Raw, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowResponseHeaders, _, cx| {
+            this.show_response(View::Headers, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowTestResults, _, cx| {
+            this.show_response(View::Tests, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowTimeline, _, cx| {
+            this.show_response(View::Timeline, cx);
+        }))
+    }
+
+    /// Shows a section of the shown request, or of the folder or collection
+    /// settings shown, when they have it.
+    fn show_section(&mut self, section: RequestSection, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let editor = open.editor.read(cx);
+        if let Some(view) = editor.active_view().cloned() {
+            view.update(cx, |view, cx| view.show_section(section, cx));
+        } else if let Some(settings) = editor.active_settings().cloned() {
+            settings.update(cx, |settings, cx| {
+                settings.show_labelled(section.label(), cx);
+            });
+        }
+    }
+
+    /// Shows a view of the shown request's response.
+    fn show_response(&mut self, view: View, cx: &mut Context<Self>) {
+        if let Screen::Collection(open) = &self.screen
+            && let Some(request) = open.editor.read(cx).active_view().cloned()
+        {
+            let response = request.read(cx).response();
+            response.update(cx, |response, cx| response.show(view, cx));
         }
     }
 
@@ -1903,6 +1981,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_folder))
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_focus_url))
+            .on_action(cx.listener(Self::on_focus_sidebar))
+            .map(|root| Self::view_actions(root, cx))
             .on_action(cx.listener(Self::on_send))
             .on_action(cx.listener(Self::on_choose_environment))
             .on_action(cx.listener(Self::on_edit_environments))

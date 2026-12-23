@@ -167,7 +167,7 @@ impl Sidebar {
             events: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             git: None,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
         };
         this.rebuild_rows();
         this
@@ -828,8 +828,20 @@ impl Sidebar {
             .collect()
     }
 
-    fn render_row(&self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Whether row `ix` shows the focus ring: the row the arrow keys act on,
+    /// the selected one or else the first, while the tree has keyboard focus.
+    fn is_ringed(&self, ix: usize, window: &Window) -> bool {
+        window.last_input_was_keyboard()
+            && self.focus.is_focused(window)
+            && match &self.selected {
+                Some(selected) => *selected == self.rows[ix].path,
+                None => ix == 0,
+            }
+    }
+
+    fn render_row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[ix];
+        let ringed = self.is_ringed(ix, window);
         let secondary = theme::colors(cx).text_secondary;
         let label = self.render_label(row, secondary, cx);
         let theme = cx.theme();
@@ -873,7 +885,10 @@ impl Sidebar {
                     })
                     .when(selected || into, |d| d.bg(colors.selected))
                     .when(!selected && !into, |d| d.hover(|s| s.bg(colors.raised)))
-                    .when(into, |d| d.border_1().border_color(colors.accent_text))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(ringed, |d| d.border_color(theme.ring))
+                    .when(into, |d| d.border_color(colors.accent_text))
                     .when(dimmed, |d| d.opacity(0.4))
                     .child(leading)
                     .child(label)

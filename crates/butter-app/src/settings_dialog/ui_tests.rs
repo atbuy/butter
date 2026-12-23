@@ -240,3 +240,22 @@ fn a_theme_recolours_the_app(cx: &mut TestAppContext) {
     );
     assert!(!cx.update(|_, cx| crate::theme::select("Nope", cx)));
 }
+
+#[gpui::test]
+fn the_arrow_keys_change_the_page(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.dialog
+        .update_in(cx, |d, window, cx| window.focus(&d.nav_focus, cx));
+    let page = |cx: &mut VisualTestContext| cx.read_entity(&f.dialog, |d, _| d.section);
+    for (keys, wanted) in [
+        ("home", Section::Appearance),
+        ("down", Section::Editor),
+        ("up up", Section::Appearance),
+        ("end", Section::Shortcuts),
+        ("down", Section::Shortcuts),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(page(cx), wanted, "{keys}");
+    }
+}

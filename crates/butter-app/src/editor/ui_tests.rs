@@ -1220,7 +1220,9 @@ fn missing_variables_are_listed_with_the_response(cx: &mut TestAppContext) {
     let response = f.response(cx);
     assert_eq!(
         cx.read_entity(&response, |r, _| r.warnings()),
-        ["`nope` is not defined"]
+        [
+            "{{nope}} has no value in the URL. Add it to an environment or the collection's variables."
+        ]
     );
     assert!(f.summary(cx).starts_with("200 OK"));
 }

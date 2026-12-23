@@ -485,6 +485,43 @@ mod tests {
         assert_eq!(names, ["Butter", "Slate", "Sage", "Plum"]);
     }
 
+    /// WCAG contrast ratio between two `#RRGGBB` colours.
+    fn contrast(a: &str, b: &str) -> f32 {
+        fn luminance(hex: &str) -> f32 {
+            let c = Rgba::try_from(hex).unwrap();
+            let linear = |v: f32| {
+                if v <= 0.040_45 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn menu_highlight_stands_out_from_the_menu() {
+        // Menus draw the hovered and keyboard-chosen item in `accent`.
+        for json in BUILT_IN_THEMES {
+            let theme: Value = serde_json::from_str(json).unwrap();
+            for variant in theme["themes"].as_array().unwrap() {
+                let colors = &variant["colors"];
+                let menu = colors["popover.background"].as_str().unwrap();
+                let item = colors["accent.background"].as_str().unwrap();
+                let ratio = contrast(menu, item);
+                assert!(
+                    ratio >= 1.2,
+                    "{} {}: menu highlight {item} on {menu} is {ratio:.2}:1",
+                    theme["name"],
+                    variant["mode"],
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_user_theme_needs_only_what_differs() {
         let json = r##"{

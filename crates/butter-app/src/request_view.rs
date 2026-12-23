@@ -11,14 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use butter_core::collection::{RequestFile, parse_tags};
 use butter_core::import;
-use butter_core::model::{Body, KeyValue, Method, Request};
+use butter_core::model::{Auth, Body, KeyValue, Method, Request};
 use butter_core::sending::{self, Owner, Part, Spot};
 use butter_core::url_params::{path_params_from_url, query_from_url, url_with_query};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -70,7 +70,7 @@ impl Section {
         Section::Docs,
     ];
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Section::Params => "Params",
             Section::Body => "Body",
@@ -82,6 +82,40 @@ impl Section {
             Section::Docs => "Docs",
         }
     }
+
+    /// The section a request opens on: its query or path params when it has
+    /// them, otherwise its body when it has one.
+    fn first_for(request: &Request) -> Self {
+        let has_params = !request.query.is_empty() || !request.path_params.is_empty();
+        if !has_params && !matches!(request.body, Body::None) {
+            Section::Body
+        } else {
+            Section::Params
+        }
+    }
+}
+
+/// A section's tab: its label with a count when it holds a list, or a dot
+/// when it holds something that isn't counted.
+pub(crate) fn section_tab(label: &str, count: usize, set: bool, cx: &App) -> Tab {
+    if count > 0 {
+        return Tab::new().label(format!("{label} {count}"));
+    }
+    let tab = Tab::new().label(label.to_owned());
+    if !set {
+        return tab;
+    }
+    tab.aria_label(format!("{label}, set")).suffix(
+        div()
+            .size(px(5.0))
+            .rounded_full()
+            .bg(theme::colors(cx).text_secondary),
+    )
+}
+
+/// Whether a script or text field holds more than whitespace.
+pub(crate) fn written(text: Option<&str>) -> bool {
+    text.is_some_and(|t| !t.trim().is_empty())
 }
 
 /// The request's lists that are edited as tables.
@@ -275,6 +309,7 @@ impl RequestView {
             Self::make_script_editors(&request, python, &place, &mut subscriptions, window, cx);
         let response = cx.new(|_| ResponsePanel::new());
         subscriptions.push(cx.subscribe_in(&response, window, Self::on_response_event));
+        let section = Section::first_for(&request);
         Self {
             root,
             collection_vars,
@@ -286,7 +321,7 @@ impl RequestView {
             conflict: None,
             missing: false,
             saving: false,
-            section: Section::Params,
+            section,
             url,
             url_field,
             tables,
@@ -573,7 +608,6 @@ impl RequestView {
         self.sending.is_some()
     }
 
-    #[cfg(test)]
     pub fn response(&self) -> Entity<ResponsePanel> {
         self.response.clone()
     }
@@ -598,7 +632,6 @@ impl RequestView {
         self.tables[ix].clone()
     }
 
-    #[cfg(test)]
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
@@ -1225,6 +1258,27 @@ impl RequestView {
         }
     }
 
+    /// Whether a section without a count holds something, shown as a dot.
+    fn is_set(&self, section: Section) -> bool {
+        let r = &self.draft;
+        match section {
+            Section::Body => !matches!(r.body, Body::None),
+            Section::Auth => !matches!(r.auth, Auth::None | Auth::Inherit),
+            Section::Script => {
+                written(r.script_pre_request.as_deref())
+                    || written(r.script_post_response.as_deref())
+                    || written(r.python.pre_request.as_deref())
+                    || written(r.python.post_response.as_deref())
+            }
+            Section::Tests => {
+                r.assertions.is_empty()
+                    && (written(r.tests.as_deref()) || written(r.python.tests.as_deref()))
+            }
+            Section::Docs => written(r.docs.as_deref()),
+            Section::Params | Section::Headers | Section::Vars => false,
+        }
+    }
+
     fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = Section::ALL
             .iter()
@@ -1235,15 +1289,9 @@ impl RequestView {
             .underline()
             .px_3()
             .selected_index(selected)
-            .children(Section::ALL.map(|s| {
-                let count = self.count(s);
-                let label: SharedString = if count > 0 {
-                    format!("{} {count}", s.label()).into()
-                } else {
-                    s.label().into()
-                };
-                Tab::new().label(label)
-            }))
+            .children(
+                Section::ALL.map(|s| section_tab(s.label(), self.count(s), self.is_set(s), cx)),
+            )
             .on_click(move |ix, _, cx| {
                 this.update(cx, |this, cx| {
                     this.section = Section::ALL[*ix];

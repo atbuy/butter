@@ -446,12 +446,7 @@ fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
     };
     // Read the certificates here, off the network threads.
     client();
-    let mut warnings: Vec<String> = ready
-        .prepared
-        .issues
-        .iter()
-        .map(ToString::to_string)
-        .collect();
+    let mut warnings = ready.prepared.warnings(&job.collection);
     warnings.extend(report.notes.iter().cloned());
     let sent = Sent {
         outcome: Outcome::NotPrepared(String::new()),

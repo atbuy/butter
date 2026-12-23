@@ -519,8 +519,7 @@ impl Runner<'_> {
             }
         };
         let prepared = &ready.prepared;
-        ran.warnings
-            .extend(prepared.issues.iter().map(ToString::to_string));
+        ran.warnings.extend(prepared.warnings(self.collection));
         ran.secrets.clone_from(&prepared.secrets);
         ran.secrets.extend(self.client.proxies().secrets());
         ran.method.clone_from(&prepared.request.method);

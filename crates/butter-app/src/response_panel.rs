@@ -525,6 +525,10 @@ impl ResponsePanel {
     }
 
     #[cfg(test)]
+    pub fn shown_view(&self) -> View {
+        self.view
+    }
+
     pub fn show(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
         cx.notify();
@@ -660,12 +664,20 @@ impl ResponsePanel {
                             .child(format_size(last.body.len())),
                     );
             }
-            Outcome::NotPrepared(_) | Outcome::NotSent(_) => {
+            Outcome::NotPrepared(_) => {
                 row = row.child(
                     div()
                         .font_semibold()
                         .text_color(colors.status_server_error)
-                        .child("No response"),
+                        .child("Not sent"),
+                );
+            }
+            Outcome::NotSent(err) => {
+                row = row.child(
+                    div()
+                        .font_semibold()
+                        .text_color(colors.status_server_error)
+                        .child(error_title(err.kind)),
                 );
             }
         }
@@ -723,10 +735,10 @@ impl ResponsePanel {
             ),
             _ => (None, None, false),
         };
-        let (title, message, earlier) = match &shown.sent.outcome {
-            Outcome::NotPrepared(message) => ("Not sent", message.clone(), None),
+        // The summary above names the failure; this explains it.
+        let (message, earlier) = match &shown.sent.outcome {
+            Outcome::NotPrepared(message) => (message.clone(), None),
             Outcome::NotSent(err) => (
-                error_title(err.kind),
                 self.mask(&shown.sent, &capitalized(&err.message)),
                 (!err.hops.is_empty()).then(|| {
                     let n = err.hops.len();
@@ -742,13 +754,7 @@ impl ResponsePanel {
         v_flex()
             .p_4()
             .gap_2()
-            .child(div().text_size(px(15.0)).font_semibold().child(title))
-            .child(
-                div()
-                    .font_family("JetBrains Mono")
-                    .text_size(px(CODE_SIZE))
-                    .child(message),
-            )
+            .child(div().max_w(px(640.0)).child(message))
             .when_some(earlier, |d, earlier| {
                 d.child(
                     div()

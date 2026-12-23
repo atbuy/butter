@@ -165,11 +165,11 @@ pub enum Issue {
 impl fmt::Display for Issue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Issue::Missing(name) => write!(f, "`{name}` is not defined"),
+            Issue::Missing(name) => write!(f, "{{{{{name}}}}} is not defined"),
             Issue::SecretUnavailable { name, reason } => {
-                write!(f, "secret `{name}` has no value: {reason}")
+                write!(f, "secret {{{{{name}}}}} has no value: {reason}")
             }
-            Issue::Cycle(name) => write!(f, "`{name}` refers to itself"),
+            Issue::Cycle(name) => write!(f, "{{{{{name}}}}} refers to itself"),
         }
     }
 }

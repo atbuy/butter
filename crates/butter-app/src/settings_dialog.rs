@@ -23,7 +23,9 @@ use gpui_component::{
     WindowExt as _, h_flex, v_flex,
 };
 
-use crate::actions::{self, CloseDialog, Quit};
+use crate::actions::{
+    self, CloseDialog, Quit, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+};
 use crate::keymap::{self, COMMANDS, Command, Group, UserKeys};
 use crate::python_view::{PythonView, PythonViewEvent};
 use crate::settings::{Appearance, Settings, TabMode};
@@ -98,6 +100,8 @@ struct Note {
 
 pub struct SettingsDialog {
     focus: FocusHandle,
+    /// The list of pages, where Up and Down change the page.
+    nav_focus: FocusHandle,
     section: Section,
     theme: SharedString,
     appearance: Appearance,
@@ -166,6 +170,7 @@ impl SettingsDialog {
         Self {
             python,
             focus: cx.focus_handle(),
+            nav_focus: cx.focus_handle().tab_stop(true),
             section,
             theme: theme::active_name(cx),
             appearance: settings.appearance,
@@ -185,6 +190,18 @@ impl SettingsDialog {
     pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         self.error = error.map(Into::into);
         cx.notify();
+    }
+
+    /// Shows the page `step` places after the shown one, staying within
+    /// the list.
+    fn step(&mut self, step: isize, cx: &mut Context<Self>) {
+        let at = Section::ALL
+            .iter()
+            .position(|s| *s == self.section)
+            .unwrap_or(0);
+        let last = Section::ALL.len() - 1;
+        let to = at.saturating_add_signed(step).min(last);
+        self.show(Section::ALL[to], cx);
     }
 
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
@@ -319,11 +336,22 @@ impl SettingsDialog {
 
     // ----- Rendering -----
 
-    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_nav(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
         let theme = cx.theme();
+        let keyboard = window.last_input_was_keyboard() && self.nav_focus.is_focused(window);
         v_flex()
             .id("sections")
+            .key_context(actions::SETTINGS_NAV)
+            .track_focus(&self.nav_focus)
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| {
+                this.show(Section::ALL[0], cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
+                this.show(Section::ALL[Section::ALL.len() - 1], cx);
+            }))
             .role(Role::TabList)
             .aria_label("Settings")
             .aria_orientation(gpui::Orientation::Vertical)
@@ -362,6 +390,9 @@ impl SettingsDialog {
                     .gap_2()
                     .rounded(theme.radius)
                     .cursor_default()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(selected && keyboard, |d| d.border_color(theme.ring))
                     .when(selected, |d| d.bg(colors.selected).font_medium())
                     .when(!selected, |d| d.hover(|d| d.bg(theme.list_hover)))
                     .child(
@@ -1139,7 +1170,7 @@ impl Render for SettingsDialog {
             .on_action(cx.listener(|_, _: &Quit, _, cx| {
                 cx.emit(SettingsDialogEvent::Quit);
             }))
-            .child(self.render_nav(cx))
+            .child(self.render_nav(window, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -1182,7 +1213,7 @@ pub fn open_dialog(
             .overlay_closable(false)
             .child(content.clone())
     });
-    let focus = dialog.read(cx).focus.clone();
+    let focus = dialog.read(cx).nav_focus.clone();
     window.focus(&focus, cx);
     dialog
 }

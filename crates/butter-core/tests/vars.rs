@@ -135,7 +135,7 @@ fn a_secret_with_no_value_is_reported_with_where_to_set_it() {
     );
     assert_eq!(
         resolved.issues[0].to_string(),
-        "secret `password` has no value: not set on this machine (stored in memory)"
+        "secret {{password}} has no value: not set on this machine (stored in memory)"
     );
 }
 

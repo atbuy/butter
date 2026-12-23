@@ -77,6 +77,18 @@ fn headers_and_auth_come_from_the_collection_and_folders() {
 }
 
 #[test]
+fn a_missing_variable_is_explained_where_it_is_used() {
+    let prepared =
+        prepare_named(&shop(), "List orders", Some("local"), &MemoryStore::new()).unwrap();
+    assert_eq!(prepared.issue_places, [["the auth from Orders"]]);
+    let collection = Collection::open(shop()).unwrap();
+    assert_eq!(
+        prepared.warnings(&collection),
+        ["{{token}} has no value in the auth from Orders. Send Log in to set it."]
+    );
+}
+
+#[test]
 fn a_request_can_turn_auth_off() {
     let prepared =
         prepare_named(&shop(), "Health check", Some("local"), &MemoryStore::new()).unwrap();

@@ -143,7 +143,10 @@ fn a_4xx_response_fails_the_run() {
         out.contains("✗ GET     Who am I  401 Unauthorized"),
         "{out}"
     );
-    assert!(out.contains("! `token` is not defined"), "{out}");
+    assert!(
+        out.contains("! {{token}} has no value in the auth"),
+        "{out}"
+    );
     // A single request has no summary.
     assert!(!out.contains("requests:"), "{out}");
 }

@@ -14,6 +14,7 @@ use super::{Screen, Workspace};
 use crate::body_editor::Kind;
 use crate::editor::ui_tests::{json_reply, serve};
 use crate::request_view::{RequestView, Section};
+use crate::response_panel::View;
 use crate::settings::{Appearance, Settings};
 use crate::sidebar::ui_tests::copy_dir;
 
@@ -170,6 +171,79 @@ fn a_request_is_picked_edited_sent_and_saved(cx: &mut TestAppContext) {
 }
 
 // History.
+
+#[gpui::test]
+fn sections_and_response_views_are_reached_with_the_keys(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    let sidebar = cx.read_entity(&w, |w, _| match &w.screen {
+        Screen::Collection(open) => open.sidebar.clone(),
+        _ => panic!("no collection open"),
+    });
+    let tree_focused = |cx: &mut VisualTestContext| {
+        sidebar.update_in(cx, |s, window, cx| s.focus_handle(cx).is_focused(window))
+    };
+
+    // A request without params or a body opens on its params.
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter");
+    let view = shown(&w, cx).expect("no request shown");
+    assert_eq!(cx.read_entity(&view, |v, _| v.section()), Section::Params);
+
+    // Ctrl+0 goes back to the tree, from the URL here.
+    cx.simulate_keystrokes("ctrl-l");
+    cx.run_until_parked();
+    assert!(!tree_focused(cx));
+    cx.simulate_keystrokes("ctrl-0");
+    cx.run_until_parked();
+    assert!(tree_focused(cx));
+
+    // Ctrl+1 to Ctrl+8 pick its sections.
+    for (key, section) in [
+        ("ctrl-2", Section::Body),
+        ("ctrl-4", Section::Auth),
+        ("ctrl-8", Section::Docs),
+        ("ctrl-1", Section::Params),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(cx.read_entity(&view, |v, _| v.section()), section, "{key}");
+    }
+
+    // Ctrl+Alt+1 to Ctrl+Alt+5 pick the response's views.
+    let response = cx.read_entity(&view, |v, _| v.response());
+    for (key, wanted) in [
+        ("ctrl-alt-5", View::Timeline),
+        ("ctrl-alt-3", View::Headers),
+        ("ctrl-alt-1", View::Pretty),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_entity(&response, |r, _| r.shown_view()),
+            wanted,
+            "{key}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_request_with_a_body_opens_on_it(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    let editor = cx.read_entity(&w, |w, _| match &w.screen {
+        Screen::Collection(open) => open.editor.clone(),
+        _ => panic!("no collection open"),
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.open(Path::new("orders/create-order.butter"), true, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let view = shown(&w, cx).expect("no request shown");
+    assert_eq!(cx.read_entity(&view, |v, _| v.section()), Section::Body);
+}
 
 fn history_len(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
     cx.read_entity(w, |w, cx| match &w.screen {
