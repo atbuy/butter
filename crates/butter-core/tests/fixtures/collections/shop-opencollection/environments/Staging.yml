@@ -1,0 +1,11 @@
+name: Staging
+variables:
+  - name: baseUrl
+    value: https://api.staging.example.com
+  - name: username
+    value: ada
+  - name: debug
+    value: "true"
+    disabled: true
+  - secret: true
+    name: password

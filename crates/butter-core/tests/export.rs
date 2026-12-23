@@ -442,8 +442,12 @@ fn a_folder_goes_out_with_what_it_inherits() {
     ));
     assert!(matches!(
         err("orders", Format::Bru),
-        ExportError::NeedsFolder
+        ExportError::NeedsFolder(Format::Bru)
     ));
+    assert_eq!(
+        err("orders", Format::OpenCollection).to_string(),
+        "OpenCollection files are written into a folder"
+    );
     assert_eq!(
         err("health.butter", Format::OpenApi).to_string(),
         "health.butter is a request: export the folder it is in, or the whole collection"
@@ -458,7 +462,8 @@ fn bru_files_read_back_the_same_and_secrets_go_to_the_new_store() {
     from.set("Staging", "password", "s3cret-value").unwrap();
     let to = MemoryStore::new();
     let out = dir.path().join("out");
-    let exported = export::export_bru(&collection, None, &out, true, &from, &to).unwrap();
+    let exported =
+        export::export_folder(&collection, None, &out, Format::Bru, true, &from, &to).unwrap();
     assert_eq!(exported.counts, (5, 3));
     assert_eq!(exported.secrets, 1);
     assert_eq!(
@@ -486,8 +491,48 @@ fn bru_files_read_back_the_same_and_secrets_go_to_the_new_store() {
     }
 
     // Not into a folder with files in it.
-    let again = export::export_bru(&collection, None, &out, false, &from, &to).unwrap_err();
+    let again =
+        export::export_folder(&collection, None, &out, Format::Bru, false, &from, &to).unwrap_err();
     assert!(matches!(again, ExportError::Write(_)), "{again}");
+}
+
+#[test]
+fn opencollection_files_read_back_the_same_and_secrets_go_to_the_new_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let collection = Collection::open(shop(dir.path())).unwrap();
+    let from = MemoryStore::new();
+    from.set("Staging", "password", "s3cret-value").unwrap();
+    let to = MemoryStore::new();
+    let out = dir.path().join("out");
+    let exported = export::export_folder(
+        &collection,
+        Some(Path::new("orders")),
+        &out,
+        Format::OpenCollection,
+        true,
+        &from,
+        &to,
+    )
+    .unwrap();
+    let lost = messages(&exported.report, Level::Lost);
+    assert!(lost.is_empty(), "{lost:?}");
+    assert_eq!(
+        to.get("Staging", "password").unwrap().as_deref(),
+        Some("s3cret-value")
+    );
+    let written = Collection::open(&out).unwrap();
+    assert_eq!(written.format, FileKind::OpenCollection);
+    assert_eq!(written.problems, vec![]);
+    assert_eq!(written.name, "Orders");
+    assert!(out.join("opencollection.yml").is_file());
+    for (_, entry) in written.requests() {
+        assert_eq!(entry.path.extension().unwrap(), "yml");
+    }
+    let text = fs::read_to_string(out.join("environments/Staging.yml")).unwrap();
+    assert!(
+        text.contains("secret: true") && !text.contains("s3cret-value"),
+        "{text}"
+    );
 }
 
 #[test]

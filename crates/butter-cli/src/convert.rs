@@ -1,4 +1,5 @@
-//! `butter convert`: a collection between Butter's format and `.bru`.
+//! `butter convert`: a collection between Butter's format, `.bru` and
+//! OpenCollection.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,16 @@ use serde_json::json;
 use crate::import::{plural, print_notes_labelled};
 use crate::report::usage_error;
 use crate::style::{BOLD, DIM, FAIL, TITLE, WARN};
-use crate::{ConvertArgs, FileFormat, Format, Outcome};
+use crate::{ConvertArgs, Format, Outcome};
+
+/// A format as `--to` and the JSON summary spell it.
+fn format_key(format: FileKind) -> &'static str {
+    match format {
+        FileKind::Butter => "butter",
+        FileKind::Bru => "bru",
+        FileKind::OpenCollection => "opencollection",
+    }
+}
 
 /// A note's label, said of a conversion.
 fn label(level: Level) -> &'static str {
@@ -40,10 +50,7 @@ pub fn convert(args: &ConvertArgs) -> Outcome {
             return Outcome::Usage;
         }
     };
-    let to = match args.to {
-        FileFormat::Butter => FileKind::Butter,
-        FileFormat::Bru => FileKind::Bru,
-    };
+    let to = args.to.kind();
     let conversion = match collection.convert(to, args.into.as_deref()) {
         Ok(conversion) => conversion,
         Err(err) => {
@@ -188,8 +195,8 @@ fn print_json(
     let list = |paths: &mut dyn Iterator<Item = &Path>| paths.map(shown).collect::<Vec<_>>();
     let value = json!({
         "collection": collection.name,
-        "from": match conversion.from { FileKind::Butter => "butter", FileKind::Bru => "bru" },
-        "to": match conversion.to { FileKind::Butter => "butter", FileKind::Bru => "bru" },
+        "from": format_key(conversion.from),
+        "to": format_key(conversion.to),
         "source": conversion.source.display().to_string(),
         "target": conversion.target.display().to_string(),
         "in_place": conversion.in_place(),

@@ -121,13 +121,6 @@ fn source_label(source: &Path) -> String {
     }
 }
 
-fn file_kind(format: FileFormat) -> FileKind {
-    match format {
-        FileFormat::Butter => FileKind::Butter,
-        FileFormat::Bru => FileKind::Bru,
-    }
-}
-
 fn destination(args: &ImportArgs, imported: &Import) -> Result<Destination, String> {
     let first = &args.sources[0];
     let stdin = first == Path::new("-");
@@ -156,7 +149,7 @@ fn destination(args: &ImportArgs, imported: &Import) -> Result<Destination, Stri
             let collection = Collection::open(&root)
                 .map_err(|e| format!("can't open the collection in {}: {e}", root.display()))?;
             if let Some(format) = args.format
-                && file_kind(format) != collection.format
+                && format.kind() != collection.format
             {
                 return Err(format!(
                     "{} is a collection of {} files; --format only chooses for new collections",
@@ -213,6 +206,7 @@ fn extension(format: FileKind) -> &'static str {
     match format {
         FileKind::Butter => ".butter",
         FileKind::Bru => ".bru",
+        FileKind::OpenCollection => ".yml",
     }
 }
 
@@ -224,7 +218,7 @@ fn write(destination: &Destination, args: &ImportArgs, imported: &Import) -> Res
             ImportSettings::Folder,
         ),
         Destination::New { root, name } => {
-            let format = file_kind(args.format.unwrap_or(FileFormat::Butter));
+            let format = args.format.unwrap_or(FileFormat::Butter).kind();
             Collection::create(root, name, format)
                 .map_err(|e| format!("can't make a collection in {}: {e}", root.display()))?;
             let collection = Collection::open(root)
@@ -259,7 +253,7 @@ fn where_to(args: &ImportArgs, destination: &Destination) -> String {
                 .into
                 .clone()
                 .unwrap_or_else(|| root.file_name().map_or_else(|| root.clone(), PathBuf::from));
-            let format = file_kind(args.format.unwrap_or(FileFormat::Butter));
+            let format = args.format.unwrap_or(FileFormat::Butter).kind();
             format!(
                 "the new collection {}/ ({} files)",
                 shown.display().to_string().trim_end_matches('/'),

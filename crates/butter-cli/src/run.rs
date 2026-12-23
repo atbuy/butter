@@ -363,7 +363,7 @@ impl Plan {
             fs::canonicalize(path).map_err(|_| format!("`{}` does not exist", path.display()))?;
         let root = Collection::find_root(&target).ok_or_else(|| {
             format!(
-                "`{}` is not inside a collection: neither it nor any folder above it has a collection.butter or bruno.json file",
+                "`{}` is not inside a collection: neither it nor any folder above it has a collection.butter, bruno.json or opencollection.yml file",
                 path.display()
             )
         })?;

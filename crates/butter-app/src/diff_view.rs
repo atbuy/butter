@@ -33,15 +33,25 @@ pub fn rows(diff: &FileDiff) -> Vec<Row> {
 /// How a request file's line is coloured: the name of each part's colour
 /// in the syntax theme, or `None` for a `{{variable}}`.
 pub fn spans(line: &str, path: &Path) -> Vec<(Range<usize>, Option<&'static str>)> {
-    let bru = path.extension().is_some_and(|e| e == "bru");
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    let bru = ext == "bru";
+    let yaml = matches!(ext, "yml" | "yaml");
     let mut out = Vec::new();
     let indent = line.len() - line.trim_start().len();
     let rest = &line[indent..];
     if rest.starts_with('#') || (bru && rest.starts_with("//")) {
         return vec![(indent..line.len(), Some("comment"))];
     }
-    // A key before `=` (TOML) or `:` (.bru).
-    let separator = if bru { ':' } else { '=' };
+    // A key before `=` (TOML) or `:` (.bru and YAML), after a YAML list's
+    // `- `.
+    let (indent, rest) = match rest.strip_prefix("- ") {
+        Some(item) if yaml => (indent + 2, item),
+        _ => (indent, rest),
+    };
+    let separator = if bru || yaml { ':' } else { '=' };
     let mut start = indent;
     if let Some(at) = rest.find(separator) {
         let key = rest[..at].trim_end();
@@ -198,6 +208,18 @@ mod tests {
         assert_eq!(
             named("  url: {{host}}/x", "a.bru"),
             [("url", Some("property")), ("{{host}}", None)]
+        );
+        assert_eq!(
+            named("    - name: X-Team", "folder.yml"),
+            [("name", Some("property"))]
+        );
+        assert_eq!(
+            named("  url: \"{{baseUrl}}/x\"", "a.yml"),
+            [
+                ("url", Some("property")),
+                ("\"{{baseUrl}}/x\"", Some("string")),
+                ("{{baseUrl}}", None),
+            ]
         );
     }
 }

@@ -1,5 +1,6 @@
-//! `butter export`: a collection, or a folder of it, out to `.bru` files, a
-//! workspace export, a collection file or an OpenAPI description.
+//! `butter export`: a collection, or a folder of it, out to `.bru` or
+//! OpenCollection files, a workspace export, a collection file or an
+//! OpenAPI description.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -40,6 +41,7 @@ fn level_key(level: Level) -> &'static str {
 fn target(format: ExportFormat) -> Target {
     match format {
         ExportFormat::Bru => Target::Bru,
+        ExportFormat::Opencollection => Target::OpenCollection,
         ExportFormat::Workspace => Target::Workspace,
         ExportFormat::Collection => Target::Collection,
         ExportFormat::Openapi => Target::OpenApi,
@@ -84,8 +86,8 @@ pub fn export(args: &ExportArgs) -> Outcome {
         .filter(|rel| !rel.as_os_str().is_empty())
         .map(Path::to_path_buf);
     let format = target(args.to);
-    let result = if format == Target::Bru {
-        to_bru(args, &collection, folder)
+    let result = if format.collection_format().is_some() {
+        to_folder(args, &collection, folder, format)
     } else {
         to_file(args, &collection, folder, format)
     };
@@ -193,13 +195,16 @@ fn to_file(
     })
 }
 
-fn to_bru(
+fn to_folder(
     args: &ExportArgs,
     collection: &Collection,
     folder: Option<PathBuf>,
+    format: Target,
 ) -> Result<Written, String> {
     if args.out == Path::new("-") {
-        return Err(".bru files are written into a folder: give --out DIR".to_owned());
+        return Err(format!(
+            "{format} are written into a folder: give --out DIR"
+        ));
     }
     let out = std::path::absolute(&args.out).unwrap_or_else(|_| args.out.clone());
     let from = store(args, collection);
@@ -208,10 +213,11 @@ fn to_bru(
     let made = !out.exists();
     fs::create_dir_all(&out).map_err(|err| format!("can't make {}: {err}", out.display()))?;
     let to = secrets::open(&out);
-    let exported = export::export_bru(
+    let exported = export::export_folder(
         collection,
         folder.as_deref(),
         &out,
+        format,
         args.include_secrets,
         from.as_ref(),
         to.as_ref(),
@@ -225,7 +231,7 @@ fn to_bru(
     Ok(Written {
         collection: collection.name.clone(),
         folder,
-        format: Target::Bru,
+        format,
         out: Some(args.out.clone()),
         beside: Vec::new(),
         report: exported.report,
@@ -258,9 +264,10 @@ fn print_pretty(written: &Written) {
     } else {
         "a"
     };
-    let format = match written.format {
-        Target::Bru => ".bru files".to_owned(),
-        other => format!("{article} {}", other.label()),
+    let format = if written.format.collection_format().is_some() {
+        written.format.label().to_owned()
+    } else {
+        format!("{article} {}", written.format.label())
     };
     let line = match &written.out {
         Some(out) => format!(
@@ -276,7 +283,7 @@ fn print_pretty(written: &Written) {
         let _ = writeln!(text, "{DIM}  and {}{DIM:#}", shown(path));
     }
     if written.secrets > 0 {
-        let message = if written.format == Target::Bru {
+        let message = if written.format.collection_format().is_some() {
             format!(
                 "{} copied to the new collection's secret store.",
                 plural(written.secrets, "secret value", "secret values")

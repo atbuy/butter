@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::apply::{copy_parts, sync_pairs};
 use super::request_file::{Doc, RequestFile};
-use super::{FileError, bru_map, butter_map};
+use super::{FileError, bru_map, butter_map, oc_map};
 use crate::bru::{Block, Document};
 use crate::butter;
 use crate::model::{Environment, KeyValue, Variable};
@@ -26,8 +26,8 @@ pub struct EnvironmentFile {
 }
 
 impl EnvironmentFile {
-    /// Reads and parses an environment file: a `.bru` file as `.bru`,
-    /// anything else as a `.butter` file.
+    /// Reads and parses an environment file: a `.bru` file as `.bru`, a
+    /// `.yml` file as OpenCollection YAML, anything else as a `.butter` file.
     ///
     /// # Errors
     ///
@@ -64,6 +64,7 @@ impl EnvironmentFile {
         let name = self.name();
         match &self.file.doc {
             Doc::Bru(doc) => bru_map::environment(doc, &name),
+            Doc::Yaml(doc) => oc_map::environment(doc, &mut oc_map::Reader::new(), &name),
             Doc::Butter(_) => match self.file.butter_parsed() {
                 Some(parsed) => {
                     let mut reader = butter_map::Reader::new(parsed.raw());
@@ -96,6 +97,36 @@ impl EnvironmentFile {
             .iter()
             .any(|v| v.secret && !v.value.is_empty());
         match &mut self.file.doc {
+            Doc::Yaml(_) => {
+                // The name written is the file's in both, so it stays as the
+                // file has it.
+                let named = |env: &Environment| {
+                    oc_map::environment_value(&Environment {
+                        name: old.name.clone(),
+                        variables: env.variables.clone(),
+                    })
+                };
+                let (before, after) = (named(&old), named(environment));
+                self.file.edit_yaml(|doc| {
+                    doc.update(&[] as &[&str], &before, &after)?;
+                    // Take out values written in the file for secrets.
+                    loop {
+                        let leaked = doc.get(&["variables"]).and_then(|vars| {
+                            vars.items().position(|v| {
+                                v.get("secret").and_then(crate::yaml::Node::as_bool) == Some(true)
+                                    && v.get("value").is_some()
+                            })
+                        });
+                        let Some(i) = leaked else { break };
+                        doc.remove(&[
+                            crate::yaml::Seg::Key("variables"),
+                            crate::yaml::Seg::Index(i),
+                            crate::yaml::Seg::Key("value"),
+                        ])?;
+                    }
+                    Ok(())
+                });
+            }
             Doc::Bru(doc) => {
                 if old_plain != new_plain || leaked {
                     sync_bru_vars(doc, &new_plain);

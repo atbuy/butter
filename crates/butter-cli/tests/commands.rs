@@ -117,6 +117,19 @@ fn new_makes_an_empty_collection() {
     let config = std::fs::read_to_string(legacy.join("bruno.json")).unwrap();
     assert!(config.contains("\"name\": \"Old API\""), "{config}");
 
+    let portable = dir.path().join("portable");
+    let output = butter(&[
+        "new",
+        portable.to_str().unwrap(),
+        "--format",
+        "opencollection",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(portable.join("opencollection.yml")).unwrap(),
+        "opencollection: 1.0.0\n\ninfo:\n  name: portable\n"
+    );
+
     // A folder with files in it is left alone.
     let output = butter(&["new", root.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(2));

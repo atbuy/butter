@@ -52,7 +52,7 @@ enum Command {
     #[command(after_long_help = IMPORT_EXAMPLES)]
     Import(ImportArgs),
 
-    /// Convert a collection between Butter's format and .bru files
+    /// Convert a collection between Butter's format, .bru files and OpenCollection
     #[command(after_long_help = CONVERT_EXAMPLES)]
     Convert(ConvertArgs),
 
@@ -137,6 +137,7 @@ Examples:
   butter new my-api
   butter new apis/shop --name \"Shop API\"
   butter new legacy --format bru
+  butter new portable --format opencollection
 
 Exit codes:
   0  the collection was made
@@ -264,14 +265,23 @@ const CONVERT_EXAMPLES: &str = "\
 Examples:
   butter convert apis/shop --to butter
   butter convert apis/shop --to bru --dry-run
+  butter convert apis/shop --to opencollection
   butter convert apis/shop --to butter --into apis/shop-butter
+
+Formats:
+  butter          Butter's own .butter files (TOML), with scripts in .js
+                  and .py files beside them
+  bru             .bru files
+  opencollection  OpenCollection .yml files (YAML), an open format other
+                  API clients read too
 
 What changes:
   Every request, folder, collection and environment file is written in the
-  other format, in the same folder under the same name, and the old file is
+  new format, in the same folder under the same name, and the old file is
   removed, so the change reads file by file in Git. Scripts move between
-  .bru blocks and the .js files beside .butter files. Secret values stay in
-  the secret store, and .butter/local.json and other files are left alone.
+  the files' own blocks and the .js files beside .butter files. Secret
+  values stay in the secret store, and .butter/local.json and other files
+  are left alone.
 
 Into a new folder:
   With --into the collection is written to a new folder instead, its other
@@ -283,11 +293,11 @@ Nothing lost unseen:
   given.
 
 The report:
-  not carried over  something the other format can't hold, such as blocks
+  not carried over  something the new format can't hold, such as blocks
                     or keys Butter doesn't read
   changed           carried over in another form, such as comments dropped
   left out          not used, such as settings for an auth not chosen
-  kept, not used    kept in its own file, but not used in the other format,
+  kept, not used    kept in its own file, but not used in the new format,
                     such as Python scripts beside .bru files
 
 Exit codes:
@@ -329,14 +339,17 @@ Examples:
   butter export apis/shop/orders --to collection --out orders.json
   butter export apis/shop --to workspace --out - > shop.yaml
   butter export apis/shop --to bru --out ../shop-bru --include-secrets
+  butter export apis/shop/orders --to opencollection --out ../orders
 
 Formats:
-  bru         .bru files, in a new or empty folder
-  workspace   a workspace export, version 5 (YAML)
-  collection  a collection file, format 2.1 (JSON), with a file for each
-              environment beside it, named like shop.local.environment.json
-  openapi     an OpenAPI 3.1 description: YAML, or JSON when the file
-              name ends in .json
+  bru             .bru files, in a new or empty folder
+  opencollection  OpenCollection .yml files, in a new or empty folder
+  workspace       a workspace export, version 5 (YAML)
+  collection      a collection file, format 2.1 (JSON), with a file for
+                  each environment beside it, named like
+                  shop.local.environment.json
+  openapi         an OpenAPI 3.1 description: YAML, or JSON when the file
+                  name ends in .json
 
 A folder:
   Give a folder inside the collection to export only what it holds. It goes
@@ -346,7 +359,8 @@ A folder:
 Secrets:
   Secret values are left out: their variables are written empty, to fill
   in. With --include-secrets they are written into the file as plain text,
-  or, for .bru files, copied to the new collection's secret store.
+  or, for .bru and OpenCollection files, copied to the new collection's
+  secret store.
 
 The report:
   not exported    something the format can't hold, such as scripts in an
@@ -371,7 +385,7 @@ struct ExportArgs {
     #[arg(long, value_enum, value_name = "FORMAT")]
     to: ExportFormat,
 
-    /// The file to write, `-` for standard output, or for .bru a new or empty folder
+    /// The file to write, `-` for standard output, or for .bru and OpenCollection files a new or empty folder
     #[arg(long, value_name = "PATH")]
     out: PathBuf,
 
@@ -392,6 +406,9 @@ struct ExportArgs {
 enum ExportFormat {
     /// .bru files, in a folder
     Bru,
+    /// OpenCollection files, in a folder
+    #[value(name = "opencollection")]
+    Opencollection,
     /// A workspace export, version 5 (YAML)
     Workspace,
     /// A collection file, format 2.1 (JSON)
@@ -410,6 +427,19 @@ enum FileFormat {
     Butter,
     /// `.bru` files
     Bru,
+    /// OpenCollection `.yml` files (YAML)
+    #[value(name = "opencollection")]
+    OpenCollection,
+}
+
+impl FileFormat {
+    fn kind(self) -> butter_core::collection::Format {
+        match self {
+            FileFormat::Butter => butter_core::collection::Format::Butter,
+            FileFormat::Bru => butter_core::collection::Format::Bru,
+            FileFormat::OpenCollection => butter_core::collection::Format::OpenCollection,
+        }
+    }
 }
 
 /// `butter new`.
@@ -419,10 +449,7 @@ fn new(args: &NewArgs) -> Outcome {
         path.file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned())
     });
-    let format = match args.format {
-        FileFormat::Butter => butter_core::collection::Format::Butter,
-        FileFormat::Bru => butter_core::collection::Format::Bru,
-    };
+    let format = args.format.kind();
     match butter_core::collection::Collection::create(&path, &name, format) {
         Ok(()) => {
             println!(

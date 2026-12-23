@@ -270,3 +270,38 @@ fn what_isnt_a_collection_folder_is_refused() {
     assert_eq!(out.status.code(), Some(2));
     assert!(!dir.path().join("x.yaml").exists());
 }
+
+#[test]
+fn opencollection_files_go_to_a_new_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    shop(dir.path());
+    let out = butter(
+        dir.path(),
+        &[
+            "export",
+            "shop/orders",
+            "--to",
+            "opencollection",
+            "--out",
+            "orders",
+        ],
+    );
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
+    assert!(
+        stdout.starts_with(
+            "Exported orders/ of “Shop API” to OpenCollection files in orders: 3 requests in 1 folder\n"
+        ),
+        "{stdout}"
+    );
+    let root = dir.path().join("orders");
+    assert!(root.join("opencollection.yml").is_file());
+    let piped = butter(
+        dir.path(),
+        &["export", "shop", "--to", "opencollection", "--out", "-"],
+    );
+    assert_eq!(
+        text(&piped.stderr),
+        "error: OpenCollection files are written into a folder: give --out DIR\n"
+    );
+}

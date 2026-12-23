@@ -6,6 +6,11 @@
 //! included, stays exactly as it was, so saving gives the smallest diff Git
 //! can show.
 //!
+//! OpenCollection YAML files get the same through
+//! [`crate::yaml::Document::update`]: the request as read and as edited are
+//! each written out as values, and only where those differ does the file
+//! change.
+//!
 //! What a request file doesn't hold is left alone: its position, changed by
 //! moving it in the tree. A `.butter` request's scripts are written to their
 //! own files beside it when it is saved.
@@ -26,6 +31,13 @@ impl RequestFile {
         let old = self.request();
         match &mut self.doc {
             Doc::Bru(doc) => bru(doc, &old, request),
+            Doc::Yaml(_) => {
+                let (old, new) = (
+                    super::oc_map::request_value(&old),
+                    super::oc_map::request_value(request),
+                );
+                self.edit_yaml(|doc| doc.update(&[] as &[&str], &old, &new));
+            }
             Doc::Butter(file) => {
                 butter_file(file, &old, request);
                 self.scripts = Some(super::request_file::scripts_of(

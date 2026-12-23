@@ -1,0 +1,8 @@
+name: local
+variables:
+  - name: baseUrl
+    value: http://localhost:8080
+  - name: username
+    value: ada
+  - name: password
+    value: dev-pass

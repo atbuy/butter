@@ -4,7 +4,7 @@
 //!
 //! Scripts are saved too: in `.butter` collections to their files beside the
 //! settings file (`collection.pre.js`, `folder.test.js`, …), in `.bru` files
-//! as blocks.
+//! as blocks, and in OpenCollection files under `request.scripts`.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +12,7 @@ use toml_edit::DocumentMut;
 
 use super::apply::{auth_mode, bru_auth, copy_parts, insert_bru_block, sync_pairs, sync_text};
 use super::request_file::{Doc, RequestFile};
-use super::{Collection, FileError, Format, bru_map, butter_map};
+use super::{Collection, FileError, Format, bru_map, butter_map, oc_map};
 use crate::bru::{Block, Document};
 use crate::butter;
 use crate::model::{Auth, Defaults};
@@ -99,6 +99,7 @@ impl SettingsFile {
         let default_auth = self.default_auth();
         match &self.file.doc {
             Doc::Bru(doc) => bru_map::defaults(doc, auth_mode(&default_auth)),
+            Doc::Yaml(doc) => oc_map::defaults(doc, &mut oc_map::Reader::new(), default_auth),
             Doc::Butter(_) => {
                 let mut defaults = match self.file.butter_parsed() {
                     Some(parsed) => {
@@ -136,6 +137,20 @@ impl SettingsFile {
         let is_collection = self.is_collection();
         match &mut self.file.doc {
             Doc::Bru(doc) => bru(doc, &old, defaults),
+            Doc::Yaml(_) => {
+                // Only the settings differ between the two; the name and
+                // position written here are the same placeholder in both.
+                let value = |d: &Defaults| {
+                    if is_collection {
+                        oc_map::collection_value("", d)
+                    } else {
+                        oc_map::folder_value("", None, d)
+                    }
+                };
+                let (old, new) = (value(&old), value(defaults));
+                self.file
+                    .edit_yaml(|doc| doc.update(&[] as &[&str], &old, &new));
+            }
             Doc::Butter(file) => {
                 let doc = file.document_mut();
                 let text = if is_collection {
@@ -214,6 +229,14 @@ pub(super) fn new_folder_file(format: Format, name: &str, seq: Option<u32>) -> S
             doc.push_block(meta);
             doc.to_string()
         }
+        Format::OpenCollection => oc_map::text(&oc_map::folder_value(
+            name,
+            seq,
+            &Defaults {
+                auth: Auth::Inherit,
+                ..Defaults::default()
+            },
+        )),
     }
 }
 

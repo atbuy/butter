@@ -1,10 +1,11 @@
-//! Converting a collection between Butter's format and `.bru`, on purpose
-//! only: [`Collection::convert`] works out every file of the other format
-//! and what can't go into it, and [`Conversion::apply`] writes them.
+//! Converting a collection between Butter's format, `.bru` and OpenCollection
+//! YAML, on purpose only: [`Collection::convert`] works out every file of the
+//! other format and what can't go into it, and [`Conversion::apply`] writes
+//! them.
 //!
 //! Every file keeps its folder and its name, only its extension changes, so
-//! the change reads file by file. Scripts move between `.bru` blocks and the
-//! files beside `.butter` files. Secret values stay in the secret store: in
+//! the change reads file by file. Scripts move between `.bru` blocks,
+//! OpenCollection's `scripts` lists and the files beside `.butter` files. Secret values stay in the secret store: in
 //! place nothing about them changes, and into a new folder they are copied
 //! to the new folder's store. Other files of the collection, such as
 //! `.butter/local.json`, are left as they are, or copied along.
@@ -21,8 +22,8 @@ use std::path::{Path, PathBuf};
 use super::request_file::{RequestFile, write_atomically};
 use super::settings_file::new_folder_file;
 use super::{
-    CONFIG_FILE, Collection, EnvironmentFile, Folder, Format, Node, Problem, SettingsFile, bru_map,
-    butter_map, default_ignore, read_bru_config,
+    CONFIG_FILE, Collection, EnvironmentFile, Folder, Format, Node, OPEN_COLLECTION_FILE, Problem,
+    SettingsFile, bru_map, butter_map, default_ignore, oc_map, read_bru_config,
 };
 use crate::bru::Document;
 use crate::butter::{self, normalize};
@@ -33,7 +34,7 @@ use crate::secrets::{LOCAL_DIR, SECRETS_FILE, SecretError, SecretStore};
 
 /// Script files beside `.butter` files, by the field they fill.
 const JS_SCRIPTS: [&str; 3] = ["pre.js", "post.js", "test.js"];
-/// Python scripts beside `.butter` files, which `.bru` files can't hold.
+/// Python scripts beside `.butter` files, which the other formats can't hold.
 const PY_SCRIPTS: [&str; 3] = ["pre.py", "post.py", "test.py"];
 
 /// What [`Collection::convert`] worked out: the files to write, the files
@@ -159,6 +160,7 @@ pub fn format_name(format: Format) -> &'static str {
     match format {
         Format::Butter => "Butter's format",
         Format::Bru => ".bru files",
+        Format::OpenCollection => "OpenCollection",
     }
 }
 
@@ -323,6 +325,11 @@ impl Collection {
                 let mut reader = butter_map::Reader::new(doc.raw());
                 butter_map::config(&doc, &mut reader).1
             }
+            Format::OpenCollection => {
+                let text = fs::read_to_string(self.root.join(OPEN_COLLECTION_FILE)).ok()?;
+                let doc = oc_map::parse(&text).ok()?;
+                oc_map::config(&doc, &mut oc_map::Reader::new()).1
+            }
         }
     }
 
@@ -397,7 +404,10 @@ impl Planner<'_> {
             {
                 self.report.add(
                     Level::Inactive,
-                    ".bru files can't hold Python scripts: they stay in their files beside it.",
+                    format!(
+                        "{} can't hold Python scripts: they stay in their files beside it.",
+                        capitalized(format_name(self.to))
+                    ),
                     at,
                 );
             }
@@ -438,6 +448,11 @@ impl Planner<'_> {
                 self.check_butter(&file, Kind::Collection);
                 self.scripts_beside(Path::new(""), "collection", &at);
             }
+            Format::OpenCollection => {
+                let file = PathBuf::from(OPEN_COLLECTION_FILE);
+                self.replace(file.clone());
+                self.check_yaml(&file, Kind::Collection);
+            }
         }
         match self.to {
             Format::Butter => {
@@ -470,6 +485,27 @@ impl Planner<'_> {
                     self.check_settings_back(&text, Kind::Collection, defaults, &at);
                     self.files.push((path, text));
                 }
+            }
+            Format::OpenCollection => {
+                let mut value = oc_map::collection_value(&collection.name, defaults);
+                // The format has no ignore list of its own: programs keep
+                // theirs under `extensions`, as Butter does here.
+                if let (Some(ignore), crate::yaml::Value::Map(entries)) = (&ignore, &mut value) {
+                    let list = ignore
+                        .iter()
+                        .map(|p| crate::yaml::Value::str(p.as_str()))
+                        .collect();
+                    entries.push((
+                        "extensions".to_owned(),
+                        crate::yaml::Value::map([(
+                            "butter",
+                            crate::yaml::Value::map([("ignore", crate::yaml::Value::Seq(list))]),
+                        )]),
+                    ));
+                }
+                let text = oc_map::text(&value);
+                self.check_settings_back(&text, Kind::Collection, defaults, &at);
+                self.files.push((PathBuf::from(OPEN_COLLECTION_FILE), text));
             }
         }
     }
@@ -521,6 +557,7 @@ impl Planner<'_> {
             match self.from() {
                 Format::Bru => self.check_bru(&from_file, Kind::Settings),
                 Format::Butter => self.check_butter(&from_file, Kind::Folder),
+                Format::OpenCollection => self.check_yaml(&from_file, Kind::Folder),
             }
         }
         self.scripts_beside(&folder.path, "folder", &at);
@@ -538,6 +575,11 @@ impl Planner<'_> {
                 let start = new_folder_file(Format::Bru, &folder.name, folder.seq);
                 self.bru_settings(&path, &folder.path, &start, &folder.defaults)
             }
+            Format::OpenCollection => oc_map::text(&oc_map::folder_value(
+                &folder.name,
+                folder.seq,
+                &folder.defaults,
+            )),
         };
         self.check_folder_back(&text, folder, &at);
         self.files.push((path, text));
@@ -561,6 +603,7 @@ impl Planner<'_> {
         match self.from() {
             Format::Bru => self.check_bru(path, Kind::Request),
             Format::Butter => self.check_butter(path, Kind::Request),
+            Format::OpenCollection => self.check_yaml(path, Kind::Request),
         }
         let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let stem = path
@@ -590,6 +633,9 @@ impl Planner<'_> {
             Format::Bru => Document::parse(&text)
                 .ok()
                 .map(|doc| bru_map::request(&doc, &stem)),
+            Format::OpenCollection => oc_map::parse(&text)
+                .ok()
+                .map(|doc| oc_map::request(&doc, &mut oc_map::Reader::new(), &stem)),
         };
         match back {
             Some(back) => {
@@ -620,6 +666,7 @@ impl Planner<'_> {
             match self.from() {
                 Format::Bru => self.check_bru(&old, Kind::Environment),
                 Format::Butter => self.check_butter(&old, Kind::Environment),
+                Format::OpenCollection => self.check_yaml(&old, Kind::Environment),
             }
             let path = old.with_extension(self.to.extension());
             let text = environment_text(self.to, &self.root().join(&path), environment);
@@ -670,6 +717,9 @@ impl Planner<'_> {
                 butter_map::folder_meta(&doc, &mut reader)
             }),
             Format::Bru => Document::parse(text).ok().map(|d| bru_map::folder_meta(&d)),
+            Format::OpenCollection => oc_map::parse(text)
+                .ok()
+                .map(|d| oc_map::folder_meta(&d, &mut oc_map::Reader::new())),
         };
         if let Some((name, seq)) = meta {
             let name = name.filter(|n| !n.trim().is_empty());
@@ -771,11 +821,12 @@ impl Planner<'_> {
         let (text, _) = normalize(&text);
         let at = place(path);
         if has_comment(&text) {
-            self.report.add(
-                Level::Changed,
-                "Comments aren't carried over: .bru files have no place for them.",
-                &at,
-            );
+            let message = if self.to == Format::Bru {
+                "Comments aren't carried over: .bru files have no place for them."
+            } else {
+                "Comments aren't carried over."
+            };
+            self.report.add(Level::Changed, message, &at);
         }
         let Ok(doc) = toml_edit::Document::parse(text) else {
             return;
@@ -823,6 +874,98 @@ impl Planner<'_> {
             );
         }
     }
+}
+
+impl Planner<'_> {
+    /// Notes what an OpenCollection file has that the model doesn't: keys
+    /// Butter doesn't read, the settings of another auth or body than the
+    /// one used, and comments.
+    fn check_yaml(&mut self, path: &Path, kind: Kind) {
+        let Ok(text) = fs::read_to_string(self.root().join(path)) else {
+            return;
+        };
+        let Ok(doc) = oc_map::parse(&text) else {
+            return;
+        };
+        let at = place(path);
+        if text.lines().any(|l| l.trim_start().starts_with('#')) || text.contains(" #") {
+            self.report
+                .add(Level::Changed, "Comments aren't carried over.", &at);
+        }
+        let known: &[&str] = match kind {
+            Kind::Request => &["info", "http", "graphql", "runtime", "settings", "docs"],
+            Kind::Folder | Kind::Settings => &["info", "request", "docs"],
+            Kind::Collection => &[
+                "opencollection",
+                "info",
+                "request",
+                "docs",
+                "bundled",
+                "extensions",
+            ],
+            Kind::Environment => &["name", "variables"],
+        };
+        let mut unknown: Vec<String> = doc
+            .root()
+            .entries()
+            .map(|(k, _)| k)
+            .filter(|k| !known.contains(k))
+            .map(str::to_owned)
+            .collect();
+        // Within what Butter reads, the parts it doesn't.
+        let inner: &[(&[&str], &[&str])] = match kind {
+            Kind::Request => &[
+                (&["info"], &["name", "type", "seq", "tags"]),
+                (
+                    &["http"],
+                    &["method", "url", "headers", "params", "body", "auth"],
+                ),
+                (
+                    &["graphql"],
+                    &["method", "url", "headers", "params", "body", "auth"],
+                ),
+                (
+                    &["runtime"],
+                    &["variables", "scripts", "assertions", "actions", "auth"],
+                ),
+            ],
+            Kind::Folder | Kind::Settings | Kind::Collection => &[
+                (&["info"], &["name", "type", "seq", "tags", "version"]),
+                (
+                    &["request"],
+                    &["headers", "auth", "variables", "actions", "scripts"],
+                ),
+            ],
+            Kind::Environment => &[],
+        };
+        for (path, keys) in inner {
+            if let Some(node) = doc.get(*path) {
+                for (key, _) in node.entries() {
+                    if !keys.contains(&key) {
+                        unknown.push(format!("{}.{key}", path.join(".")));
+                    }
+                }
+            }
+        }
+        if !unknown.is_empty() {
+            self.report.add(
+                Level::Lost,
+                format!(
+                    "Settings Butter doesn't read aren't carried over: {}.",
+                    unknown.join(", ")
+                ),
+                &at,
+            );
+        }
+    }
+}
+
+/// `text` with its first letter capitalized, to start a sentence.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_default(|c| c.to_uppercase().chain(chars).collect())
 }
 
 /// What a file is, for the blocks or keys it can have.
@@ -948,6 +1091,7 @@ pub(super) fn request_text(
             file.set_request(request);
             file.doc.to_string()
         }
+        Format::OpenCollection => oc_map::text(&oc_map::request_value(request)),
     })
 }
 
@@ -961,6 +1105,7 @@ fn environment_text(format: Format, path: &Path, environment: &Environment) -> S
             }
             Err(_) => String::new(),
         },
+        Format::OpenCollection => oc_map::text(&oc_map::environment_value(environment)),
     }
 }
 
@@ -972,6 +1117,11 @@ fn read_environment(format: Format, text: &str, name: &str) -> Option<Environmen
             Some(butter_map::environment(&doc, &mut reader, name))
         }
         Format::Bru => Some(bru_map::environment(&Document::parse(text).ok()?, name)),
+        Format::OpenCollection => Some(oc_map::environment(
+            &oc_map::parse(text).ok()?,
+            &mut oc_map::Reader::new(),
+            name,
+        )),
     }
 }
 
@@ -993,6 +1143,15 @@ fn read_settings(format: Format, text: &str, kind: Kind) -> Option<Defaults> {
         Format::Bru => Some(bru_map::defaults(
             &Document::parse(text).ok()?,
             if collection { "none" } else { "inherit" },
+        )),
+        Format::OpenCollection => Some(oc_map::defaults(
+            &oc_map::parse(text).ok()?,
+            &mut oc_map::Reader::new(),
+            if collection {
+                Auth::None
+            } else {
+                Auth::Inherit
+            },
         )),
     }
     .map(|mut d| {

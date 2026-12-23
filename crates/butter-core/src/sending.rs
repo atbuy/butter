@@ -521,6 +521,38 @@ impl Send<'_> {
                     }
                 }
             }
+            Format::OpenCollection => {
+                let file = level.yaml_file();
+                // Where each script's code starts, from the file as saved.
+                let document = fs::read_to_string(root.join(&file))
+                    .ok()
+                    .and_then(|text| crate::yaml::Document::parse(&text).ok());
+                let parent = if matches!(level, Level::Request(..)) {
+                    "runtime"
+                } else {
+                    "request"
+                };
+                let kinds = ["before-request", "after-response", "tests"];
+                for (i, (text, kind)) in texts.into_iter().zip(kinds).enumerate() {
+                    if let Some(source) = text.filter(|t| !t.trim().is_empty()) {
+                        let line = document
+                            .as_ref()
+                            .and_then(|d| d.get(&[parent, "scripts"]))
+                            .and_then(|scripts| {
+                                scripts.items().find(|s| {
+                                    s.get("type").and_then(crate::yaml::Node::as_str) == Some(kind)
+                                })
+                            })
+                            .and_then(|s| s.get("code"))
+                            .map_or(1, |code| u32::try_from(code.text_line()).unwrap_or(1));
+                        out[i] = Some(Script {
+                            source: source.clone(),
+                            file: file.clone(),
+                            line,
+                        });
+                    }
+                }
+            }
             Format::Bru => {
                 let file = level.bru_file();
                 // The line each block starts on, from the file as saved.
@@ -717,6 +749,22 @@ impl Send<'_> {
                 // One pair a line, from the block's first line.
                 (0..count)
                     .map(|i| first.and_then(|f| at(f + u32::try_from(i).unwrap_or(0))))
+                    .collect()
+            }
+            Format::OpenCollection => {
+                // Each assertion is an item of `runtime.assertions`.
+                let lines: Vec<u32> = crate::yaml::Document::parse(&text)
+                    .ok()
+                    .and_then(|d| {
+                        d.get(&["runtime", "assertions"]).map(|a| {
+                            a.items()
+                                .map(|i| u32::try_from(i.line()).unwrap_or(u32::MAX))
+                                .collect()
+                        })
+                    })
+                    .unwrap_or_default();
+                (0..count)
+                    .map(|i| lines.get(i).copied().and_then(at))
                     .collect()
             }
             Format::Butter => {
@@ -940,6 +988,17 @@ impl Level<'_> {
     fn bru_file(&self) -> PathBuf {
         match self {
             Level::Defaults(dir, stem, _) => dir.join(format!("{stem}.bru")),
+            Level::Request(path, _) => path.to_path_buf(),
+        }
+    }
+
+    /// The OpenCollection file holding this level.
+    fn yaml_file(&self) -> PathBuf {
+        match self {
+            Level::Defaults(dir, stem, _) if *stem == "collection" => {
+                dir.join(crate::collection::OPEN_COLLECTION_FILE)
+            }
+            Level::Defaults(dir, _, _) => dir.join(Format::OpenCollection.folder_file()),
             Level::Request(path, _) => path.to_path_buf(),
         }
     }

@@ -1,13 +1,13 @@
 //! Editing one request file and saving only what changed.
 //!
-//! Both formats are supported; which one a file uses comes from its extension.
+//! Every format is supported; which one a file uses comes from its extension.
 
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use super::{bru_map, butter_map};
+use super::{bru_map, butter_map, oc_map};
 use crate::bru::{Block, Document};
 use crate::butter::TomlFile;
 use crate::model::{Method, Request};
@@ -25,13 +25,21 @@ pub enum FileError {
         line: usize,
         message: String,
     },
+    /// The file can't be changed safely, so edits to it weren't made: it
+    /// uses YAML Butter can't edit without risking its meaning.
+    ReadOnly {
+        path: PathBuf,
+        reason: String,
+    },
 }
 
 impl FileError {
     /// The file the error is about.
     pub fn path(&self) -> &Path {
         match self {
-            FileError::Io { path, .. } | FileError::Parse { path, .. } => path,
+            FileError::Io { path, .. }
+            | FileError::Parse { path, .. }
+            | FileError::ReadOnly { path, .. } => path,
         }
     }
 }
@@ -45,6 +53,9 @@ impl fmt::Display for FileError {
                 line,
                 message,
             } => write!(f, "{}:{line}: {message}", path.display()),
+            FileError::ReadOnly { path, reason } => {
+                write!(f, "{}: can't be changed safely: {reason}", path.display())
+            }
         }
     }
 }
@@ -53,7 +64,7 @@ impl std::error::Error for FileError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             FileError::Io { source, .. } => Some(source),
-            FileError::Parse { .. } => None,
+            FileError::Parse { .. } | FileError::ReadOnly { .. } => None,
         }
     }
 }
@@ -70,6 +81,8 @@ pub struct RequestFile {
     /// A `.butter` file's scripts to write beside it when saving, in the
     /// order of [`SCRIPT_SUFFIXES`]. `None` leaves them as they are.
     pub(super) scripts: Option<[Option<String>; 6]>,
+    /// Why an edit to a YAML file couldn't be made; saving reports it.
+    pub(super) edit_error: Option<String>,
 }
 
 /// The files beside a `.butter` file that hold its scripts: JavaScript, then
@@ -108,6 +121,7 @@ pub(super) fn split_scripts(
 pub(super) enum Doc {
     Bru(Document),
     Butter(TomlFile),
+    Yaml(crate::yaml::Document),
 }
 
 impl fmt::Display for Doc {
@@ -115,13 +129,14 @@ impl fmt::Display for Doc {
         match self {
             Doc::Bru(doc) => doc.fmt(f),
             Doc::Butter(doc) => doc.fmt(f),
+            Doc::Yaml(doc) => doc.fmt(f),
         }
     }
 }
 
 impl RequestFile {
-    /// Reads and parses a request file: a `.bru` file as `.bru`, anything
-    /// else as a `.butter` file.
+    /// Reads and parses a request file: a `.bru` file as `.bru`, a `.yml`
+    /// file as OpenCollection YAML, anything else as a `.butter` file.
     ///
     /// # Errors
     ///
@@ -143,8 +158,14 @@ impl RequestFile {
             line,
             message: message.to_owned(),
         };
-        let doc = if path.extension().is_some_and(|e| e == "bru") {
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        let doc = if extension == "bru" {
             Doc::Bru(Document::parse(text).map_err(|e| parse_error(e.line(), e.message()))?)
+        } else if matches!(extension, "yml" | "yaml") {
+            Doc::Yaml(oc_map::parse(text).map_err(|e| parse_error(e.line(), e.message()))?)
         } else {
             Doc::Butter(TomlFile::parse(text).map_err(|e| parse_error(e.line(), e.message()))?)
         };
@@ -153,7 +174,35 @@ impl RequestFile {
             doc,
             saved: text.to_owned(),
             scripts: None,
+            edit_error: None,
         })
+    }
+
+    /// Why the file can't be edited, when it uses YAML Butter can't change
+    /// without risking its meaning, such as anchors. It can still be read
+    /// and sent.
+    pub fn read_only(&self) -> Option<&str> {
+        match &self.doc {
+            Doc::Yaml(doc) => doc.read_only(),
+            Doc::Bru(_) | Doc::Butter(_) => None,
+        }
+    }
+
+    /// Makes an edit to a YAML file, keeping the first reason one couldn't
+    /// be made for [`RequestFile::save`] to report.
+    pub(super) fn edit_yaml(
+        &mut self,
+        edit: impl FnOnce(&mut crate::yaml::Document) -> Result<(), crate::yaml::EditError>,
+    ) {
+        if let Doc::Yaml(doc) = &mut self.doc
+            && let Err(err) = edit(doc)
+            && self.edit_error.is_none()
+        {
+            self.edit_error = Some(match err {
+                crate::yaml::EditError::ReadOnly(reason)
+                | crate::yaml::EditError::Broken(reason) => reason,
+            });
+        }
     }
 
     /// The parsed `.butter` file read as a document, for the readers in
@@ -162,7 +211,7 @@ impl RequestFile {
     pub(super) fn butter_parsed(&self) -> Option<toml_edit::Document<String>> {
         match &self.doc {
             Doc::Butter(file) => toml_edit::Document::parse(file.document().to_string()).ok(),
-            Doc::Bru(_) => None,
+            Doc::Bru(_) | Doc::Yaml(_) => None,
         }
     }
 
@@ -172,8 +221,15 @@ impl RequestFile {
     }
 
     /// The file's text as it stands, unsaved edits included.
-    pub(super) fn text(&self) -> String {
-        self.doc.to_string()
+    /// The text with the edits made, or why they couldn't be made.
+    pub(super) fn text(&self) -> Result<String, FileError> {
+        match &self.edit_error {
+            Some(reason) => Err(FileError::ReadOnly {
+                path: self.path.clone(),
+                reason: reason.clone(),
+            }),
+            None => Ok(self.doc.to_string()),
+        }
     }
 
     /// The request as it currently stands, including unsaved edits. A
@@ -185,6 +241,7 @@ impl RequestFile {
             .map_or_default(|s| s.to_string_lossy().into_owned());
         match &self.doc {
             Doc::Bru(doc) => bru_map::request(doc, &stem),
+            Doc::Yaml(doc) => oc_map::request(doc, &mut oc_map::Reader::new(), &stem),
             Doc::Butter(file) => {
                 let text = file.document().to_string();
                 // A document always prints as valid TOML, so this can't
@@ -232,7 +289,7 @@ impl RequestFile {
     pub fn bru(&mut self) -> Option<&mut Document> {
         match &mut self.doc {
             Doc::Bru(doc) => Some(doc),
-            Doc::Butter(_) => None,
+            Doc::Butter(_) | Doc::Yaml(_) => None,
         }
     }
 
@@ -240,7 +297,7 @@ impl RequestFile {
     pub fn butter(&mut self) -> Option<&mut TomlFile> {
         match &mut self.doc {
             Doc::Butter(doc) => Some(doc),
-            Doc::Bru(_) => None,
+            Doc::Bru(_) | Doc::Yaml(_) => None,
         }
     }
 
@@ -254,6 +311,7 @@ impl RequestFile {
         match &mut self.doc {
             Doc::Bru(_) => self.meta().set("name", name),
             Doc::Butter(file) => file.set("name", name),
+            Doc::Yaml(_) => self.edit_yaml(|doc| doc.set(&["info", "name"], name)),
         }
     }
 
@@ -262,6 +320,7 @@ impl RequestFile {
         match &mut self.doc {
             Doc::Bru(_) => self.meta().set("seq", &seq.to_string()),
             Doc::Butter(file) => file.set("order", i64::from(seq)),
+            Doc::Yaml(_) => self.edit_yaml(|doc| doc.set(&["info", "seq"], seq)),
         }
     }
 
@@ -273,6 +332,10 @@ impl RequestFile {
                 self.dict(&name).set("url", url);
             }
             Doc::Butter(file) => file.set("url", url),
+            Doc::Yaml(doc) => {
+                let block = yaml_block(doc);
+                self.edit_yaml(|doc| doc.set(&[block, "url"], url));
+            }
         }
     }
 
@@ -287,6 +350,10 @@ impl RequestFile {
                 }
             }
             Doc::Butter(file) => file.set("method", method.as_str()),
+            Doc::Yaml(doc) => {
+                let block = yaml_block(doc);
+                self.edit_yaml(|doc| doc.set(&[block, "method"], method.as_str()));
+            }
         }
     }
 
@@ -299,6 +366,12 @@ impl RequestFile {
     ///
     /// Returns an error when the file or a script can't be written.
     pub fn save(&mut self) -> Result<(), FileError> {
+        if let Some(reason) = self.edit_error.take() {
+            return Err(FileError::ReadOnly {
+                path: self.path.clone(),
+                reason,
+            });
+        }
         let text = self.doc.to_string();
         if text != self.saved {
             write_atomically(&self.path, &text).map_err(|source| FileError::Io {
@@ -342,6 +415,18 @@ impl RequestFile {
         doc.block_mut(name)
             .and_then(Block::as_dict_mut)
             .expect("the block exists and was created as a dictionary")
+    }
+}
+
+/// The mapping of a YAML request that holds its method and URL: `graphql`
+/// for a GraphQL request, `http` otherwise.
+fn yaml_block(doc: &crate::yaml::Document) -> &'static str {
+    match doc
+        .get(&["info", "type"])
+        .and_then(crate::yaml::Node::as_str)
+    {
+        Some("graphql") => "graphql",
+        _ => "http",
     }
 }
 

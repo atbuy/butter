@@ -1,7 +1,8 @@
 //! Collections: a folder of requests, sub-folders and environments.
 //!
-//! Two formats are read: Butter's own `.butter` files (a folder with a
-//! `collection.butter`) and `.bru` files (a folder with a `bruno.json`). Both
+//! Three formats are read: Butter's own `.butter` files (a folder with a
+//! `collection.butter`), `.bru` files (a folder with a `bruno.json`) and
+//! OpenCollection YAML files (a folder with an `opencollection.yml`). All
 //! give the same model, so nothing above this module cares which it is.
 //!
 //! [`Collection::open`] reads a whole collection folder. A file that can't be
@@ -17,6 +18,7 @@ mod convert;
 mod edit;
 mod env_file;
 mod environments;
+pub(crate) mod oc_map;
 pub(crate) mod request_file;
 mod settings_file;
 mod sync;
@@ -77,11 +79,11 @@ pub fn parse_tags(text: &str) -> Vec<String> {
 ///
 /// # Errors
 ///
-/// Returns why `text` can't be read.
+/// Returns why `text` can't be read, or can't be changed safely.
 pub fn write_request(path: &Path, text: &str, request: &Request) -> Result<String, FileError> {
     let mut file = RequestFile::unsaved(path.to_path_buf(), text)?;
     file.set_request(request);
-    Ok(file.text())
+    file.text()
 }
 
 /// The text of the environment file at `path` once `change` is made to its
@@ -133,6 +135,9 @@ use crate::secrets::LOCAL_DIR;
 
 /// The file that marks a folder as a `.bru` collection.
 pub const CONFIG_FILE: &str = "bruno.json";
+/// The file that marks a folder as an OpenCollection collection, and holds
+/// its settings.
+pub const OPEN_COLLECTION_FILE: &str = "opencollection.yml";
 /// The folder that holds environments.
 const ENVIRONMENTS_DIR: &str = "environments";
 
@@ -143,6 +148,8 @@ pub enum Format {
     Butter,
     /// `.bru` files.
     Bru,
+    /// OpenCollection YAML, `.yml` files.
+    OpenCollection,
 }
 
 impl Format {
@@ -151,6 +158,7 @@ impl Format {
         match self {
             Format::Butter => "collection.butter",
             Format::Bru => CONFIG_FILE,
+            Format::OpenCollection => OPEN_COLLECTION_FILE,
         }
     }
 
@@ -159,6 +167,7 @@ impl Format {
         match self {
             Format::Butter => crate::butter::EXTENSION,
             Format::Bru => "bru",
+            Format::OpenCollection => "yml",
         }
     }
 
@@ -167,6 +176,7 @@ impl Format {
         match self {
             Format::Butter => "collection.butter",
             Format::Bru => "collection.bru",
+            Format::OpenCollection => OPEN_COLLECTION_FILE,
         }
     }
 
@@ -175,13 +185,14 @@ impl Format {
         match self {
             Format::Butter => "folder.butter",
             Format::Bru => "folder.bru",
+            Format::OpenCollection => "folder.yml",
         }
     }
 
     /// The format of the collection in `dir`, if `dir` is one. A folder with
-    /// both markers is read as a Butter collection.
+    /// more than one marker is read as a Butter collection, then as `.bru`.
     pub fn of(dir: &Path) -> Option<Self> {
-        [Format::Butter, Format::Bru]
+        [Format::Butter, Format::Bru, Format::OpenCollection]
             .into_iter()
             .find(|f| dir.join(f.marker()).is_file())
     }
@@ -202,6 +213,10 @@ pub struct Collection {
     pub environments: Vec<Environment>,
     /// Files that couldn't be loaded, or were loaded with something missing.
     pub problems: Vec<Problem>,
+    /// OpenCollection files that were read in full but can't be edited in
+    /// place, because they use YAML Butter doesn't write (such as anchors),
+    /// each with the reason. Saving one is refused and leaves it as it is.
+    pub read_only: Vec<Problem>,
 }
 
 /// An entry in the collection tree.
@@ -230,6 +245,9 @@ pub struct RequestEntry {
     /// The file's path, relative to the collection root.
     pub path: PathBuf,
     pub request: Request,
+    /// Why the file can't be edited in place, when it can't: see
+    /// [`Collection::read_only`].
+    pub read_only: Option<String>,
 }
 
 /// Something wrong with one file of a collection.
@@ -274,10 +292,11 @@ impl fmt::Display for OpenError {
         match self {
             OpenError::NotACollection { path } => write!(
                 f,
-                "{} is not a collection: it has no {} or {} file",
+                "{} is not a collection: it has no {}, {} or {} file",
                 path.display(),
                 Format::Butter.marker(),
-                Format::Bru.marker()
+                Format::Bru.marker(),
+                Format::OpenCollection.marker()
             ),
             OpenError::Io { path, source } => write!(f, "{}: {source}", path.display()),
             OpenError::Config { path, message } => write!(f, "{}: {message}", path.display()),
@@ -309,6 +328,7 @@ fn default_ignore() -> Vec<String> {
 enum Parsed {
     Bru(Document),
     Butter(toml_edit::Document<String>),
+    Yaml(crate::yaml::Document),
 }
 
 /// A collection's name, ignore list and defaults, from its collection file.
@@ -343,6 +363,7 @@ impl Collection {
             format,
             ignore: Vec::new(),
             problems: Vec::new(),
+            read_only: Vec::new(),
         };
 
         let (name, ignore, mut defaults) = match format {
@@ -355,6 +376,7 @@ impl Collection {
                 (config.name, config.ignore, defaults)
             }
             Format::Butter => loader.butter_collection()?,
+            Format::OpenCollection => loader.open_collection()?,
         };
         loader.ignore = ignore
             .unwrap_or_else(default_ignore)
@@ -371,6 +393,7 @@ impl Collection {
                 .map_or_default(|n| n.to_string_lossy().into_owned())
         });
         let problems = loader.problems;
+        let read_only = loader.read_only;
         Ok(Self {
             root,
             format,
@@ -379,6 +402,7 @@ impl Collection {
             items,
             environments,
             problems,
+            read_only,
         })
     }
 
@@ -451,6 +475,7 @@ struct Loader<'a> {
     format: Format,
     ignore: Vec<String>,
     problems: Vec<Problem>,
+    read_only: Vec<Problem>,
 }
 
 impl Loader<'_> {
@@ -505,7 +530,70 @@ impl Loader<'_> {
                     }
                 }
             }
+            Format::OpenCollection => match oc_map::parse(&text) {
+                Ok(doc) => {
+                    self.note_read_only(rel, &doc);
+                    Some(Parsed::Yaml(doc))
+                }
+                Err(err) => {
+                    self.problem(rel, Some(err.line()), err.message());
+                    None
+                }
+            },
         }
+    }
+
+    /// Notes an OpenCollection file that can't be edited in place.
+    fn note_read_only(&mut self, rel: &Path, doc: &crate::yaml::Document) {
+        if let Some(reason) = doc.read_only() {
+            self.read_only.push(Problem {
+                path: rel.to_path_buf(),
+                line: None,
+                message: reason.to_owned(),
+            });
+        }
+    }
+
+    /// Runs a reader over an OpenCollection file and records its problems.
+    fn read_yaml<T>(
+        &mut self,
+        rel: &Path,
+        doc: &crate::yaml::Document,
+        read: impl FnOnce(&crate::yaml::Document, &mut oc_map::Reader) -> T,
+    ) -> T {
+        let mut reader = oc_map::Reader::new();
+        let value = read(doc, &mut reader);
+        for (line, message) in reader.problems {
+            self.problem(rel, line, message);
+        }
+        value
+    }
+
+    /// The name, ignore list and defaults from `opencollection.yml`.
+    fn open_collection(&mut self) -> Result<Settings, OpenError> {
+        let rel = Path::new(OPEN_COLLECTION_FILE);
+        let path = self.root.join(rel);
+        let text = fs::read_to_string(&path).map_err(|source| OpenError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let doc = oc_map::parse(&text).map_err(|err| OpenError::Config {
+            path: path.clone(),
+            message: format!("line {}: {}", err.line(), err.message()),
+        })?;
+        self.note_read_only(rel, &doc);
+        let (name, ignore, version) = self.read_yaml(rel, &doc, oc_map::config);
+        if let Some(version) = version.filter(|v| oc_map::too_new(v)) {
+            return Err(OpenError::Config {
+                path,
+                message: format!(
+                    "it uses OpenCollection {version}, which needs a newer version of Butter (this one reads {})",
+                    oc_map::VERSION
+                ),
+            });
+        }
+        let defaults = self.read_yaml(rel, &doc, |d, r| oc_map::defaults(d, r, Auth::None));
+        Ok((name, ignore, defaults))
     }
 
     /// Runs a reader over a `.butter` file and records its problems.
@@ -621,6 +709,13 @@ impl Loader<'_> {
                 });
                 (name, seq, defaults)
             }
+            Some(Parsed::Yaml(doc)) => {
+                let (name, seq) = self.read_yaml(&settings_path, &doc, oc_map::folder_meta);
+                let defaults = self.read_yaml(&settings_path, &doc, |d, r| {
+                    oc_map::defaults(d, r, Auth::Inherit)
+                });
+                (name, seq, defaults)
+            }
             None => (
                 None,
                 None,
@@ -647,7 +742,12 @@ impl Loader<'_> {
         let stem = rel
             .file_stem()
             .map_or_default(|s| s.to_string_lossy().into_owned());
-        let mut request = match self.parse(rel)? {
+        let parsed = self.parse(rel)?;
+        let read_only = match &parsed {
+            Parsed::Yaml(doc) => doc.read_only().map(str::to_owned),
+            Parsed::Bru(_) | Parsed::Butter(_) => None,
+        };
+        let mut request = match parsed {
             Parsed::Bru(doc) => {
                 let request = bru_map::request(&doc, &stem);
                 if request.method.is_none() {
@@ -666,6 +766,23 @@ impl Loader<'_> {
                 }
                 request
             }
+            Parsed::Yaml(doc) => {
+                match oc_map::file_kind(&doc) {
+                    oc_map::FileKind::Request => {
+                        self.read_yaml(rel, &doc, |d, r| oc_map::request(d, r, &stem))
+                    }
+                    oc_map::FileKind::Other(kind) => {
+                        self.problem(
+                        rel,
+                        None,
+                        format!("is a {kind} request, which Butter can't open yet; it is left as it is"),
+                    );
+                        return None;
+                    }
+                    // Not a request, such as other YAML kept in the folder.
+                    oc_map::FileKind::None => return None,
+                }
+            }
         };
         if self.format == Format::Butter {
             let dir = rel.parent().unwrap_or(Path::new(""));
@@ -678,6 +795,7 @@ impl Loader<'_> {
         Some(RequestEntry {
             path: rel.to_path_buf(),
             request,
+            read_only,
         })
     }
 
@@ -745,6 +863,10 @@ impl Loader<'_> {
                 Some(Parsed::Bru(doc)) => environments.push(bru_map::environment(&doc, &name)),
                 Some(Parsed::Butter(doc)) => {
                     let env = self.read(&rel, &doc, |d, r| butter_map::environment(d, r, &name));
+                    environments.push(env);
+                }
+                Some(Parsed::Yaml(doc)) => {
+                    let env = self.read_yaml(&rel, &doc, |d, r| oc_map::environment(d, r, &name));
                     environments.push(env);
                 }
                 None => {}

@@ -10,7 +10,7 @@ use butter_core::secrets::{self, SecretStore};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
@@ -41,11 +41,22 @@ pub struct Done {
     pub warnings: Vec<String>,
 }
 
-/// The other format: the one a collection in `format` converts to.
-pub fn other(format: Format) -> Format {
+/// Every format a collection can be stored in, in the order they are
+/// offered.
+pub const FORMATS: [Format; 3] = [Format::Butter, Format::Bru, Format::OpenCollection];
+
+/// The formats a collection in `format` can convert to; the first is
+/// chosen to begin with.
+pub fn targets(format: Format) -> Vec<Format> {
+    FORMATS.into_iter().filter(|f| *f != format).collect()
+}
+
+/// A format's label in a format choice.
+pub fn format_label(format: Format) -> &'static str {
     match format {
-        Format::Butter => Format::Bru,
-        Format::Bru => Format::Butter,
+        Format::Butter => ".butter",
+        Format::Bru => ".bru",
+        Format::OpenCollection => "OpenCollection",
     }
 }
 
@@ -61,6 +72,8 @@ pub struct ConvertForm {
     /// The collection's folder: it is read again when the dialog opens, so
     /// edits saved just before are in.
     root: PathBuf,
+    /// The formats it can convert to, and the one chosen.
+    targets: Vec<Format>,
     to: Format,
     place: Place,
     /// The folder a new folder goes in.
@@ -82,8 +95,10 @@ impl ConvertForm {
         let location = root
             .parent()
             .map_or_else(|| root.clone(), Path::to_path_buf);
+        let targets = targets(from);
         let mut this = Self {
-            to: other(from),
+            to: targets[0],
+            targets,
             root,
             place: Place::Here,
             location,
@@ -124,6 +139,20 @@ impl ConvertForm {
             }
             n += 1;
         }
+    }
+
+    /// Chooses the format to convert to. A new folder chosen for the old
+    /// format is named again for the new one.
+    pub fn set_format(&mut self, to: Format, cx: &mut Context<Self>) {
+        if self.to == to {
+            return;
+        }
+        let named = matches!(&self.place, Place::NewFolder(path) if *path == self.new_folder());
+        self.to = to;
+        if named {
+            self.place = Place::NewFolder(self.new_folder());
+        }
+        self.work_out(cx);
     }
 
     fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
@@ -294,8 +323,30 @@ impl Focusable for ConvertForm {
     }
 }
 
+impl ConvertForm {
+    /// The choice of format to convert to.
+    fn render_formats(&self, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.targets.iter().position(|f| *f == self.to).unwrap_or(0);
+        RadioGroup::horizontal("format")
+            .selected_index(Some(selected))
+            .children(
+                self.targets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| Radio::new(("format", i)).label(format_label(*f))),
+            )
+            .on_change(cx.listener(|this, ix: &usize, _, cx| {
+                if let Some(to) = this.targets.get(*ix).copied() {
+                    this.set_format(to, cx);
+                }
+            }))
+            .into_any_element()
+    }
+}
+
 impl Render for ConvertForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let formats = self.render_formats(cx);
         let colors = theme::colors(cx);
         let label = |text: &'static str| {
             div()
@@ -324,6 +375,7 @@ impl Render for ConvertForm {
         v_flex()
             .gap_4()
             .track_focus(&self.focus)
+            .child(v_flex().gap_1p5().child(label("To")).child(formats))
             .child(
                 v_flex().gap_1p5().child(label("Where")).child(
                     RadioGroup::vertical("place")
@@ -398,7 +450,6 @@ pub fn open_dialog(
     cx: &mut App,
     converted: impl Fn(Done, &mut Window, &mut App) + 'static,
 ) -> Entity<ConvertForm> {
-    let to = other(from);
     let form = cx.new(|cx| ConvertForm::new(root, from, cx));
     let converted = std::rc::Rc::new(converted);
     window
@@ -427,6 +478,7 @@ pub fn open_dialog(
         } else {
             button.primary()
         };
+        let to = form.read(cx).to;
         dialog
             .title(format!("Convert to {}", format_name(to)))
             .w(px(560.0))

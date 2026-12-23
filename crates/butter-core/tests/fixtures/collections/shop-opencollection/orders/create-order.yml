@@ -1,0 +1,16 @@
+info:
+  name: Create order
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/orders"
+  body:
+    type: json
+    data: |-
+      {
+        "sku": "TPS-001",
+        "qty": 3
+      }
+  auth: inherit

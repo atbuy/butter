@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use super::edit::EditError;
 use super::{Collection, ENVIRONMENTS_DIR, Format};
 use crate::bru::{Block, Document};
+use crate::model::Environment;
 
 /// Characters an environment name can't have, as they can't be in a file
 /// name on some system the collection may be checked out on.
@@ -41,6 +42,12 @@ impl Collection {
                 let mut doc = Document::new();
                 doc.push_block(Block::dict("vars"));
                 doc.to_string()
+            }
+            Format::OpenCollection => {
+                super::oc_map::text(&super::oc_map::environment_value(&Environment {
+                    name: name.clone(),
+                    variables: Vec::new(),
+                }))
             }
         };
         let path = self.root.join(self.environment_file(&name));

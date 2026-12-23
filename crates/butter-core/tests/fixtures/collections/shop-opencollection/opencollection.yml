@@ -1,0 +1,27 @@
+opencollection: 1.0.0
+
+info:
+  name: Shop API
+
+request:
+  headers:
+    - name: Accept
+      value: application/json
+  auth:
+    type: basic
+    username: "{{username}}"
+    password: "{{password}}"
+  variables:
+    - name: apiVersion
+      value: v1
+    - name: pageSize
+      value: "50"
+docs:
+  content: The shop's public API.
+  type: text/markdown
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git

@@ -1,11 +1,11 @@
 //! Sending a collection, or one folder of it, out to other formats: `.bru`
-//! files, a workspace export (version 5), a collection file (format 2.1),
-//! and an OpenAPI 3.1 description.
+//! files, OpenCollection files, a workspace export (version 5), a
+//! collection file (format 2.1), and an OpenAPI 3.1 description.
 //!
-//! [`export`] writes the file formats as text; [`export_bru`] writes a new
-//! `.bru` collection into a folder. Either way a [`Report`] tells what the
-//! format can't hold, or holds in a different form, so nothing is left out
-//! without a note.
+//! [`export`] writes the single-file formats as text; [`export_folder`]
+//! writes a new `.bru` or OpenCollection collection into a folder. Either
+//! way a [`Report`] tells what the format can't hold, or holds in a
+//! different form, so nothing is left out without a note.
 //!
 //! A folder goes out as a collection of its own: what it holds, with the
 //! headers, auth, variables and scripts it inherits made its own, and the
@@ -13,8 +13,8 @@
 //!
 //! Secret values are left out unless asked for: their variables are there,
 //! empty, to be filled in. When asked for, they are written into the file
-//! as plain text, or, for `.bru` files, copied to the new collection's
-//! secret store.
+//! as plain text, or, for a collection in a folder, copied to the new
+//! collection's secret store.
 //!
 //! ```no_run
 //! use butter_core::collection::Collection;
@@ -52,6 +52,8 @@ use crate::secrets::SecretStore;
 pub enum Format {
     /// `.bru` files, in a folder.
     Bru,
+    /// OpenCollection YAML files, in a folder.
+    OpenCollection,
     /// A workspace export, version 5 (YAML).
     Workspace,
     /// A collection file, format 2.1 (JSON), with an environment file for
@@ -62,8 +64,9 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 4] = [
+    pub const ALL: [Format; 5] = [
         Format::Bru,
+        Format::OpenCollection,
         Format::Workspace,
         Format::Collection,
         Format::OpenApi,
@@ -73,6 +76,7 @@ impl Format {
     pub fn key(self) -> &'static str {
         match self {
             Format::Bru => "bru",
+            Format::OpenCollection => "opencollection",
             Format::Workspace => "workspace",
             Format::Collection => "collection",
             Format::OpenApi => "openapi",
@@ -83,19 +87,32 @@ impl Format {
     pub fn label(self) -> &'static str {
         match self {
             Format::Bru => ".bru files",
+            Format::OpenCollection => "OpenCollection files",
             Format::Workspace => "workspace export (version 5)",
             Format::Collection => "collection file (format 2.1)",
             Format::OpenApi => "OpenAPI 3.1 description",
         }
     }
 
-    /// The extension of the file written; `None` for `.bru`, which is a
-    /// folder.
+    /// The extension of the file written; `None` for the formats written
+    /// as a collection in a folder.
     pub fn extension(self) -> Option<&'static str> {
         match self {
-            Format::Bru => None,
+            Format::Bru | Format::OpenCollection => None,
             Format::Workspace | Format::OpenApi => Some("yaml"),
             Format::Collection => Some("json"),
+        }
+    }
+}
+
+impl Format {
+    /// The collection format it writes, for the formats written as a
+    /// collection in a folder (with [`export_folder`]).
+    pub fn collection_format(self) -> Option<FileKind> {
+        match self {
+            Format::Bru => Some(FileKind::Bru),
+            Format::OpenCollection => Some(FileKind::OpenCollection),
+            Format::Workspace | Format::Collection | Format::OpenApi => None,
         }
     }
 }
@@ -115,7 +132,7 @@ impl FromStr for Format {
             .find(|f| f.key().eq_ignore_ascii_case(s.trim()))
             .ok_or_else(|| {
                 format!(
-                    "`{s}` isn't a format Butter exports to: choose bru, workspace, collection or openapi"
+                    "`{s}` isn't a format Butter exports to: choose bru, opencollection, workspace, collection or openapi"
                 )
             })
     }
@@ -159,9 +176,9 @@ pub struct Exported {
     pub secrets: usize,
 }
 
-/// An export to `.bru` files.
+/// An export to a new collection in a folder.
 #[derive(Debug)]
-pub struct ExportedBru {
+pub struct ExportedFolder {
     /// The new collection's folder.
     pub root: PathBuf,
     pub report: Report,
@@ -181,11 +198,11 @@ pub enum ExportError {
     NotFound(PathBuf),
     /// The path is a request, not a folder.
     NotAFolder(PathBuf),
-    /// `.bru` files go into a folder: use [`export_bru`].
-    NeedsFolder,
-    /// The new `.bru` collection couldn't be made or written.
+    /// The format is written into a folder: use [`export_folder`].
+    NeedsFolder(Format),
+    /// The new collection couldn't be made or written.
     Write(EditError),
-    /// The new `.bru` collection couldn't be read back.
+    /// The new collection couldn't be read back.
     ReadBack(OpenError),
 }
 
@@ -213,10 +230,12 @@ impl fmt::Display for ExportError {
                 "{} is a request: export the folder it is in, or the whole collection",
                 path.display()
             ),
-            ExportError::NeedsFolder => f.write_str(".bru files are written into a folder"),
-            ExportError::Write(err) => write!(f, "can't write the .bru collection: {err}"),
+            ExportError::NeedsFolder(format) => {
+                write!(f, "{format} are written into a folder")
+            }
+            ExportError::Write(err) => write!(f, "can't write the new collection: {err}"),
             ExportError::ReadBack(err) => {
-                write!(f, "the new .bru collection can't be read back: {err}")
+                write!(f, "the new collection can't be read back: {err}")
             }
         }
     }
@@ -231,15 +250,16 @@ impl std::error::Error for ExportError {}
 /// # Errors
 ///
 /// Returns an error when the collection has files that can't be read, the
-/// folder isn't one of the collection's, or the format is `.bru`.
+/// folder isn't one of the collection's, or the format is written into a
+/// folder.
 pub fn export(
     collection: &Collection,
     folder: Option<&Path>,
     options: &Options,
     store: &dyn SecretStore,
 ) -> Result<Exported, ExportError> {
-    if options.format == Format::Bru {
-        return Err(ExportError::NeedsFolder);
+    if options.format.collection_format().is_some() {
+        return Err(ExportError::NeedsFolder(options.format));
     }
     let mut tree = Tree::of(collection, folder, options.include_secrets, store)?;
     let secrets = tree.secrets;
@@ -255,7 +275,7 @@ pub fn export(
         Format::Workspace => (workspace::write(&mut tree), Vec::new()),
         Format::Collection => collection_v2::write(&mut tree),
         Format::OpenApi => (openapi::write(&mut tree, options.json), Vec::new()),
-        Format::Bru => unreachable!("handled above"),
+        Format::Bru | Format::OpenCollection => unreachable!("handled above"),
     };
     Ok(Exported {
         text,
@@ -266,8 +286,9 @@ pub fn export(
     })
 }
 
-/// Exports the collection, or the folder at `folder`, as a new `.bru`
-/// collection in the folder `into`, which must be new or empty. Secret
+/// Exports the collection, or the folder at `folder`, as a new collection
+/// in `format` (`.bru` or OpenCollection files) in the folder `into`, which
+/// must be new or empty. Secret
 /// values are copied from `from` to `to`, the new collection's store, when
 /// `include_secrets` asks for them; they never go into the files. Each
 /// request is read back from its new file, and anything that doesn't read
@@ -278,17 +299,25 @@ pub fn export(
 /// Returns an error when the collection has files that can't be read, the
 /// folder isn't one of the collection's, or the new collection can't be
 /// written.
-pub fn export_bru(
+///
+/// # Panics
+///
+/// Panics when `format` isn't one written into a folder.
+pub fn export_folder(
     collection: &Collection,
     folder: Option<&Path>,
     into: &Path,
+    format: Format,
     include_secrets: bool,
     from: &dyn SecretStore,
     to: &dyn SecretStore,
-) -> Result<ExportedBru, ExportError> {
+) -> Result<ExportedFolder, ExportError> {
+    let kind = format
+        .collection_format()
+        .expect("export_folder writes .bru or OpenCollection files");
     let mut tree = Tree::of(collection, folder, include_secrets, from)?;
     let counts = tree.counts();
-    Collection::create(into, &tree.name, FileKind::Bru).map_err(ExportError::Write)?;
+    Collection::create(into, &tree.name, kind).map_err(ExportError::Write)?;
     let new = Collection::open(into).map_err(ExportError::ReadBack)?;
     let import = Import {
         source: Source::Several,
@@ -302,13 +331,13 @@ pub fn export_bru(
         .add_import(Path::new(""), &import, ImportSettings::Collection, to)
         .map_err(ExportError::Write)?;
     let written = Collection::open(into).map_err(ExportError::ReadBack)?;
-    tree.compare(&written);
+    tree.compare(&written, format);
     let unstored: Vec<(String, String)> = added
         .unstored
         .iter()
         .map(|(environment, variable, _)| (environment.clone(), variable.clone()))
         .collect();
-    Ok(ExportedBru {
+    Ok(ExportedFolder {
         root: written.root,
         report: tree.report,
         counts,
@@ -541,7 +570,7 @@ impl Tree {
     }
 
     /// Notes requests of `written` that don't read back as exported.
-    fn compare(&mut self, written: &Collection) {
+    fn compare(&mut self, written: &Collection, format: Format) {
         let theirs: Vec<&Request> = written
             .requests()
             .into_iter()
@@ -559,7 +588,7 @@ impl Tree {
                 notes.push((
                     at.clone(),
                     format!(
-                        "Its {} doesn't read back the same from .bru.",
+                        "Its {} doesn't read back the same from the {format}.",
                         differs.join(", ")
                     ),
                 ));
@@ -734,7 +763,7 @@ fn after_response(
     }
 }
 
-/// Notes the parts of a request no file format but `.bru` holds: values
+/// Notes the parts of a request the single-file formats don't hold: values
 /// captured from the response and assertions.
 fn note_captures_and_assertions(request: &Request, report: &mut Report, at: &str) {
     if request
@@ -769,7 +798,7 @@ mod tests {
             "yaml"
                 .parse::<Format>()
                 .unwrap_err()
-                .contains("choose bru, workspace, collection or openapi")
+                .contains("choose bru, opencollection, workspace, collection or openapi")
         );
     }
 

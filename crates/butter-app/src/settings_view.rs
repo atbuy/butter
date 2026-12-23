@@ -739,16 +739,12 @@ impl SettingsView {
                     .child(path),
             )
             .when(self.is_collection(), |d| {
-                let to = crate::convert_dialog::other(self.collection_vars.collection().format);
                 d.child(div().flex_1())
                     .child(
                         Button::new("convert")
                             .small()
                             .ghost()
-                            .label(format!(
-                                "Convert to {}…",
-                                butter_core::collection::format_name(to)
-                            ))
+                            .label("Convert…")
                             .on_click(|_: &ClickEvent, window, cx| {
                                 window.dispatch_action(Box::new(ConvertCollection), cx);
                             }),

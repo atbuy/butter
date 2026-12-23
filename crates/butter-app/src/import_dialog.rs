@@ -658,6 +658,7 @@ impl ImportForm {
                 let files = match format {
                     Format::Butter => ".butter files",
                     Format::Bru => ".bru files",
+                    Format::OpenCollection => "OpenCollection files",
                 };
                 v_flex()
                     .gap_1p5()
@@ -683,10 +684,8 @@ impl ImportForm {
                 } else {
                     self.location.join(file_stem(&name))
                 };
-                let selected = match self.format {
-                    Format::Butter => 0,
-                    Format::Bru => 1,
-                };
+                let formats = crate::convert_dialog::FORMATS;
+                let selected = formats.iter().position(|f| *f == self.format).unwrap_or(0);
                 v_flex()
                     .gap_4()
                     .child(
@@ -725,14 +724,13 @@ impl ImportForm {
                             .child(
                                 RadioGroup::horizontal("format")
                                     .selected_index(Some(selected))
-                                    .child(Radio::new("butter").label(".butter"))
-                                    .child(Radio::new("bru").label(".bru"))
-                                    .on_change(cx.listener(|this, ix: &usize, _, cx| {
-                                        this.format = if *ix == 1 {
-                                            Format::Bru
-                                        } else {
-                                            Format::Butter
-                                        };
+                                    .children(formats.iter().enumerate().map(|(i, f)| {
+                                        Radio::new(("format", i))
+                                            .label(crate::convert_dialog::format_label(*f))
+                                    }))
+                                    .on_change(cx.listener(move |this, ix: &usize, _, cx| {
+                                        this.format =
+                                            formats.get(*ix).copied().unwrap_or(Format::Butter);
                                         cx.notify();
                                     })),
                             ),

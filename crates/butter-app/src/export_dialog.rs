@@ -34,10 +34,11 @@ use crate::workspace::plural;
 type Stores = (Arc<dyn SecretStore>, Arc<dyn SecretStore>);
 
 /// The formats, in the order the dialog offers them.
-const FORMATS: [Format; 4] = [
+const FORMATS: [Format; 5] = [
     Format::OpenApi,
     Format::Collection,
     Format::Workspace,
+    Format::OpenCollection,
     Format::Bru,
 ];
 
@@ -58,7 +59,8 @@ pub struct Done {
 /// What exporting would write.
 struct Preview {
     counts: (usize, usize),
-    /// `None` for `.bru`, whose report comes once the files are written.
+    /// `None` for a collection in a folder, whose report comes once the
+    /// files are written.
     report: Option<Report>,
 }
 
@@ -143,7 +145,7 @@ impl ExportForm {
                 .background_spawn(async move {
                     let collection =
                         Collection::open(&root).map_err(|e| sentence(&e.to_string()))?;
-                    if format == Format::Bru {
+                    if format.collection_format().is_some() {
                         let counts = export::counts(&collection, folder.as_deref())
                             .map_err(|e| sentence(&e.to_string()))?;
                         return Ok(Preview {
@@ -195,7 +197,7 @@ impl ExportForm {
         let base = self.base_name();
         match self.format.extension() {
             Some(extension) => format!("{base}.{extension}"),
-            None => format!("{base}-bru"),
+            None => format!("{base}-{}", self.format.key()),
         }
     }
 
@@ -217,8 +219,8 @@ impl ExportForm {
         .detach();
     }
 
-    /// Writes the export to `path`: a file, or for `.bru` a new or empty
-    /// folder.
+    /// Writes the export to `path`: a file, or for a collection in a
+    /// folder a new or empty folder.
     pub fn export_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !self.ready() {
             return;
@@ -290,7 +292,7 @@ fn write(
     let collection = Collection::open(root).map_err(|e| sentence(&e.to_string()))?;
     let from = ExportForm::source_store(root, include, stores);
     let io = |path: &Path, err: std::io::Error| sentence(&format!("{}: {err}", path.display()));
-    if format == Format::Bru {
+    if format.collection_format().is_some() {
         // The new collection's store is found by its folder's real path, so
         // the folder must be there first.
         let made = !path.exists();
@@ -299,10 +301,11 @@ fn write(
             Some((_, to)) => Arc::clone(to),
             None => Arc::from(secrets::open(path)),
         };
-        let exported = export::export_bru(
+        let exported = export::export_folder(
             &collection,
             folder,
             path,
+            format,
             include,
             from.as_ref(),
             to.as_ref(),
@@ -328,7 +331,7 @@ fn write(
             .count();
         if lost > 0 {
             warnings.push(format!(
-                "{} couldn't go into the .bru files.",
+                "{} couldn't go into the {format}.",
                 plural(lost, "thing", "things")
             ));
         }
@@ -393,7 +396,7 @@ impl Render for ExportForm {
             Some(Err(message)) => Some(message.clone()),
             _ => self.error.clone(),
         };
-        let plain_text = self.include_secrets && self.format != Format::Bru;
+        let plain_text = self.include_secrets && self.format.collection_format().is_none();
         v_flex()
             .gap_4()
             .track_focus(&self.focus)

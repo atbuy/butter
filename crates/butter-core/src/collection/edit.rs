@@ -182,6 +182,9 @@ impl Collection {
                 // `{:#}` prints a JSON value indented.
                 format!("{config:#}\n")
             }
+            Format::OpenCollection => {
+                super::oc_map::text(&super::oc_map::collection_value(name, &Defaults::default()))
+            }
         };
         write_atomically(&marker, &text).map_err(io(&marker))?;
         let gitignore = root.join(".gitignore");
@@ -257,6 +260,15 @@ impl Collection {
                 }
                 doc.push_block(get);
                 doc.to_string()
+            }
+            Format::OpenCollection => {
+                super::oc_map::text(&super::oc_map::request_value(&Request {
+                    name: name.to_owned(),
+                    seq,
+                    method: Some(Method::Get),
+                    auth: Auth::Inherit,
+                    ..Request::default()
+                }))
             }
         };
         self.write_new(&path, &text)?;

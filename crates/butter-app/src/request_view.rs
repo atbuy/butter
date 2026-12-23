@@ -41,6 +41,7 @@ use crate::response_panel::{ResponsePanel, ResponsePanelEvent};
 use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsEditor};
 use crate::script_help::ScriptPlace;
 use crate::session::Session;
+use crate::sidebar::sentence;
 use crate::theme;
 use crate::var_input::VarInput;
 use crate::var_scope::{CollectionVars, VarScope};
@@ -191,6 +192,8 @@ pub struct RequestView {
     conflict: Option<Request>,
     /// The file is gone from disk.
     missing: bool,
+    /// Why the file can't be edited in place, when it can't.
+    read_only: Option<String>,
     saving: bool,
     section: Section,
     url: Entity<InputState>,
@@ -320,6 +323,7 @@ impl RequestView {
             draft: request,
             conflict: None,
             missing: false,
+            read_only: None,
             saving: false,
             section,
             url,
@@ -807,6 +811,14 @@ impl RequestView {
         cx.notify();
     }
 
+    /// Notes whether the file can be edited in place, and why not.
+    pub fn set_read_only(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
+        if self.read_only != reason {
+            self.read_only = reason;
+            cx.notify();
+        }
+    }
+
     /// The file is gone from disk, but there are unsaved edits worth keeping.
     pub fn set_missing(&mut self, cx: &mut Context<Self>) {
         self.missing = true;
@@ -1207,10 +1219,15 @@ impl RequestView {
 
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
-        let (message, actions): (&str, bool) = if self.conflict.is_some() {
-            ("Changed on disk since you started editing.", true)
+        let (message, actions): (String, bool) = if self.conflict.is_some() {
+            (
+                "Changed on disk since you started editing.".to_owned(),
+                true,
+            )
         } else if self.missing {
-            ("The file is gone from disk.", false)
+            ("The file is gone from disk.".to_owned(), false)
+        } else if let Some(reason) = &self.read_only {
+            (format!("Read-only: {}", sentence(reason)), false)
         } else {
             return None;
         };

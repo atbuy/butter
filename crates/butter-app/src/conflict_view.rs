@@ -65,15 +65,20 @@ pub struct ConflictView {
 
 impl EventEmitter<ConflictViewEvent> for ConflictView {}
 
-/// Whether the file at `path` holds a request, rather than settings.
+/// Whether the file at `path` holds a request, rather than settings or an
+/// environment.
 fn is_request(path: &Path) -> bool {
     let request_ext = path
         .extension()
-        .is_some_and(|e| e == "butter" || e == "bru");
+        .is_some_and(|e| ["butter", "bru", "yml", "yaml"].iter().any(|x| e == *x));
     let settings = path
         .file_stem()
-        .is_some_and(|s| s == "collection" || s == "folder");
-    request_ext && !settings
+        .is_some_and(|s| s == "collection" || s == "folder" || s == "opencollection");
+    let environment = path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|d| d == "environments");
+    request_ext && !settings && !environment
 }
 
 impl ConflictView {

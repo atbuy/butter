@@ -1,0 +1,25 @@
+info:
+  name: Mark as shipped
+  type: http
+  seq: 1
+
+http:
+  method: PATCH
+  url: "{{baseUrl}}/orders/{{orderId}}"
+  body:
+    type: multipart-form
+    data:
+      - name: label
+        type: file
+        value:
+          - labels/1043.pdf
+        contentType: application/pdf
+      - name: photos
+        type: file
+        value:
+          - a.jpg
+          - b.jpg
+      - name: note
+        type: text
+        value: Left at the door
+  auth: inherit

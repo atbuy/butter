@@ -250,7 +250,7 @@ fn opening_a_folder_that_is_not_a_collection_says_so() {
     assert!(matches!(err, OpenError::NotACollection { .. }));
     assert!(
         err.to_string()
-            .ends_with("has no collection.butter or bruno.json file"),
+            .ends_with("has no collection.butter, bruno.json or opencollection.yml file"),
         "{err}"
     );
 

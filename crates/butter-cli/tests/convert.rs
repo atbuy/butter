@@ -172,3 +172,32 @@ fn refusals() {
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).starts_with("error: can't open the collection:"));
 }
+
+#[test]
+fn to_opencollection_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = shop(dir.path(), "shop");
+    let out = butter(dir.path(), &["convert", "shop", "--to", "opencollection"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout
+            .starts_with("Converted “Shop API” to OpenCollection: 10 files written, 11 replaced\n"),
+        "{stdout}"
+    );
+    assert!(root.join("opencollection.yml").is_file());
+    assert!(root.join("orders/list-orders.yml").is_file());
+    assert!(!root.join("bruno.json").exists());
+
+    let out = butter(
+        dir.path(),
+        &["convert", "shop", "--to", "bru", "-o", "json"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["from"], "opencollection");
+    assert_eq!(json["to"], "bru");
+    assert_eq!(json["notes"], serde_json::json!([]));
+    assert!(root.join("bruno.json").is_file());
+    assert!(!root.join("opencollection.yml").exists());
+}

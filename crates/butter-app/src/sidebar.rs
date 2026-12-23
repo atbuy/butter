@@ -1088,6 +1088,44 @@ impl Sidebar {
                 .into_any_element(),
         )
     }
+
+    /// The files that open read-only, with why in a tooltip.
+    fn render_read_only(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let files = &self.collection.read_only;
+        if files.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let colors = theme::colors(cx);
+        let message: SharedString = files
+            .iter()
+            .map(|f| format!("{}: {}", f.path.display(), sentence(&f.message)))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
+        Some(
+            h_flex()
+                .id("read-only")
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .text_size(px(12.0))
+                .text_color(colors.text_secondary)
+                .child(Icon::empty().path("icons/lock.svg").small())
+                .child(crate::workspace::plural(
+                    files.len(),
+                    "file opens read-only",
+                    "files open read-only",
+                ))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(message.clone()).build(window, cx)
+                })
+                .into_any_element(),
+        )
+    }
 }
 
 /// While a name is being typed, keys the field doesn't use itself (Enter,
@@ -1547,6 +1585,7 @@ impl Render for Sidebar {
                     .when(!empty, |d| d.child(list)),
             )
             .children(self.render_problems(cx))
+            .children(self.render_read_only(cx))
             .text_color(theme.foreground)
     }
 }

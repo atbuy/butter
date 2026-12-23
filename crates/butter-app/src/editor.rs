@@ -409,8 +409,13 @@ impl Editor {
                 return;
             };
             let request = entry.request.clone();
-            let view =
-                cx.new(|cx| RequestView::new(vars, session, path.to_owned(), request, window, cx));
+            let read_only = entry.read_only.clone();
+            let view = cx.new(|cx| {
+                let mut view =
+                    RequestView::new(vars, session, path.to_owned(), request, window, cx);
+                view.set_read_only(read_only, cx);
+                view
+            });
             let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
             (TabView::Request(view), subscription)
         };
@@ -868,7 +873,11 @@ impl Editor {
                     match self.collection.find(&path) {
                         Some(Node::Request(entry)) => {
                             let request = entry.request.clone();
-                            view.update(cx, |view, cx| view.disk_changed(&request, window, cx));
+                            let read_only = entry.read_only.clone();
+                            view.update(cx, |view, cx| {
+                                view.set_read_only(read_only, cx);
+                                view.disk_changed(&request, window, cx);
+                            });
                             true
                         }
                         _ => false,
