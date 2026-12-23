@@ -983,6 +983,55 @@ fn the_body_editor_completes_variables(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn script_editors_complete_the_api_and_variables(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    f.section(Section::Script, cx);
+    let view = f.view(cx);
+    let (scripts, tests) = cx.read_entity(&view, |v, _| v.script_editors());
+    let menu = |editor: &Entity<CodeEditor>, cx: &mut VisualTestContext| -> Vec<String> {
+        let state = cx.read_entity(editor, |c, _| c.state().clone());
+        cx.read_entity(&state, |s, _| {
+            let menu = s.completion_menu_state();
+            if menu.open {
+                menu.items.iter().map(|i| i.label.clone()).collect()
+            } else {
+                Vec::new()
+            }
+        })
+    };
+
+    // The request's members, then a variable's name where one is taken.
+    let pre = cx.read_entity(&scripts, |s, _| s.editors()[0].clone());
+    let handle = cx.read_entity(&pre, CodeEditor::focus_handle);
+    Fixture::type_into(&handle, "req.setH", cx);
+    assert_eq!(menu(&pre, cx), ["setHeader", "setHeaders"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("('x', vars.get('pag");
+    cx.run_until_parked();
+    assert_eq!(menu(&pre, cx), ["pageSize"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_entity(&pre, CodeEditor::text),
+        "req.setHeader('x', vars.get('pageSize'))"
+    );
+    // The response isn't there before the request is sent.
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("\nre");
+    cx.run_until_parked();
+    assert_eq!(menu(&pre, cx), ["req"]);
+
+    // expect's chain, in the test script.
+    f.section(Section::Tests, cx);
+    let test = cx.read_entity(&tests, |t, _| t.editors()[0].clone());
+    let handle = cx.read_entity(&test, CodeEditor::focus_handle);
+    Fixture::type_into(&handle, "expect(res.status).to.be.abo", cx);
+    assert_eq!(menu(&test, cx), ["above"]);
+}
+
+#[gpui::test]
 fn focusing_the_url_selects_it_to_type_over(cx: &mut TestAppContext) {
     let (f, cx) = open(TabMode::Tabs, cx);
     f.show(LIST, true, cx);
@@ -1082,7 +1131,8 @@ impl Fixture {
     /// Waits for the shown request's send to finish.
     fn wait_for_response(&self, cx: &mut VisualTestContext) {
         let view = self.view(cx);
-        for _ in 0..500 {
+        // Generous: other tests start interpreters and servers meanwhile.
+        for _ in 0..1500 {
             cx.run_until_parked();
             if !cx.read_entity(&view, |v, _| v.is_sending()) {
                 cx.run_until_parked();
@@ -1090,7 +1140,7 @@ impl Fixture {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        panic!("no response within 5 seconds");
+        panic!("no response within 15 seconds");
     }
 
     fn response(&self, cx: &mut VisualTestContext) -> Entity<ResponsePanel> {

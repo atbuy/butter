@@ -11,6 +11,7 @@
 //! run has its own engine with a memory limit and a time limit, and can be
 //! stopped from another thread. [`run`] blocks, so call it off the UI thread.
 
+pub mod help;
 mod python;
 mod request;
 

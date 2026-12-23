@@ -39,6 +39,7 @@ use crate::engine::{self, Sent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::response_panel::{ResponsePanel, ResponsePanelEvent};
 use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsEditor};
+use crate::script_help::ScriptPlace;
 use crate::session::Session;
 use crate::theme;
 use crate::var_input::VarInput;
@@ -265,8 +266,13 @@ impl RequestView {
         }));
         let python =
             session.read(cx).collection().format == butter_core::collection::Format::Butter;
+        let place = ScriptPlace {
+            session: session.downgrade(),
+            scope: scope.clone(),
+            stem: root.join(&path).with_extension(""),
+        };
         let (scripts, tests) =
-            Self::make_script_editors(&request, python, &mut subscriptions, window, cx);
+            Self::make_script_editors(&request, python, &place, &mut subscriptions, window, cx);
         let response = cx.new(|_| ResponsePanel::new());
         subscriptions.push(cx.subscribe_in(&response, window, Self::on_response_event));
         Self {
@@ -304,11 +310,13 @@ impl RequestView {
     fn make_script_editors(
         request: &Request,
         python: bool,
+        place: &ScriptPlace,
         subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<ScriptsEditor>, Entity<TestsEditor>) {
-        let scripts = cx.new(|cx| ScriptsEditor::new(&script_texts(request), python, window, cx));
+        let scripts = cx
+            .new(|cx| ScriptsEditor::new(&script_texts(request), python, Some(place), window, cx));
         subscriptions.push(cx.subscribe(
             &scripts,
             |this, scripts, ScriptEditorEvent::Changed, cx| {
@@ -325,6 +333,7 @@ impl RequestView {
                 request.tests.as_deref(),
                 python,
                 request.python.tests.as_deref(),
+                Some(place),
                 window,
                 cx,
             )

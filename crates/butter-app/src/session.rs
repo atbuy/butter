@@ -491,6 +491,7 @@ impl Session {
         let result = self.change_local(|local| local.set_python(choice), cx);
         python::forget_found();
         butter_core::script::stop_idle_workers();
+        crate::language_server::stop_all();
         result
     }
 

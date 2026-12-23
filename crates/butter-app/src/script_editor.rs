@@ -10,6 +10,8 @@
 //! switch above the scripts shows one language's or the other's.
 
 use butter_core::model::KeyValue;
+use butter_core::script::Phase;
+use butter_core::script::help::Language;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -21,6 +23,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_f
 
 use crate::code_editor::{CodeEditor, CodeEditorEvent};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
+use crate::script_help::{ScriptHelp, ScriptPlace};
 use crate::theme;
 
 pub enum ScriptEditorEvent {
@@ -36,16 +39,30 @@ struct Script {
 }
 
 impl Script {
+    /// A script of `phase` in `language`; with `place`, its editor helps
+    /// with Butter's API and the variables.
+    #[allow(clippy::too_many_arguments, reason = "each says what the script is")]
     fn new<V: EventEmitter<ScriptEditorEvent>>(
         title: &'static str,
         name: &'static str,
-        language: &'static str,
+        language: Language,
+        phase: Phase,
         text: Option<&str>,
+        place: Option<&ScriptPlace>,
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
-        let editor = cx
-            .new(|cx| CodeEditor::new(name, language, text.unwrap_or_default(), None, window, cx));
+        let id = match language {
+            Language::JavaScript => "javascript",
+            Language::Python => "python",
+        };
+        let editor = cx.new(|cx| {
+            let mut editor = CodeEditor::new(name, id, text.unwrap_or_default(), None, window, cx);
+            if let Some(place) = place {
+                editor.set_help(ScriptHelp::new(language, phase, place.clone()), cx);
+            }
+            editor
+        });
         let subscription = cx.subscribe(&editor, |_, _, CodeEditorEvent::Changed, cx| {
             cx.emit(ScriptEditorEvent::Changed);
         });
@@ -165,10 +182,12 @@ pub struct ScriptsEditor {
 impl EventEmitter<ScriptEditorEvent> for ScriptsEditor {}
 
 impl ScriptsEditor {
-    /// With `python`, the collection holds Python scripts too.
+    /// With `python`, the collection holds Python scripts too. With
+    /// `place`, the editors help with Butter's API and the variables.
     pub fn new(
         texts: &ScriptTexts,
         python: bool,
+        place: Option<&ScriptPlace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -177,16 +196,20 @@ impl ScriptsEditor {
                 Script::new(
                     "Before the request",
                     "Pre-request Python script",
-                    "python",
+                    Language::Python,
+                    Phase::PreRequest,
                     texts.python_pre.as_deref(),
+                    place,
                     window,
                     cx,
                 ),
                 Script::new(
                     "After the response",
                     "Post-response Python script",
-                    "python",
+                    Language::Python,
+                    Phase::PostResponse,
                     texts.python_post.as_deref(),
+                    place,
                     window,
                     cx,
                 ),
@@ -196,16 +219,20 @@ impl ScriptsEditor {
             pre: Script::new(
                 "Before the request",
                 "Pre-request script",
-                "javascript",
+                Language::JavaScript,
+                Phase::PreRequest,
                 texts.pre.as_deref(),
+                place,
                 window,
                 cx,
             ),
             post: Script::new(
                 "After the response",
                 "Post-response script",
-                "javascript",
+                Language::JavaScript,
+                Phase::PostResponse,
                 texts.post.as_deref(),
+                place,
                 window,
                 cx,
             ),
@@ -361,13 +388,16 @@ impl EventEmitter<ScriptEditorEvent> for TestsEditor {}
 impl TestsEditor {
     /// With `assertions`, the section has an assertions table above the
     /// script: folders and collections have none. With `python`, the
-    /// collection holds Python scripts too, such as `python_tests`.
+    /// collection holds Python scripts too, such as `python_tests`. With
+    /// `place`, the editors help with Butter's API and the variables.
+    #[allow(clippy::too_many_arguments, reason = "each part of the section")]
     pub fn new(
         id: &'static str,
         assertions: Option<&[KeyValue]>,
         tests: Option<&str>,
         python: bool,
         python_tests: Option<&str>,
+        place: Option<&ScriptPlace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -386,8 +416,10 @@ impl TestsEditor {
         let tests = Script::new(
             "Test script",
             "Test script",
-            "javascript",
+            Language::JavaScript,
+            Phase::Tests,
             tests,
+            place,
             window,
             cx,
         );
@@ -395,8 +427,10 @@ impl TestsEditor {
             Script::new(
                 "Test script",
                 "Python test script",
-                "python",
+                Language::Python,
+                Phase::Tests,
                 python_tests,
+                place,
                 window,
                 cx,
             )

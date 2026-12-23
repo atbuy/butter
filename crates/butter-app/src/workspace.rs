@@ -124,6 +124,10 @@ impl Workspace {
         window.focus(&focus, cx);
         theme::apply(settings.appearance, window, cx);
         crate::copy_code::init(settings.copy_fills_variables, cx);
+        // Tests don't start the servers installed on the machine they run on.
+        if !cfg!(test) {
+            crate::language_server::set_enabled(settings.language_servers);
+        }
         let follow_desktop = cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.appearance == Appearance::System {
                 theme::apply(Appearance::System, window, cx);
@@ -1285,6 +1289,10 @@ impl Workspace {
             Change::VimMode(on) => {
                 self.settings.vim_mode = *on;
                 vim_mode::set_on(*on, cx);
+            }
+            Change::LanguageServers(on) => {
+                self.settings.language_servers = *on;
+                crate::language_server::set_enabled(*on);
             }
             Change::KeepHistory(on) => {
                 self.settings.keep_history = *on;

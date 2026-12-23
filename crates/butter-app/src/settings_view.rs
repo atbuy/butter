@@ -33,6 +33,7 @@ use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::proxy_view::{ProxyView, ProxyViewEvent};
 use crate::python_view::{PythonView, PythonViewEvent};
 use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsEditor};
+use crate::script_help::ScriptPlace;
 use crate::session::Session;
 use crate::theme;
 use crate::var_scope::{CollectionVars, VarScope};
@@ -193,6 +194,10 @@ pub fn settings_dir(collection: &Collection, path: &Path) -> Option<PathBuf> {
 }
 
 impl SettingsView {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one view's fields, each wired to its editor"
+    )]
     pub fn new(
         collection_vars: Arc<CollectionVars>,
         session: Entity<Session>,
@@ -247,8 +252,17 @@ impl SettingsView {
         ));
         let python =
             session.read(cx).collection().format == butter_core::collection::Format::Butter;
+        let place = ScriptPlace {
+            session: session.downgrade(),
+            scope: scope.clone(),
+            stem: collection_vars.root().join(&dir).join(if is_collection {
+                "collection"
+            } else {
+                "folder"
+            }),
+        };
         let (scripts, tests) =
-            Self::make_script_editors(&defaults, python, &mut subscriptions, window, cx);
+            Self::make_script_editors(&defaults, python, &place, &mut subscriptions, window, cx);
         let certificates = is_collection.then(|| {
             let view = cx.new(|cx| CertificatesView::new(session.clone(), cx));
             subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
@@ -308,11 +322,13 @@ impl SettingsView {
     fn make_script_editors(
         defaults: &Defaults,
         python: bool,
+        place: &ScriptPlace,
         subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<ScriptsEditor>, Entity<TestsEditor>) {
-        let scripts = cx.new(|cx| ScriptsEditor::new(&script_texts(defaults), python, window, cx));
+        let scripts = cx
+            .new(|cx| ScriptsEditor::new(&script_texts(defaults), python, Some(place), window, cx));
         subscriptions.push(cx.subscribe(
             &scripts,
             |this, scripts, ScriptEditorEvent::Changed, cx| {
@@ -329,6 +345,7 @@ impl SettingsView {
                 defaults.tests.as_deref(),
                 python,
                 defaults.python.tests.as_deref(),
+                Some(place),
                 window,
                 cx,
             )

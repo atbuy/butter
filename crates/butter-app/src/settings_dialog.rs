@@ -80,6 +80,7 @@ pub enum Change {
     TabMode(TabMode),
     VimMode(bool),
     KeepHistory(bool),
+    LanguageServers(bool),
 }
 
 pub enum SettingsDialogEvent {
@@ -103,6 +104,7 @@ pub struct SettingsDialog {
     tab_mode: TabMode,
     vim_mode: bool,
     keep_history: bool,
+    language_servers: bool,
     search: Entity<InputState>,
     query: String,
     /// The command whose shortcut is being recorded.
@@ -170,6 +172,7 @@ impl SettingsDialog {
             tab_mode: settings.tab_mode,
             vim_mode: settings.vim_mode,
             keep_history: settings.keep_history,
+            language_servers: settings.language_servers,
             search,
             query: String::new(),
             recording: None,
@@ -208,6 +211,7 @@ impl SettingsDialog {
             Change::TabMode(mode) => self.tab_mode = *mode,
             Change::VimMode(on) => self.vim_mode = *on,
             Change::KeepHistory(on) => self.keep_history = *on,
+            Change::LanguageServers(on) => self.language_servers = *on,
         }
         cx.emit(SettingsDialogEvent::Changed(change));
         cx.notify();
@@ -621,6 +625,22 @@ impl SettingsDialog {
                         .label("Keep the requests you send on this computer")
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
                             this.change(Change::KeepHistory(*on), cx);
+                        })),
+                ),
+            )
+    }
+
+    fn render_scripts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_7()
+            .child(field("Python").child(self.python.clone()))
+            .child(
+                field("Completion").child(
+                    Switch::new("language-servers")
+                        .checked(self.language_servers)
+                        .label("Use the language servers installed on this computer")
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            this.change(Change::LanguageServers(*on), cx);
                         })),
                 ),
             )
@@ -1095,10 +1115,7 @@ impl Render for SettingsDialog {
         let content = match self.section {
             Section::Appearance => self.render_appearance(cx).into_any_element(),
             Section::Editor => self.render_editor(cx).into_any_element(),
-            Section::Scripts => v_flex()
-                .gap_7()
-                .child(field("Python").child(self.python.clone()))
-                .into_any_element(),
+            Section::Scripts => self.render_scripts(cx).into_any_element(),
             Section::Shortcuts => self.render_shortcut_list(cx).into_any_element(),
         };
         h_flex()

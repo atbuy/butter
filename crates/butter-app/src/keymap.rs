@@ -34,6 +34,8 @@ use crate::actions::{
     SelectNext, SelectPrevious, SendRequest, ShowGitPanel, ToggleFolder, ToggleHistory,
     ToggleSidebar,
 };
+use gpui_component::input::ShowCompletions;
+
 use crate::paths;
 use crate::settings::SettingsError;
 
@@ -50,6 +52,8 @@ pub enum Scope {
     Tree,
     /// While the body editor has focus.
     Body,
+    /// While a code editor, such as a script's, has focus.
+    CodeEditor,
     /// While a response's text has focus.
     Response,
     /// While the Git panel has focus.
@@ -64,6 +68,7 @@ impl Scope {
             Scope::WindowAndDialogs => &[Some(actions::WORKSPACE), Some(actions::ENVIRONMENTS)],
             Scope::Tree => &[Some(actions::SIDEBAR)],
             Scope::Body => &[Some(crate::body_editor::CONTEXT)],
+            Scope::CodeEditor => &[Some("Input")],
             Scope::Response => &[Some(actions::RESPONSE_TEXT)],
             Scope::GitPanel => &[Some(actions::GIT_PANEL)],
         }
@@ -268,6 +273,14 @@ pub const COMMANDS: &[Command] = &[
         Body,
         FormatBody,
         ["ctrl-shift-f"]
+    ),
+    command!(
+        "showCompletions",
+        "Show completions",
+        Requests,
+        CodeEditor,
+        ShowCompletions,
+        ["ctrl-space"]
     ),
     command!(
         "showGitPanel",

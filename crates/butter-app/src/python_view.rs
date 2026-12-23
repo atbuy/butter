@@ -446,6 +446,7 @@ fn save_default(choice: Choice) -> Result<(), String> {
         .map_err(|err| format!("Couldn't save the setting: {err}"));
     python::forget_found();
     butter_core::script::stop_idle_workers();
+    crate::language_server::stop_all();
     result
 }
 

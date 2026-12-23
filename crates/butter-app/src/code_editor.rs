@@ -144,6 +144,19 @@ impl CodeEditor {
         this
     }
 
+    /// Completes and explains as `help` says, in place of variables.
+    pub fn set_help<H: CompletionProvider + HoverProvider + 'static>(
+        &mut self,
+        help: Rc<H>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |state, _| {
+            let lsp = state.lsp_mut();
+            lsp.completion_provider = Some(help.clone());
+            lsp.hover_provider = Some(help);
+        });
+    }
+
     /// Whether typing goes to the editor: in insert mode, or with Vim keys
     /// off.
     pub fn is_typing(&self, cx: &App) -> bool {

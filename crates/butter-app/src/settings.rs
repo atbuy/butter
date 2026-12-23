@@ -87,6 +87,8 @@ pub struct Settings {
     pub keep_history: bool,
     /// Whether requests copied as code have their variables filled in.
     pub copy_fills_variables: bool,
+    /// Whether script editors use the language servers installed.
+    pub language_servers: bool,
     /// Where the settings live; `None` when there is no home folder.
     path: Option<PathBuf>,
     /// The file as read, to write back with only our keys changed.
@@ -104,6 +106,7 @@ impl Default for Settings {
             vim_mode: false,
             keep_history: true,
             copy_fills_variables: true,
+            language_servers: true,
             path: None,
             raw: Map::new(),
             writable: false,
@@ -183,6 +186,13 @@ impl Settings {
             &mut settings.copy_fills_variables,
             &mut problems,
         );
+        read_key(
+            &raw,
+            "languageServers",
+            "true or false",
+            &mut settings.language_servers,
+            &mut problems,
+        );
         settings.raw = raw;
         let problem = (!problems.is_empty()).then(|| error(path, problems.join("; ")));
         (settings, problem)
@@ -215,6 +225,10 @@ impl Settings {
         self.raw.insert(
             "copyFillsVariables".to_owned(),
             Value::Bool(self.copy_fills_variables),
+        );
+        self.raw.insert(
+            "languageServers".to_owned(),
+            Value::Bool(self.language_servers),
         );
         let mut text = serde_json::to_string_pretty(&self.raw).map_err(io::Error::other)?;
         text.push('\n');
@@ -268,7 +282,7 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true\n}\n"
+            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true,\n  \"languageServers\": true\n}\n"
         );
     }
 
