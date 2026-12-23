@@ -17,7 +17,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
@@ -419,7 +419,7 @@ impl SecretFindings {
                         })
                     }),
             )
-            .child(div().w(px(220.0)).child(Input::new(&making.name).small()))
+            .child(div().w(px(220.0)).child(ui::input(&making.name).small()))
             .child(
                 ui::button("making-save")
                     .debug_selector(|| "finding-secret-save".to_owned())

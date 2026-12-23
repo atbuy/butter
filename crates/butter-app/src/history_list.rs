@@ -12,7 +12,7 @@ use gpui::{
     UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
@@ -688,7 +688,7 @@ impl Render for HistoryList {
                 div()
                     .px(px(10.0))
                     .pb_2()
-                    .child(Input::new(&self.search).small().cleanable(true)),
+                    .child(ui::input(&self.search).small().cleanable(true)),
             )
             .child(
                 div()

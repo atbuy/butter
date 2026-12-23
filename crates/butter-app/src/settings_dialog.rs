@@ -15,7 +15,7 @@ use gpui::{
     Toggled, Window, div, point, px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::kbd::Kbd;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -758,7 +758,7 @@ impl SettingsDialog {
             .pt_5()
             .pb_2()
             .child(
-                Input::new(&self.search)
+                ui::input(&self.search)
                     .prefix(
                         Icon::empty()
                             .path("icons/search.svg")

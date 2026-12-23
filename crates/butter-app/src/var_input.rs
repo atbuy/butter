@@ -19,11 +19,12 @@ use gpui::{
     div, px,
 };
 use gpui_component::input::{
-    Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp,
+    Enter, Escape, IndentInline, InputEvent, InputState, MoveDown, MoveUp,
 };
 use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::theme;
+use crate::ui;
 use crate::var_scope::{self, VarScope, short_value};
 
 /// How long the pointer rests on a variable before its card shows.
@@ -523,9 +524,10 @@ impl VarInput {
 
 impl Render for VarInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut input = Input::new(&self.state);
+        // Variables, URLs and headers are typed exactly: monospaced.
+        let mut input = ui::input(&self.state).mono();
         if self.look.plain {
-            input = input.appearance(false);
+            input = input.plain();
         }
         if self.look.small {
             input = input.small();

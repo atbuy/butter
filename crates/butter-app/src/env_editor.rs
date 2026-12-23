@@ -20,7 +20,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
-use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
@@ -984,20 +984,25 @@ impl EnvEditor {
     }
 
     fn render_name_field(field: &NameField, cx: &mut Context<Self>) -> AnyElement {
-        let danger = cx.theme().danger;
+        let _danger = cx.theme().danger;
         v_flex()
             .gap_1()
             .px_1()
             .py_0p5()
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_name(window, cx)))
-            .child(Input::new(&field.input).small())
-            .children(field.error.clone().map(|error| {
-                div()
-                    .px_1()
-                    .text_size(px(11.5))
-                    .text_color(danger)
-                    .child(error)
-            }))
+            // Escape here cancels the rename outright.
+            .child(
+                ui::input(&field.input)
+                    .small()
+                    .error(field.error.is_some())
+                    .restore_on_escape(false),
+            )
+            .children(
+                field
+                    .error
+                    .clone()
+                    .map(|error| ui::field_error(error, cx).px_1()),
+            )
             .into_any_element()
     }
 

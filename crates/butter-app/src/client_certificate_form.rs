@@ -19,7 +19,7 @@ use gpui::{
     ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
@@ -360,7 +360,7 @@ impl Render for ClientCertificateForm {
                 v_flex()
                     .gap_1p5()
                     .child(label("Servers"))
-                    .child(Input::new(&self.host)),
+                    .child(ui::input(&self.host).mono()),
             )
             .child(
                 v_flex()
@@ -394,7 +394,7 @@ impl Render for ClientCertificateForm {
                     v_flex()
                         .gap_1p5()
                         .child(label("Password"))
-                        .child(Input::new(&self.password).mask_toggle()),
+                        .child(ui::input(&self.password).mask_toggle()),
                 )
             })
             .when_some(self.error.clone(), |d, error| {

@@ -18,7 +18,7 @@ use gpui::{
     combine_highlights, div, font, px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -439,7 +439,7 @@ impl DocView {
                 }))
                 .child(
                     div().flex_1().min_w_0().child(
-                        Input::new(&find.input)
+                        ui::input(&find.input)
                             .small()
                             .prefix(Icon::empty().path("icons/search.svg").small()),
                     ),

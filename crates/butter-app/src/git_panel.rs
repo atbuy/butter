@@ -23,7 +23,7 @@ use gpui::{
     Window, div, px, uniform_list,
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
-use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::input::{InputState, TextareaState};
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
@@ -751,7 +751,7 @@ impl GitPanel {
                     v_flex()
                         .gap_2()
                         .child(div().text_sm().child(title.clone()))
-                        .child(Input::new(&input)),
+                        .child(ui::input(&input)),
                 )
                 .footer(
                     h_flex()
@@ -1044,7 +1044,7 @@ impl GitPanel {
             .gap_2()
             .border_b_1()
             .border_color(theme.border)
-            .child(Textarea::new(&self.message))
+            .child(ui::textarea(&self.message))
             .when(elsewhere > 0, |d| {
                 d.child(
                     div()

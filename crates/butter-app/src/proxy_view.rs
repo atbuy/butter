@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::radio::RadioGroup;
 use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
@@ -272,7 +272,7 @@ impl ProxyView {
 
     fn render_fields(&self, cx: &mut Context<Self>) -> AnyElement {
         let secondary = theme::colors(cx).text_secondary;
-        let danger = cx.theme().danger;
+        let _danger = cx.theme().danger;
         let row = |label: &'static str, input: AnyElement| {
             h_flex()
                 .gap_3()
@@ -289,23 +289,23 @@ impl ProxyView {
         v_flex()
             .gap_2()
             .pl(px(26.0))
-            .child(row("Address", Input::new(&self.url).into_any_element()))
+            .child(row(
+                "Address",
+                ui::input(&self.url)
+                    .mono()
+                    .error(self.url_error.is_some())
+                    .into_any_element(),
+            ))
             .when_some(self.url_error.clone(), |d, error| {
-                d.child(
-                    h_flex()
-                        .pl(px(108.0))
-                        .text_size(px(12.0))
-                        .text_color(danger)
-                        .child(error),
-                )
+                d.child(ui::field_error(error, cx).pl(px(108.0)).mt(px(-3.0)))
             })
             .child(row(
                 "Not for",
-                Input::new(&self.no_proxy).into_any_element(),
+                ui::input(&self.no_proxy).mono().into_any_element(),
             ))
             .child(row(
                 "Username",
-                Input::new(&self.username).into_any_element(),
+                ui::input(&self.username).into_any_element(),
             ))
             .when(has_username, |d| {
                 d.child(row(
@@ -315,7 +315,7 @@ impl ProxyView {
                         .child(
                             div()
                                 .flex_1()
-                                .child(Input::new(&self.password).mask_toggle()),
+                                .child(ui::input(&self.password).mask_toggle()),
                         )
                         .child(
                             ui::button("forget-proxy-password")

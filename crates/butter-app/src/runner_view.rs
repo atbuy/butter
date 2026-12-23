@@ -26,7 +26,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
@@ -1106,22 +1106,25 @@ impl RunnerView {
             .child(
                 h_flex().gap_2().child(label("Iterations")).child(
                     div().w(px(72.0)).child(
-                        Input::new(&self.iterations)
+                        ui::input(&self.iterations)
                             .small()
-                            .disabled(locked || has_data),
+                            .number(1..=MAX_ITERATIONS as u64)
+                            .error(parse_iterations(&self.iterations.read(cx).value()).is_err())
+                            .inactive(locked || has_data),
                     ),
                 ),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(label("Delay"))
-                    .child(
-                        div()
-                            .w(px(84.0))
-                            .child(Input::new(&self.delay).small().disabled(locked)),
-                    )
-                    .child(label("ms")),
+                h_flex().gap_2().child(label("Delay")).child(
+                    div().w(px(96.0)).child(
+                        ui::input(&self.delay)
+                            .small()
+                            .number(0..=MAX_DELAY_MS)
+                            .unit("ms")
+                            .error(parse_delay(&self.delay.read(cx).value()).is_err())
+                            .inactive(locked),
+                    ),
+                ),
             )
             .child(
                 ui::checkbox("stop-on-failure")

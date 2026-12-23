@@ -25,7 +25,7 @@ use gpui::{
     Styled as _, Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
-use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt, h_flex, v_flex};
 
@@ -979,7 +979,8 @@ impl Sidebar {
                 .min_w_0()
                 .on_action(cx.listener(Self::on_escape))
                 .map(keep_tree_keys_out)
-                .child(Input::new(&input).xsmall())
+                // Escape here cancels the rename outright.
+                .child(ui::input(&input).xsmall().restore_on_escape(false))
                 .into_any_element(),
             None => div()
                 .flex_1()

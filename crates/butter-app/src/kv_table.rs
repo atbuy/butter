@@ -25,7 +25,7 @@ use gpui::{
     px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
@@ -726,11 +726,7 @@ impl Render for KvTable {
             })
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_bulk(window, cx)));
         let body = match bulk {
-            Some(input) => div()
-                .font_family("JetBrains Mono")
-                .text_size(px(12.5))
-                .child(Textarea::new(&input))
-                .into_any_element(),
+            Some(input) => ui::textarea(&input).mono().into_any_element(),
             None => v_flex()
                 .border_1()
                 .border_color(border)

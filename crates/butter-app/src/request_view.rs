@@ -22,7 +22,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{Enter, Input, InputEvent, InputState, Undo};
+use gpui_component::input::{Enter, InputEvent, InputState, Undo};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
@@ -1374,7 +1374,7 @@ impl RequestView {
                                 .text_color(theme::colors(cx).text_secondary)
                                 .child("Tags"),
                         )
-                        .child(div().w(px(360.0)).child(Input::new(&self.tags).small())),
+                        .child(div().w(px(360.0)).child(ui::input(&self.tags).small())),
                 )
                 .child(self.docs.clone())
                 .into_any_element(),

@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::radio::RadioGroup;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
@@ -369,7 +369,7 @@ impl PythonView {
             _ => return None,
         };
         let secondary = theme::colors(cx).text_secondary;
-        let danger = cx.theme().danger;
+        let _danger = cx.theme().danger;
         Some(
             v_flex()
                 .gap_2()
@@ -384,16 +384,15 @@ impl PythonView {
                                 .text_color(secondary)
                                 .child(label),
                         )
-                        .child(div().flex_1().max_w(px(420.0)).child(Input::new(state))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .max_w(px(420.0))
+                                .child(ui::input(state).mono().error(self.field_error.is_some())),
+                        ),
                 )
                 .when_some(self.field_error.clone(), |d, error| {
-                    d.child(
-                        h_flex()
-                            .pl(px(108.0))
-                            .text_size(px(12.0))
-                            .text_color(danger)
-                            .child(error),
-                    )
+                    d.child(ui::field_error(error, cx).pl(px(108.0)).mt(px(-3.0)))
                 })
                 .into_any_element(),
         )
