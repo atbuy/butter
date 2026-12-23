@@ -13,11 +13,13 @@
 #![allow(clippy::disallowed_methods)]
 
 mod button;
+mod logo;
 
 mod badge;
 
 pub use badge::{COLUMN_WIDTH as BADGE_COLUMN_WIDTH, method_badge};
 pub use button::{Button, MENU_GAP};
+pub use logo::logo;
 
 use gpui::{ElementId, Styled};
 use gpui_component::Disableable;

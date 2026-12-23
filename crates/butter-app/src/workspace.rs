@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    img, px,
+    px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::{
@@ -1484,7 +1484,7 @@ impl Workspace {
                     .child(
                         h_flex()
                             .gap_3()
-                            .child(img("logo.svg").size(px(44.0)))
+                            .child(ui::logo(44.0))
                             .child(div().text_size(px(24.0)).font_semibold().child("Butter")),
                     )
                     .child(Self::render_start_buttons(opening.is_some()))
@@ -1708,7 +1708,7 @@ impl Workspace {
             .bg(colors.panel)
             .border_b_1()
             .border_color(theme.border)
-            .child(img("logo.svg").size(px(22.0)))
+            .child(ui::logo(22.0))
             .child(
                 div()
                     .id("collection-name")

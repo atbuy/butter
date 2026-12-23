@@ -519,3 +519,60 @@ fn popups() {
         }],
     );
 }
+
+/// The logo as gpui's `img()` draws it, beside `ui::logo`, at header size.
+struct Logos;
+
+impl Render for Logos {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = crate::theme::colors(cx);
+        h_flex()
+            .size_full()
+            .p_3()
+            .gap_4()
+            .bg(colors.panel)
+            .child(gpui::img("logo.svg").size(px(22.0)))
+            .child(ui::logo(22.0))
+            .child(gpui::img("logo.svg").size(px(44.0)))
+            .child(ui::logo(44.0))
+    }
+}
+
+/// Renders `Logos` at 1x and 2x: the old way on the left of each pair.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn logo() {
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::theme::init(cx).unwrap();
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for scale in [1.0, 2.0] {
+        let window = cx
+            .open_window(size(px(200.0), px(70.0)), |window, cx| {
+                crate::theme::apply(Appearance::Dark, window, cx);
+                cx.new(|_| Logos)
+            })
+            .unwrap();
+        cx.simulate_window_scale_factor_change(window.into(), scale);
+        cx.allow_parking();
+        for _ in 0..20 {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, _| window.refresh())
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        let path = dir.join(format!("logo-{scale}x.png"));
+        image.save(&path).unwrap();
+        println!("{}", path.display());
+    }
+}

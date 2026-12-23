@@ -22,7 +22,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, MouseButton, MouseUpEvent, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, img, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::menu::ContextMenuExt as _;
@@ -1204,7 +1204,7 @@ impl Render for Editor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(img("logo.svg").size(px(96.0)).opacity(0.12))
+                .child(div().opacity(0.12).child(ui::logo(96.0)))
                 .into_any_element(),
         };
         gpui_component::v_flex()

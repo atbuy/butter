@@ -30,9 +30,12 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf"),
 ];
 
+/// The logo, which [`crate::ui::logo`] draws.
+pub const LOGO: &[u8] = include_bytes!("../assets/logo.svg");
+
 /// Butter's own files, by the path the UI asks for.
 const FILES: &[(&str, &[u8])] = &[
-    ("logo.svg", include_bytes!("../assets/logo.svg")),
+    ("logo.svg", LOGO),
     (
         "icons/git-branch.svg",
         include_bytes!("../assets/icons/git-branch.svg"),
