@@ -645,3 +645,428 @@ fn sending_bar() {
         println!("{}", path.display());
     }
 }
+
+/// Inputs beside buttons of each size, and in each state they take.
+struct Inputs {
+    fields: Vec<gpui::Entity<InputState>>,
+}
+
+impl Render for Inputs {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.fields.len() > 4 {
+            self.fields[4].update(cx, |s, cx| s.focus(window, cx));
+        }
+        let theme = cx.theme();
+        let f = &self.fields;
+        let row = |label: &'static str| {
+            h_flex().gap_2().child(
+                div()
+                    .w(px(90.0))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            )
+        };
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_3()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(
+                row("medium")
+                    .child(div().w(px(260.0)).child(Input::new(&f[0])))
+                    .child(ui::button("m").label("Send").primary()),
+            )
+            .child(
+                row("small")
+                    .child(div().w(px(260.0)).child(Input::new(&f[1]).small()))
+                    .child(ui::button("s").label("Add").small().outline()),
+            )
+            .child(
+                row("xsmall")
+                    .child(div().w(px(260.0)).child(Input::new(&f[2]).xsmall()))
+                    .child(ui::button("x").label("Add").xsmall().outline()),
+            )
+            .child(row("placeholder").child(div().w(px(260.0)).child(Input::new(&f[3]))))
+            .child(row("focused").child(div().w(px(260.0)).child(Input::new(&f[4]))))
+            .child(
+                row("disabled").child(div().w(px(260.0)).child(Input::new(&f[5]).disabled(true))),
+            )
+            .child(row("password").child(div().w(px(260.0)).child(Input::new(&f[6]).mask_toggle())))
+            .child(
+                row("search").child(
+                    div().w(px(260.0)).child(
+                        Input::new(&f[7])
+                            .small()
+                            .cleanable(true)
+                            .prefix(gpui_component::Icon::new(IconName::Search).small()),
+                    ),
+                ),
+            )
+    }
+}
+
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn inputs() {
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let window = cx
+            .open_window(size(px(520.0), px(420.0)), |window, cx| {
+                crate::theme::apply(appearance, window, cx);
+                let values = [
+                    ("https://api.example.com/orders", ""),
+                    ("Authorization", ""),
+                    ("orders", ""),
+                    ("", "Collection name"),
+                    ("My API", ""),
+                    ("3", ""),
+                    ("hunter2", ""),
+                    ("orders", ""),
+                ];
+                let fields = values
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, (value, placeholder))| {
+                        cx.new(|cx| {
+                            let s = InputState::new(window, cx)
+                                .default_value(*value)
+                                .placeholder(*placeholder);
+                            if ix == 6 { s.masked(true) } else { s }
+                        })
+                    })
+                    .collect();
+                cx.new(|_| Inputs { fields })
+            })
+            .unwrap();
+        cx.simulate_window_scale_factor_change(window.into(), 2.0);
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, _| window.refresh())
+                .unwrap();
+            cx.advance_clock(std::time::Duration::from_millis(400));
+        }
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        let path = dir.join(format!("inputs-{name}.png"));
+        image.save(&path).unwrap();
+        println!("{}", path.display());
+    }
+}
+
+/// Field sizes proposed to match the buttons: height, text and padding.
+fn proposed_metrics(size: gpui_component::Size) -> (f32, f32, f32) {
+    match size {
+        gpui_component::Size::XSmall => (24.0, 12.0, 8.0),
+        gpui_component::Size::Small => (28.0, 12.5, 9.0),
+        _ => (32.0, 13.0, 10.0),
+    }
+}
+
+/// An input dressed as proposed: matched height and text, a filled well.
+fn proposed(input: Input, size: gpui_component::Size, cx: &gpui::App) -> Input {
+    let (height, text, pad) = proposed_metrics(size);
+    let colors = crate::theme::colors(cx);
+    gpui::Styled::h(input.with_size(size), px(height))
+        .text_size(px(text))
+        .px(px(pad))
+        .py_0()
+        .bg(colors.field)
+}
+
+/// Today's fields beside the proposed ones, state by state.
+struct FieldProposal {
+    now: Vec<gpui::Entity<InputState>>,
+    new: Vec<gpui::Entity<InputState>>,
+    current_commit: gpui::Entity<gpui_component::input::TextareaState>,
+    proposed_commit: gpui::Entity<gpui_component::input::TextareaState>,
+}
+
+impl Render for FieldProposal {
+    #[allow(clippy::too_many_lines, reason = "one mock row per state")]
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_component::Size;
+        use gpui_component::input::Textarea;
+        self.now[4].update(cx, |s, cx| s.focus(window, cx));
+        self.new[4].update(cx, |s, cx| s.focus(window, cx));
+        let theme = cx.theme().clone();
+        let colors = *crate::theme::colors(cx);
+        let (n, p) = (&self.now, &self.new);
+        let label = |text: &'static str| {
+            div()
+                .w(px(96.0))
+                .flex_none()
+                .text_size(px(12.0))
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let cell = |el: gpui::AnyElement| div().w(px(330.0)).flex_none().child(el);
+        let row = |name: &'static str, now: gpui::AnyElement, new: gpui::AnyElement| {
+            h_flex()
+                .items_start()
+                .gap_4()
+                .child(label(name).mt(px(6.0)))
+                .child(cell(now))
+                .child(cell(new))
+        };
+        let with_button = |input: Input, button: ui::Button| {
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().child(input))
+                .child(button)
+                .into_any_element()
+        };
+        let hover_border = theme.input.blend(theme.foreground.opacity(0.14));
+        let unit = |text: &'static str| {
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let error = |text: &'static str| {
+            div()
+                .mt(px(5.0))
+                .text_size(px(12.0))
+                .text_color(theme.danger)
+                .child(text)
+        };
+        v_flex()
+            .size_full()
+            .p_5()
+            .gap(px(10.0))
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(
+                h_flex()
+                    .gap_4()
+                    .pb_1()
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(div().w(px(96.0)))
+                    .child(div().w(px(330.0)).child("Now"))
+                    .child(div().w(px(330.0)).child("Proposed")),
+            )
+            .child(row(
+                "Medium",
+                with_button(Input::new(&n[0]), ui::button("a").label("Send").primary()),
+                with_button(
+                    proposed(Input::new(&p[0]), Size::Medium, cx),
+                    ui::button("b").label("Send").primary(),
+                ),
+            ))
+            .child(row(
+                "Small",
+                with_button(
+                    Input::new(&n[1]).small(),
+                    ui::button("c").label("Add").small().outline(),
+                ),
+                with_button(
+                    proposed(Input::new(&p[1]), Size::Small, cx),
+                    ui::button("d").label("Add").small().outline(),
+                ),
+            ))
+            .child(row(
+                "XSmall",
+                with_button(
+                    Input::new(&n[2]).xsmall(),
+                    ui::button("e").label("Add").xsmall().outline(),
+                ),
+                with_button(
+                    proposed(Input::new(&p[2]), Size::XSmall, cx),
+                    ui::button("f").label("Add").xsmall().outline(),
+                ),
+            ))
+            .child(row(
+                "Placeholder",
+                Input::new(&n[3]).into_any_element(),
+                proposed(Input::new(&p[3]), Size::Medium, cx).into_any_element(),
+            ))
+            .child(row(
+                "Focused",
+                Input::new(&n[4]).into_any_element(),
+                proposed(Input::new(&p[4]), Size::Medium, cx).into_any_element(),
+            ))
+            .child(row(
+                "Hover",
+                Input::new(&n[5]).into_any_element(),
+                proposed(Input::new(&p[5]), Size::Medium, cx)
+                    .border_color(hover_border)
+                    .into_any_element(),
+            ))
+            .child(row(
+                "Disabled",
+                Input::new(&n[6]).disabled(true).into_any_element(),
+                proposed(Input::new(&p[6]).disabled(true), Size::Medium, cx)
+                    .bg(theme.background)
+                    .border_color(theme.input.opacity(0.6))
+                    .text_color(theme.muted_foreground)
+                    .into_any_element(),
+            ))
+            .child(row(
+                "Error",
+                v_flex()
+                    .child(Input::new(&n[7]))
+                    .child(
+                        div()
+                            .mt_2()
+                            .text_size(px(12.0))
+                            .text_color(theme.danger)
+                            .child(
+                                "Couldn't create the collection: a folder named \"orders\" exists.",
+                            ),
+                    )
+                    .into_any_element(),
+                v_flex()
+                    .child(proposed(Input::new(&p[7]), Size::Medium, cx).border_color(theme.danger))
+                    .child(error("A folder with this name already exists."))
+                    .into_any_element(),
+            ))
+            .child(row(
+                "Password",
+                Input::new(&n[8]).mask_toggle().into_any_element(),
+                proposed(Input::new(&p[8]).mask_toggle(), Size::Medium, cx).into_any_element(),
+            ))
+            .child(row(
+                "Search",
+                Input::new(&n[9])
+                    .small()
+                    .cleanable(true)
+                    .prefix(gpui_component::Icon::new(IconName::Search).small())
+                    .into_any_element(),
+                proposed(
+                    Input::new(&p[9]).cleanable(true).prefix(
+                        gpui_component::Icon::new(IconName::Search)
+                            .size(px(13.0))
+                            .text_color(theme.muted_foreground),
+                    ),
+                    Size::Small,
+                    cx,
+                )
+                .into_any_element(),
+            ))
+            .child(row(
+                "Number",
+                Input::new(&n[10]).small().into_any_element(),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        proposed(Input::new(&p[10]).suffix(unit("ms")), Size::Small, cx)
+                            .w(px(120.0)),
+                    )
+                    .into_any_element(),
+            ))
+            .child(row(
+                "Mono value",
+                Input::new(&n[11]).into_any_element(),
+                proposed(Input::new(&p[11]), Size::Medium, cx)
+                    .font_family("JetBrains Mono")
+                    .text_size(px(12.5))
+                    .into_any_element(),
+            ))
+            .child(row(
+                "Text area",
+                Textarea::new(&self.current_commit).into_any_element(),
+                Textarea::new(&self.proposed_commit)
+                    .bg(colors.field)
+                    .text_size(px(13.0))
+                    .into_any_element(),
+            ))
+    }
+}
+
+/// Renders `FieldProposal` in dark and light.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn field_proposal() {
+    use gpui_component::input::TextareaState;
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let values: [(&str, &str); 12] = [
+        ("https://api.example.com/orders", ""),
+        ("Authorization", ""),
+        ("orders", ""),
+        ("", "Collection name"),
+        ("My API", ""),
+        ("Bearer {{token}}", ""),
+        ("3", ""),
+        ("orders", ""),
+        ("hunter2", ""),
+        ("orders", ""),
+        ("250", ""),
+        ("{{baseUrl}}/orders/1042?expand=items", ""),
+    ];
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let window = cx
+            .open_window(size(px(860.0), px(760.0)), |window, cx| {
+                crate::theme::apply(appearance, window, cx);
+                let mut fields = |cx: &mut gpui::App| -> Vec<gpui::Entity<InputState>> {
+                    values
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, (value, placeholder))| {
+                            cx.new(|cx| {
+                                let s = InputState::new(window, cx)
+                                    .default_value(*value)
+                                    .placeholder(*placeholder);
+                                if ix == 8 { s.masked(true) } else { s }
+                            })
+                        })
+                        .collect()
+                };
+                let now = fields(cx);
+                let new = fields(cx);
+                let mut commit = |cx: &mut gpui::App| {
+                    cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .auto_grow(3, 10)
+                            .default_value("Add order search\n\nSearches by customer and date.")
+                    })
+                };
+                let current_commit = commit(cx);
+                let proposed_commit = commit(cx);
+                cx.new(|_| FieldProposal {
+                    now,
+                    new,
+                    current_commit,
+                    proposed_commit,
+                })
+            })
+            .unwrap();
+        cx.simulate_window_scale_factor_change(window.into(), 2.0);
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, _| window.refresh())
+                .unwrap();
+            cx.advance_clock(std::time::Duration::from_millis(400));
+        }
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        let path = dir.join(format!("fields-{name}.png"));
+        image.save(&path).unwrap();
+        println!("{}", path.display());
+    }
+}
