@@ -822,3 +822,121 @@ fn fields() {
         println!("{}", path.display());
     }
 }
+
+/// A plain Butter window, with the toast layer drawn over it as the
+/// workspace does.
+struct ToastWindow;
+
+impl Render for ToastWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = crate::theme::colors(cx);
+        let line = |w: f32| div().h(px(8.0)).w(px(w)).rounded(px(4.0)).bg(theme.border);
+        div()
+            .relative()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .font_family(theme.font_family.clone())
+            .child(
+                v_flex()
+                    .size_full()
+                    .child(
+                        h_flex()
+                            .h(px(46.0))
+                            .px_3()
+                            .gap_2()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .bg(colors.panel)
+                            .child(ui::logo(22.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child("Shop API"),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .items_start()
+                            .child(
+                                v_flex()
+                                    .w(px(220.0))
+                                    .h_full()
+                                    .p_3()
+                                    .gap_3()
+                                    .bg(colors.panel)
+                                    .border_r_1()
+                                    .border_color(theme.border)
+                                    .children([120.0, 150.0, 96.0, 140.0, 110.0].map(line)),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .p_3()
+                                    .gap_3()
+                                    .children([300.0, 220.0, 260.0].map(line)),
+                            ),
+                    ),
+            )
+            .child(crate::toast::layer(cx))
+    }
+}
+
+/// Renders real toasts over a Butter window, in dark and light.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn toasts() {
+    use crate::toast::{self, Toast};
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let window = cx
+            .open_window(size(px(880.0), px(440.0)), |window, cx| {
+                crate::theme::apply(appearance, window, cx);
+                cx.new(|_| ToastWindow)
+            })
+            .unwrap();
+        cx.simulate_window_scale_factor_change(window.into(), 2.0);
+        cx.update(|cx| {
+            toast::clear(cx);
+            toast::show(Toast::success("Pushed to origin/main").detail("3 commits"), cx);
+            toast::show(
+                Toast::warning("Exported with 2 warnings")
+                    .detail("Scripts in Auth weren't converted."),
+                cx,
+            );
+            toast::show(
+                Toast::error_or(
+                    "error: Your local changes to the following files would be overwritten by merge:\n\torders/list.json\n\torders/create.json\nPlease commit your changes or stash them before you merge.\nAborting",
+                    "Couldn't pull",
+                ),
+                cx,
+            );
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, _| window.refresh())
+                .unwrap();
+            cx.advance_clock(std::time::Duration::from_millis(400));
+        }
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        let path = dir.join(format!("toasts-{name}.png"));
+        image.save(&path).unwrap();
+        println!("{}", path.display());
+    }
+}

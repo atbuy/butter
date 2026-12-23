@@ -2601,9 +2601,14 @@ fn the_git_panel_stages_hunks_and_commits(cx: &mut TestAppContext) {
     cx.simulate_input("List all orders");
     cx.simulate_keystrokes("ctrl-enter");
     cx.run_until_parked();
-    let notice = cx.read_entity(&panel, |p, _| p.notice().map(|(t, e)| (t.to_owned(), e)));
-    let (said, error) = notice.unwrap();
-    assert!(!error && said.contains("List all orders"), "{said}");
+    let said = cx.update(|_, cx| crate::toast::shown(cx).pop()).unwrap();
+    assert_eq!(said.kind(), crate::toast::Kind::Success);
+    let text = format!(
+        "{} {}",
+        said.title(),
+        said.detail_text().unwrap_or_default()
+    );
+    assert!(text.contains("List all orders"), "{text}");
     f.refresh_git(cx);
     let repo = butter_core::git::Repo::discover(&f.root).unwrap();
     assert_eq!(repo.last_message().unwrap(), "List all orders");

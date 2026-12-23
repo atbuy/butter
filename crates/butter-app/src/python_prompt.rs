@@ -5,7 +5,6 @@
 //! the answer on this machine; the collection's Python settings change it.
 
 use gpui::{App, Entity, Window};
-use gpui_component::WindowExt as _;
 
 use crate::session::Session;
 use crate::ui;
@@ -29,10 +28,7 @@ pub fn ask(
             move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                 let kept = session.update(cx, |s, cx| s.set_python_answer(Some(allow), cx));
                 if let Ok(Err(message)) = kept {
-                    window.push_notification(
-                        gpui_component::notification::Notification::warning(message),
-                        cx,
-                    );
+                    crate::toast::show(crate::toast::Toast::error_message(message), cx);
                 }
                 then(window, cx);
                 true

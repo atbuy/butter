@@ -34,6 +34,7 @@ use crate::diff_view::{self, Row};
 use crate::secret_findings::{Check, SecretFindings, SecretFindingsEvent};
 use crate::session::Session;
 use crate::theme;
+use crate::toast::{self, Toast};
 use crate::ui::{self, Inactive as _};
 
 /// Where the panel's tab sits among the collection's files.
@@ -82,11 +83,6 @@ struct Running {
     stop: Arc<AtomicBool>,
 }
 
-struct Notice {
-    text: SharedString,
-    error: bool,
-}
-
 /// A question Git asks, and where its answer goes.
 type Question = (String, std::sync::mpsc::SyncSender<Option<String>>);
 
@@ -113,7 +109,6 @@ pub struct GitPanel {
     /// A local change (staging, committing) is running.
     busy: bool,
     running: Option<Running>,
-    notice: Option<Notice>,
     showing_log: bool,
     /// Answers Git's questions while a fetch, pull or push runs.
     askpass: Option<askpass::Server>,
@@ -152,7 +147,6 @@ impl GitPanel {
             typed: None,
             busy: false,
             running: None,
-            notice: None,
             showing_log: false,
             askpass: None,
             questions: Task::ready(()),
@@ -272,11 +266,10 @@ impl GitPanel {
             let view = cx.new(|cx| {
                 ConflictView::new(repo, change.path.clone(), conflict, operation, window, cx)
             });
-            let subscription =
-                cx.subscribe_in(&view, window, |this, _, event, _, cx| match event {
-                    ConflictViewEvent::Resolved => cx.emit(GitPanelEvent::Changed),
-                    ConflictViewEvent::Failed(message) => this.fail(message.clone(), cx),
-                });
+            let subscription = cx.subscribe_in(&view, window, |_, _, event, _, cx| match event {
+                ConflictViewEvent::Resolved => cx.emit(GitPanelEvent::Changed),
+                ConflictViewEvent::Failed(message) => Self::fail(message, cx),
+            });
             self.detail = Detail::Conflict {
                 view,
                 _subscription: subscription,
@@ -316,12 +309,8 @@ impl GitPanel {
         cx.notify();
     }
 
-    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
-        self.notice = Some(Notice {
-            text: message.into(),
-            error: true,
-        });
-        cx.notify();
+    fn fail(message: &str, cx: &mut App) {
+        toast::show(Toast::error_or(message, "Git couldn't finish"), cx);
     }
 
     /// Runs a local change off the UI thread; says what went wrong, if
@@ -337,7 +326,6 @@ impl GitPanel {
             return;
         }
         self.busy = true;
-        self.notice = None;
         cx.notify();
         let repo = self.repo.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -346,13 +334,12 @@ impl GitPanel {
                 this.busy = false;
                 match result {
                     Ok(said) => {
-                        this.notice = said.map(|text| Notice {
-                            text: text.into(),
-                            error: false,
-                        });
+                        if let Some(said) = said {
+                            toast::show(said_toast(&said), cx);
+                        }
                         then(this, window, cx);
                     }
-                    Err(err) => this.fail(err.to_string(), cx),
+                    Err(err) => Self::fail(&err.to_string(), cx),
                 }
                 cx.emit(GitPanelEvent::Changed);
                 cx.notify();
@@ -521,7 +508,6 @@ impl GitPanel {
             return;
         }
         self.busy = true;
-        self.notice = None;
         cx.notify();
         let check = Check::new(self.repo.clone(), self.session.read(cx));
         cx.spawn_in(window, async move |this, cx| {
@@ -531,7 +517,7 @@ impl GitPanel {
                 match found {
                     Ok(found) if found.is_empty() => this.commit_now(window, cx),
                     Ok(found) => this.show_findings(found, window, cx),
-                    Err(err) => this.fail(format!("The secret check failed: {err}"), cx),
+                    Err(err) => Self::fail(&format!("The secret check failed: {err}"), cx),
                 }
                 cx.notify();
             })
@@ -634,7 +620,6 @@ impl GitPanel {
             progress: String::new(),
             stop: Arc::clone(&stop),
         });
-        self.notice = None;
         cx.notify();
         let (tx, rx) = async_channel::unbounded::<String>();
         let repo = self.repo.clone();
@@ -659,20 +644,15 @@ impl GitPanel {
             let result = work.await;
             this.update_in(cx, |this, _, cx| {
                 this.running = None;
-                this.notice = Some(match result {
-                    Ok(said) => Notice {
-                        text: said.into(),
-                        error: false,
+                let failed = format!("Couldn't {}", what.label().to_lowercase());
+                toast::show(
+                    match result {
+                        Ok(said) => said_toast(&said),
+                        Err(GitError::Stopped) => Toast::info(format!("{} stopped", what.label())),
+                        Err(err) => Toast::error(failed).detail(err.to_string()),
                     },
-                    Err(GitError::Stopped) => Notice {
-                        text: format!("{} stopped.", what.label()).into(),
-                        error: false,
-                    },
-                    Err(err) => Notice {
-                        text: err.to_string().into(),
-                        error: true,
-                    },
-                });
+                    cx,
+                );
                 cx.emit(GitPanelEvent::Changed);
                 cx.notify();
             })
@@ -812,11 +792,6 @@ impl GitPanel {
     }
 
     #[cfg(test)]
-    pub fn notice(&self) -> Option<(&str, bool)> {
-        self.notice.as_ref().map(|n| (n.text.as_ref(), n.error))
-    }
-
-    #[cfg(test)]
     pub fn message(&self) -> Entity<TextareaState> {
         self.message.clone()
     }
@@ -940,7 +915,6 @@ impl GitPanel {
 
     fn render_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let colors = theme::colors(cx);
         let mut banners = Vec::new();
         if let Some(operation) = self.status.operation {
             let conflicts = self
@@ -986,46 +960,6 @@ impl GitPanel {
                             .inactive(self.busy)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.abort(window, cx);
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
-        if let Some(notice) = &self.notice {
-            let color = if notice.error {
-                colors.status_client_error
-            } else {
-                colors.text_secondary
-            };
-            banners.push(
-                h_flex()
-                    .id("git-notice")
-                    .role(gpui::Role::Status)
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .items_start()
-                    .when(notice.error, |d| {
-                        d.bg(colors.status_client_error.opacity(0.1))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(color)
-                            .whitespace_normal()
-                            .child(notice.text.clone()),
-                    )
-                    .child(
-                        ui::button("git-notice-close")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Close)
-                            .tooltip("Dismiss")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.notice = None;
-                                cx.notify();
                             })),
                     )
                     .into_any_element(),
@@ -1646,4 +1580,11 @@ impl Render for GitPanel {
                     .child(div().flex_1().min_w_0().h_full().child(right)),
             )
     }
+}
+
+/// What Git said it did: its first line as the title, the rest below.
+fn said_toast(said: &str) -> Toast {
+    let said = said.trim();
+    let (title, rest) = said.split_once('\n').unwrap_or((said, ""));
+    Toast::success(title.trim_end_matches('.').to_owned()).detail(rest.to_owned())
 }

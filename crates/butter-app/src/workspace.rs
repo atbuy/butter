@@ -107,7 +107,6 @@ pub struct Workspace {
     sidebar_open: bool,
     /// A problem to show until dismissed, such as a collection that failed
     /// to open.
-    notice: Option<SharedString>,
     /// Counts opens, so a slow open that finishes after a newer one is ignored.
     open_generation: u64,
     /// The Settings dialog, while open.
@@ -129,6 +128,13 @@ impl Workspace {
         theme::apply(settings.appearance, window, cx);
         crate::copy_code::init(settings.copy_fills_variables, cx);
         crate::motion::init(settings.motion, cx);
+        if let Some(notice) = notice {
+            // Shown until closed: the app is still starting up.
+            crate::toast::show(
+                crate::toast::Toast::error("Some settings couldn't be used").detail(notice),
+                cx,
+            );
+        }
         // Tests don't start the servers installed on the machine they run on.
         if !cfg!(test) {
             crate::language_server::set_enabled(settings.language_servers);
@@ -143,7 +149,6 @@ impl Workspace {
             settings,
             recent: Recent::load(),
             sidebar_open: true,
-            notice: notice.map(Into::into),
             open_generation: 0,
             settings_dialog: None,
             focus,
@@ -174,7 +179,6 @@ impl Workspace {
     fn open_now(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open_generation += 1;
         let generation = self.open_generation;
-        self.notice = None;
         self.screen = Screen::Opening(path.clone());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -260,7 +264,7 @@ impl Workspace {
             }
             Err(message) => {
                 self.screen = Screen::Start;
-                self.notice = Some(message.into());
+                crate::toast::show(crate::toast::Toast::error_message(&message), cx);
             }
         }
         cx.notify();
@@ -377,8 +381,12 @@ impl Workspace {
                         this.refresh_git(window, cx);
                     }
                     Err(err) => {
-                        this.notice =
-                            Some(format!("Couldn't read the collection again: {err}").into());
+                        crate::toast::show(
+                            crate::toast::Toast::error_message(format!(
+                                "Couldn't read the collection again: {err}"
+                            )),
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -524,7 +532,10 @@ impl Workspace {
             return;
         };
         let Some(git) = &open.git else {
-            self.notice = Some("This collection isn't in a Git repository.".into());
+            crate::toast::show(
+                crate::toast::Toast::info("This collection isn't in a Git repository"),
+                cx,
+            );
             cx.notify();
             return;
         };
@@ -567,7 +578,7 @@ impl Workspace {
         match event {
             SidebarEvent::Changed => self.reload(window, cx),
             SidebarEvent::Notice(message) => {
-                self.notice = Some(message.clone().into());
+                crate::toast::show(crate::toast::Toast::error_message(message), cx);
                 cx.notify();
             }
             SidebarEvent::Open { path, keep } => {
@@ -634,10 +645,13 @@ impl Workspace {
                         editor.restore(&path, request, window, cx);
                     }),
                     Err(err) => {
-                        this.notice = Some(
-                            format!("Couldn't read the request from the history: {err}").into(),
+                        crate::toast::show(
+                            crate::toast::Toast::error(
+                                "Couldn't read the request from the history",
+                            )
+                            .detail(err.clone()),
+                            cx,
                         );
-                        cx.notify();
                     }
                 }
             })
@@ -701,7 +715,7 @@ impl Workspace {
             }
             EditorEvent::Shown(None) => {}
             EditorEvent::Notice(message) => {
-                self.notice = Some(message.clone().into());
+                crate::toast::show(crate::toast::Toast::error_message(message), cx);
                 cx.notify();
             }
             EditorEvent::GitChanged => {
@@ -909,10 +923,12 @@ impl Workspace {
                 // Cancelled, or the picker went away.
                 Ok(Ok(None)) | Err(_) => None,
                 Ok(Err(err)) => {
-                    this.update(cx, |this, cx| {
-                        this.notice =
-                            Some(format!("Couldn't show the folder picker: {err}").into());
-                        cx.notify();
+                    cx.update(|_, cx| {
+                        crate::toast::show(
+                            crate::toast::Toast::error("Couldn't show the folder picker")
+                                .detail(err.to_string()),
+                            cx,
+                        );
                     })
                     .ok();
                     None
@@ -986,10 +1002,9 @@ impl Workspace {
             let loaded = cx
                 .background_spawn(async move { crate::import_dialog::load(&paths) })
                 .await;
-            this.update_in(cx, |this, window, cx| match loaded {
+            this.update_in(cx, |_, window, cx| match loaded {
                 Err(message) => {
-                    this.notice = Some(message.into());
-                    cx.notify();
+                    crate::toast::show(crate::toast::Toast::error_message(&message), cx);
                 }
                 Ok(loaded) => {
                     let this = cx.entity().downgrade();
@@ -1127,20 +1142,16 @@ impl Workspace {
             let code = cx
                 .background_spawn(async move { crate::engine::write_code(&job, options) })
                 .await;
-            this.update_in(cx, |this, window, cx| match code {
+            this.update(cx, |_, cx| match code {
                 Ok(code) => {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(code));
-                    window.push_notification(
-                        gpui_component::notification::Notification::success(format!(
-                            "Copied as {}",
-                            language.label()
-                        )),
+                    crate::toast::show(
+                        crate::toast::Toast::success(format!("Copied as {}", language.label())),
                         cx,
                     );
                 }
                 Err(message) => {
-                    this.notice = Some(message.into());
-                    cx.notify();
+                    crate::toast::show(crate::toast::Toast::error_message(&message), cx);
                 }
             })
             .ok();
@@ -1160,7 +1171,10 @@ impl Workspace {
         cx.update_global::<crate::copy_code::CopyChoices, _>(|c, _| c.fill_variables = fill);
         self.settings.copy_fills_variables = fill;
         if let Err(err) = self.settings.save() {
-            self.notice = Some(format!("Couldn't save the settings: {err}").into());
+            crate::toast::show(
+                crate::toast::Toast::error_message(format!("Couldn't save the settings: {err}")),
+                cx,
+            );
             cx.notify();
         }
     }
@@ -1218,18 +1232,13 @@ impl Workspace {
             return;
         };
         let root = open.collection.root.clone();
-        let this = cx.entity().downgrade();
         let show = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
-            let this = this.clone();
             crate::export_dialog::open_dialog(
                 root.clone(),
                 folder.clone(),
                 window,
                 cx,
-                move |done, window, cx| {
-                    this.update(cx, |this, cx| this.exported(&done, window, cx))
-                        .ok();
-                },
+                move |done, _, cx| Self::exported(&done, cx),
             );
         });
         let later = std::rc::Rc::clone(&show);
@@ -1240,24 +1249,22 @@ impl Workspace {
         }
     }
 
-    fn exported(
-        &mut self,
-        done: &crate::export_dialog::Done,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn exported(done: &crate::export_dialog::Done, cx: &mut App) {
         if done.warnings.is_empty() {
             let name = done
                 .path
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            window.push_notification(
-                gpui_component::notification::Notification::success(format!("Exported to {name}")),
+            crate::toast::show(
+                crate::toast::Toast::success(format!("Exported to {name}")),
                 cx,
             );
         } else {
-            self.notice = Some(done.warnings.join(" ").into());
-            cx.notify();
+            crate::toast::show(
+                crate::toast::Toast::warning(warnings_title("Exported", done.warnings.len()))
+                    .detail(done.warnings.join(" ")),
+                cx,
+            );
         }
     }
 
@@ -1275,9 +1282,14 @@ impl Workspace {
         } else {
             self.open(done.root.clone(), window, cx);
         }
-        if !done.warnings.is_empty() {
-            self.notice = Some(done.warnings.join(" ").into());
-            cx.notify();
+        if done.warnings.is_empty() {
+            crate::toast::show(crate::toast::Toast::success("Converted"), cx);
+        } else {
+            crate::toast::show(
+                crate::toast::Toast::warning(warnings_title("Converted", done.warnings.len()))
+                    .detail(done.warnings.join(" ")),
+                cx,
+            );
         }
     }
 
@@ -1415,7 +1427,10 @@ impl Workspace {
         self.settings.appearance = self.settings.appearance.next();
         theme::apply(self.settings.appearance, window, cx);
         if let Err(err) = self.settings.save() {
-            self.notice = Some(format!("Couldn't save the settings: {err}").into());
+            crate::toast::show(
+                crate::toast::Toast::error_message(format!("Couldn't save the settings: {err}")),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -1435,34 +1450,6 @@ impl Workspace {
             .on_click(|_: &ClickEvent, window, cx| {
                 window.dispatch_action(Box::new(CycleAppearance), cx);
             })
-    }
-
-    fn render_notice(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let message = self.notice.clone()?;
-        let theme = cx.theme();
-        Some(
-            h_flex()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded(theme.radius)
-                .bg(theme.red_light)
-                .text_color(theme.foreground)
-                .child(Icon::new(IconName::TriangleAlert).text_color(theme.danger))
-                .child(div().flex_1().min_w_0().child(message))
-                .child(
-                    ui::button("dismiss-notice")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .tooltip("Dismiss")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.notice = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-        )
     }
 
     fn render_start(&self, cx: &Context<Self>) -> AnyElement {
@@ -1500,7 +1487,6 @@ impl Workspace {
                                 .child(format!("Opening {path}…")),
                         )
                     })
-                    .children(self.render_notice(cx))
                     .when(!recent.is_empty(), |this| {
                         this.child(
                             v_flex()
@@ -1756,10 +1742,6 @@ impl Workspace {
         let main = v_flex()
             .flex_1()
             .min_w_0()
-            .children(
-                self.render_notice(cx)
-                    .map(|notice| div().p_3().pb_0().child(notice)),
-            )
             .child(div().flex_1().min_h_0().child(open.editor.clone()));
 
         let git = open.git.as_ref().and_then(|g| g.status.as_deref());
@@ -2029,6 +2011,7 @@ impl Render for Workspace {
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
             .child(content)
+            .child(crate::toast::layer(cx))
     }
 }
 
@@ -2095,3 +2078,12 @@ mod tests {
 
 #[cfg(test)]
 mod ui_tests;
+
+/// "Exported with 2 warnings", for `what` done with `count` warnings.
+fn warnings_title(what: &str, count: usize) -> String {
+    if count == 1 {
+        format!("{what} with a warning")
+    } else {
+        format!("{what} with {count} warnings")
+    }
+}

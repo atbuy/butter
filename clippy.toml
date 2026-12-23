@@ -12,5 +12,6 @@ disallowed-methods = [
     { path = "gpui_component::WindowExt::open_alert_dialog", reason = "use ui::open_alert_dialog, which gives dialogs Butter's entrance" },
     { path = "gpui_component::input::Input::new", reason = "use ui::input, which sizes and fills fields like the rest of Butter" },
     { path = "gpui_component::input::Textarea::new", reason = "use ui::textarea, which fills text areas like the rest of Butter" },
+    { path = "gpui_component::WindowExt::push_notification", reason = "use toast::show, Butter's toasts at the top centre" },
     { path = "gpui_component::Disableable::disabled", reason = "use ui::Inactive::inactive, which also puts the arrow back" },
 ]
