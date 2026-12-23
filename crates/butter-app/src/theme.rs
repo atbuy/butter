@@ -444,6 +444,9 @@ pub fn apply(appearance: Appearance, window: &mut Window, cx: &mut App) {
     };
     cx.set_global(colors);
     Theme::change(mode, Some(window), cx);
+    // A focused field shows a 1px border in the ring colour, and a button or
+    // row a 1px line, never the 3px translucent band drawn outside the edge.
+    Theme::global_mut(cx).focus_ring = false;
 }
 
 /// Butter's colours for the active variant.
@@ -520,6 +523,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn focus_border_is_solid_and_visible() {
+        // Focus is a single 1px border in `ring`, so it can't lean on
+        // transparency and has to stand out from the window on its own.
+        for json in BUILT_IN_THEMES {
+            let theme: Value = serde_json::from_str(json).unwrap();
+            for variant in theme["themes"].as_array().unwrap() {
+                let colors = &variant["colors"];
+                let ring = colors["ring"].as_str().unwrap();
+                let window = colors["background"].as_str().unwrap();
+                assert_eq!(
+                    ring.len(),
+                    7,
+                    "{} {}: ring {ring} has an alpha channel",
+                    theme["name"],
+                    variant["mode"],
+                );
+                let ratio = contrast(ring, window);
+                assert!(
+                    ratio >= 3.0,
+                    "{} {}: focus border {ring} on {window} is {ratio:.2}:1",
+                    theme["name"],
+                    variant["mode"],
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn applying_a_theme_drops_the_wide_focus_ring(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            init(cx).unwrap();
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            apply(Appearance::Dark, window, cx);
+            gpui::Empty
+        });
+        cx.update(|_, cx| assert!(!gpui_component::ActiveTheme::theme(cx).focus_ring));
     }
 
     #[test]
