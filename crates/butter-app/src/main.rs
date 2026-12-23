@@ -37,6 +37,8 @@ mod request_view;
 mod response_panel;
 mod response_text;
 mod runner_view;
+#[cfg(test)]
+mod screenshots;
 mod script_editor;
 mod script_help;
 mod secret_findings;

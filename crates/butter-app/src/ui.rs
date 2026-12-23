@@ -12,17 +12,20 @@
 
 #![allow(clippy::disallowed_methods)]
 
+mod button;
+
+pub use button::Button;
+
 use gpui::{ElementId, Styled};
 use gpui_component::Disableable;
-use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::radio::Radio;
 use gpui_component::switch::Switch;
 use gpui_component::tab::Tab;
 
-/// A button that shows the pointer.
+/// A button in Butter's sizes that shows the pointer.
 pub fn button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).cursor_pointer()
+    Button::new(id)
 }
 
 /// A checkbox that shows the pointer.

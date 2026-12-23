@@ -1390,6 +1390,7 @@ impl GitPanel {
                                 d.child(
                                     ui::button(("discard-hunk", h))
                                         .xsmall()
+                                        .h(px(HUNK_BUTTON_HEIGHT))
                                         .ghost()
                                         .label("Discard")
                                         .inactive(self.busy)
@@ -1403,6 +1404,7 @@ impl GitPanel {
                             .child(
                                 ui::button(("stage-hunk", h))
                                     .xsmall()
+                                    .h(px(HUNK_BUTTON_HEIGHT))
                                     .outline()
                                     .label(if staged { "Unstage hunk" } else { "Stage hunk" })
                                     .inactive(self.busy)
@@ -1555,6 +1557,8 @@ impl GitPanel {
 
 /// How tall a diff row is.
 const ROW_HEIGHT: f32 = 22.0;
+/// Shorter than an extra-small button, to fit a hunk's header row.
+const HUNK_BUTTON_HEIGHT: f32 = 18.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {

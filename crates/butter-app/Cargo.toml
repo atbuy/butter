@@ -34,6 +34,10 @@ tokio = { version = "1.54.2", features = ["rt-multi-thread"] }
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
+# Headless rendering for the screenshot tests (src/screenshots.rs).
+gpui_platform = { version = "=0.3.0", features = ["test-support"] }
+gpui_renderer_wgpu = "=0.3.0"
+image = { version = "0.25.9", default-features = false, features = ["png"] }
 rcgen = "0.14.7"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile = "3.27.0"

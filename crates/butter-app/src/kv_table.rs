@@ -26,7 +26,7 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::headers;
@@ -619,17 +619,10 @@ impl KvTable {
                     .h_full()
                     .accessibility_label(format!("Operator {current}"))
                     .child(
-                        h_flex()
-                            .w_full()
-                            .justify_between()
+                        div()
                             .font_family("JetBrains Mono")
                             .text_size(px(12.5))
-                            .child(current.as_str())
-                            .child(
-                                gpui_component::Icon::new(IconName::ChevronDown)
-                                    .small()
-                                    .text_color(theme::colors(cx).text_secondary),
-                            ),
+                            .child(current.as_str()),
                     )
                     .dropdown_menu(move |menu, window, cx| {
                         let menu = menu

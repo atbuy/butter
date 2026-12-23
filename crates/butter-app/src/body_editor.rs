@@ -13,8 +13,8 @@ use gpui::{
     ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::button::ButtonVariants as _;
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::actions::FormatBody;
@@ -632,7 +632,7 @@ impl Render for BodyEditor {
     }
 }
 
-fn add_file_button(cx: &mut Context<BodyEditor>) -> Button {
+fn add_file_button(cx: &mut Context<BodyEditor>) -> ui::Button {
     ui::button("add-file")
         .small()
         .icon(IconName::Plus)

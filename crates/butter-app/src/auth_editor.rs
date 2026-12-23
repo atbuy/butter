@@ -14,7 +14,7 @@ use gpui::{
     Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::radio::RadioGroup;
 use gpui_component::{Sizable as _, h_flex, v_flex};
 

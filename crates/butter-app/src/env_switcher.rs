@@ -4,12 +4,12 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, Context, DismissEvent, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Window, div,
 };
+use gpui_component::Sizable as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
-use gpui_component::{IconName, Sizable as _, h_flex};
 
 use crate::actions::{self, ChooseEnvironment, EditEnvironments};
 use crate::session::Session;
@@ -91,19 +91,12 @@ impl Render for EnvSwitcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
         let chosen = self.session.read(cx).environment().map(str::to_owned);
-        let label = h_flex()
-            .gap_1p5()
-            .child(match chosen {
-                Some(name) => div().child(name),
-                None => div()
-                    .text_color(colors.text_secondary)
-                    .child("No environment"),
-            })
-            .child(
-                gpui_component::Icon::new(IconName::ChevronDown)
-                    .size(px(14.0))
-                    .text_color(colors.text_secondary),
-            );
+        let label = match chosen {
+            Some(name) => div().child(name),
+            None => div()
+                .text_color(colors.text_secondary)
+                .child("No environment"),
+        };
         let this = cx.entity().downgrade();
         let menu = self.menu.as_ref().map(|(menu, _)| menu.clone());
         let menu_focus = menu
@@ -129,6 +122,7 @@ impl Render for EnvSwitcher {
                     .ghost()
                     .small()
                     .child(label)
+                    .dropdown_caret(true)
                     .tooltip_with_action(
                         "Environment",
                         &ChooseEnvironment,

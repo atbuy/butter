@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants};
 use gpui_component::input::{Input, InputState};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::session::{OpenSecrets, Session};

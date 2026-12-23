@@ -12,7 +12,7 @@ use gpui::{
     ClickEvent, Context, Entity, EventEmitter, ImageSource, IntoElement, ParentElement as _,
     Render, Resource, SharedUri, Styled as _, Subscription, Window, div,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 
@@ -153,7 +153,7 @@ impl Render for DocsEditor {
 }
 
 /// "Done" while editing, "Edit" with docs, "Add docs" without.
-fn toggle_button(editing: bool, has_docs: bool) -> Button {
+fn toggle_button(editing: bool, has_docs: bool) -> ui::Button {
     let button = ui::button("docs-toggle").ghost().small();
     if editing {
         button.icon(IconName::Check).label("Done")

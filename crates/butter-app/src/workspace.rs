@@ -16,7 +16,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     img, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
@@ -1386,7 +1386,7 @@ impl Workspace {
             .map(|err| format!("Couldn't save the settings: {err}"))
     }
 
-    fn settings_button() -> Button {
+    fn settings_button() -> ui::Button {
         ui::button("settings")
             .ghost()
             .icon(Icon::empty().path("icons/settings.svg"))
@@ -1415,7 +1415,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn appearance_button(&self) -> Button {
+    fn appearance_button(&self) -> ui::Button {
         let appearance = self.settings.appearance;
         let icon = match appearance {
             Appearance::System => Icon::empty().path("icons/sun-moon.svg"),
