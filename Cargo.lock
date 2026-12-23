@@ -924,10 +924,12 @@ name = "butter-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.14.3",
  "async-channel",
  "butter-core",
  "butter-vim",
  "env_logger",
+ "futures-util",
  "gpui",
  "gpui-base",
  "gpui-component",

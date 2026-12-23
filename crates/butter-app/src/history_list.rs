@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 
 use crate::actions::{
@@ -259,7 +259,7 @@ impl HistoryList {
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
         let name = session.read(cx).collection().name.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        ui::open_alert_dialog(window, cx, move |alert, _, _| {
             let session = session.clone();
             alert
                 .title(format!("Clear the history of “{name}”?"))

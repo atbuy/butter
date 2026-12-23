@@ -28,7 +28,7 @@ use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::kbd::Kbd;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
 use crate::actions::{FindInText, RESPONSE_TEXT};
@@ -1727,7 +1727,7 @@ impl Render for ResponsePanel {
 fn confirm_trust(refused: ServerCertificate, window: &mut Window, cx: &mut Context<ResponsePanel>) {
     let this = cx.entity().downgrade();
     let info = refused.info();
-    window.open_alert_dialog(cx, move |alert, _, cx| {
+    ui::open_alert_dialog(window, cx, move |alert, _, cx| {
         let this = this.clone();
         let refused = refused.clone();
         let alert = alert
@@ -1751,7 +1751,7 @@ fn confirm_trust(refused: ServerCertificate, window: &mut Window, cx: &mut Conte
 /// Asks before skipping certificate checks for `server`.
 fn confirm_skip(server: String, window: &mut Window, cx: &mut Context<ResponsePanel>) {
     let this = cx.entity().downgrade();
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    ui::open_alert_dialog(window, cx, move |alert, _, _| {
         let this = this.clone();
         let server = server.clone();
         alert

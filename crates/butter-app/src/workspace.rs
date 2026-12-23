@@ -128,6 +128,7 @@ impl Workspace {
         window.focus(&focus, cx);
         theme::apply(settings.appearance, window, cx);
         crate::copy_code::init(settings.copy_fills_variables, cx);
+        crate::motion::init(settings.motion, cx);
         // Tests don't start the servers installed on the machine they run on.
         if !cfg!(test) {
             crate::language_server::set_enabled(settings.language_servers);
@@ -1363,6 +1364,10 @@ impl Workspace {
                     open.editor
                         .update(cx, |editor, cx| editor.set_mode(*mode, cx));
                 }
+            }
+            Change::Motion(motion) => {
+                self.settings.motion = *motion;
+                crate::motion::set(*motion, cx);
             }
             Change::VimMode(on) => {
                 self.settings.vim_mode = *on;

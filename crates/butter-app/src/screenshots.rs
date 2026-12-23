@@ -576,3 +576,72 @@ fn logo() {
         println!("{}", path.display());
     }
 }
+
+/// A request bar mid-send above a bordered panel, as the request view lays
+/// them out.
+struct Sending;
+
+impl Render for Sending {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .child(
+                h_flex()
+                    .relative()
+                    .h(px(48.0))
+                    .px_3()
+                    .child("GET  https://api.example.com/orders")
+                    .child(ui::motion::sending_bar("sending", cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .bg(crate::theme::colors(cx).panel),
+            )
+    }
+}
+
+/// Renders `Sending` mid-sweep, then with motion reduced.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn sending_bar() {
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::theme::init(cx).unwrap();
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for reduce in [false, true] {
+        cx.update(|cx| cx.set_reduce_motion(reduce));
+        let window = cx
+            .open_window(size(px(420.0), px(110.0)), |window, cx| {
+                crate::theme::apply(Appearance::Dark, window, cx);
+                cx.new(|_| Sending)
+            })
+            .unwrap();
+        cx.simulate_window_scale_factor_change(window.into(), 2.0);
+        cx.allow_parking();
+        // Part way into the sweep, on the test clock.
+        for _ in 0..30 {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, _| window.refresh())
+                .unwrap();
+            cx.advance_clock(std::time::Duration::from_millis(15));
+        }
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        let name = if reduce { "reduced" } else { "full" };
+        let path = dir.join(format!("sending-{name}.png"));
+        image.save(&path).unwrap();
+        println!("{}", path.display());
+    }
+}

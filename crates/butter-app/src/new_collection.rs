@@ -248,7 +248,7 @@ pub fn open_dialog(
         )
         .detach();
     let focus = form.focus_handle(cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let busy = form.read(cx).busy;
         let create = form.clone();
         dialog

@@ -446,7 +446,10 @@ pub fn apply(appearance: Appearance, window: &mut Window, cx: &mut App) {
     Theme::change(mode, Some(window), cx);
     // A focused field shows a 1px border in the ring colour, and a button or
     // row a 1px line, never the 3px translucent band drawn outside the edge.
-    Theme::global_mut(cx).focus_ring = false;
+    let theme = Theme::global_mut(cx);
+    theme.focus_ring = false;
+    // Dialogs fade in and settle, and fade out, at Butter's pace.
+    theme.motion.duration_normal = crate::ui::motion::DIALOG;
 }
 
 /// Butter's colours for the active variant.

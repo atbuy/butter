@@ -470,7 +470,7 @@ impl GitPanel {
     ) {
         let this = cx.entity().downgrade();
         let then = std::rc::Rc::new(then);
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        ui::open_alert_dialog(window, cx, move |alert, _, _| {
             let this = this.clone();
             let then = then.clone();
             alert
@@ -740,7 +740,7 @@ impl GitPanel {
         let reply = std::rc::Rc::new(Reply(Some(reply)));
         let focus = input.read(cx).focus_handle(cx);
         let title: SharedString = question.trim().trim_end_matches(':').to_owned().into();
-        window.open_dialog(cx, move |dialog, _, _| {
+        ui::open_dialog(window, cx, move |dialog, _, _| {
             let answer = input.clone();
             let ok = reply.clone();
             let cancel = reply.clone();

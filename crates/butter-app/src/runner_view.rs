@@ -28,7 +28,7 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputState};
 use gpui_component::resizable::{h_resizable, resizable_panel};
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
 use crate::actions::{self, RunCollection};
 use crate::engine::{self, Outcome, RunHandle, RunUpdate, Sent};
@@ -423,7 +423,7 @@ impl RunnerView {
         };
         let name = self.name.clone();
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        ui::open_alert_dialog(window, cx, move |alert, _, _| {
             let this = this.clone();
             let settings = settings.clone();
             alert

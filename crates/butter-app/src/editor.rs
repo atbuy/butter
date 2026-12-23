@@ -1237,7 +1237,7 @@ pub fn confirm_unsaved(
 ) {
     let title = title.to_owned();
     let done = std::rc::Rc::new(done);
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (save_views, discard_views) = (views.clone(), views.clone());
         let (on_save, on_discard, on_cancel) = (done.clone(), done.clone(), done.clone());
         dialog

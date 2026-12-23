@@ -478,7 +478,7 @@ impl EnvEditor {
             return;
         }
         let this = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        ui::open_dialog(window, cx, move |dialog, _, _| {
             let (save, discard) = (this.clone(), this.clone());
             dialog
                 .title("Save the changes to your environments?")
@@ -711,7 +711,7 @@ impl EnvEditor {
     fn confirm_delete(name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let name = name.to_owned();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        ui::open_alert_dialog(window, cx, move |alert, _, _| {
             let this = this.clone();
             let name = name.clone();
             alert
@@ -1324,7 +1324,7 @@ pub fn open_dialog(
 ) -> Entity<EnvEditor> {
     let editor = cx.new(|cx| EnvEditor::new(session, selected, None, window, cx));
     let content = editor.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .w(px(WIDTH))
             .p_0()

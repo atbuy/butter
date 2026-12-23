@@ -18,9 +18,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::response_panel::{certificate_details, local_date};
 use crate::session::Session;
@@ -648,7 +646,7 @@ impl Render for CertificatesView {
 fn show_details(title: &str, certificates: &[CertificateInfo], window: &mut Window, cx: &mut App) {
     let title = title.to_owned();
     let certificates = certificates.to_vec();
-    window.open_alert_dialog(cx, move |alert, _, cx| {
+    ui::open_alert_dialog(window, cx, move |alert, _, cx| {
         let border = cx.theme().border;
         let details = v_flex()
             .gap_3()

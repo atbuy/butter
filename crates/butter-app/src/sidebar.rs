@@ -10,10 +10,12 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use butter_core::collection::{Collection, Kind, Node};
 use butter_core::git;
 use butter_core::model::Method;
+use gpui::AnimationExt as _;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -25,9 +27,7 @@ use gpui::{
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt, h_flex, v_flex};
 
 use crate::actions::{
     self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, ExportFolder, FolderSettings,
@@ -127,6 +127,8 @@ pub struct Sidebar {
     collection: Arc<Collection>,
     rows: Vec<Row>,
     expanded: HashSet<PathBuf>,
+    /// The folder last opened or closed by hand, so only its caret turns.
+    turned: Option<Turn>,
     selected: Option<PathBuf>,
     renaming: Option<Renaming>,
     drop: Option<DropTarget>,
@@ -159,6 +161,7 @@ impl Sidebar {
             collection,
             rows: Vec::new(),
             expanded,
+            turned: None,
             selected: None,
             renaming: None,
             drop: None,
@@ -326,11 +329,18 @@ impl Sidebar {
         if row.kind != RowKind::Folder || row.expanded == open {
             return;
         }
+        let path = row.path.clone();
         if open {
-            self.expanded.insert(row.path.clone());
+            self.expanded.insert(path.clone());
         } else {
-            self.expanded.remove(&row.path);
+            self.expanded.remove(&path);
         }
+        let count = self.turned.as_ref().map_or(0, |t| t.count + 1);
+        self.turned = Some(Turn {
+            path,
+            count,
+            at: Instant::now(),
+        });
         self.rebuild_rows();
         cx.notify();
     }
@@ -594,7 +604,7 @@ impl Sidebar {
             .or_else(|| ix.checked_sub(1).map(|i| &self.rows[i]))
             .map(|r| r.path.clone());
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        ui::open_alert_dialog(window, cx, move |alert, _, _| {
             let this = this.clone();
             let path = path.clone();
             let next = next.clone();
@@ -840,6 +850,15 @@ impl Sidebar {
             }
     }
 
+    /// Which turn of `row`'s caret to animate: only one turned a moment ago,
+    /// not one scrolled into view.
+    fn turn(&self, row: &Row) -> Option<u64> {
+        self.turned
+            .as_ref()
+            .filter(|t| t.path == row.path && t.at.elapsed() < ui::motion::FAST * 2)
+            .map(|t| t.count)
+    }
+
     fn render_row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[ix];
         let ringed = self.is_ringed(ix, window);
@@ -860,7 +879,7 @@ impl Sidebar {
 
         #[allow(clippy::cast_precision_loss, reason = "depths are small")]
         let indent = px(6.0 + row.depth as f32 * INDENT);
-        let leading = row_leading(row, theme.muted_foreground, cx);
+        let leading = row_leading(row, self.turn(row), theme.muted_foreground, cx);
 
         let trailing = row_trailing(ix, row, theme.muted_foreground, colors);
         let git_state = self.git_state(row);
@@ -1179,21 +1198,14 @@ fn tree_item(
 }
 
 /// The chevron and folder icon, or the request's method.
-fn row_leading(row: &Row, muted: Hsla, cx: &App) -> AnyElement {
+fn row_leading(row: &Row, turn: Option<u64>, muted: Hsla, cx: &App) -> AnyElement {
     let colors = theme::colors(cx);
     match row.kind {
         RowKind::Folder => h_flex()
             .flex_none()
             .gap_1()
             .text_color(muted)
-            .child(
-                Icon::new(if row.expanded {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .xsmall(),
-            )
+            .child(folder_caret(row, turn))
             .child(
                 Icon::new(if row.expanded {
                     IconName::FolderOpen
@@ -1221,6 +1233,35 @@ fn row_leading(row: &Row, muted: Hsla, cx: &App) -> AnyElement {
         }
         .into_any_element(),
     }
+}
+
+/// The caret before a folder: pointing right when closed, down when open.
+/// After a click it turns between the two; `turn` numbers that click.
+fn folder_caret(row: &Row, turn: Option<u64>) -> AnyElement {
+    let open = row.expanded;
+    let angle = move |t: f32| {
+        let t = if open { t } else { 1.0 - t };
+        gpui::radians(std::f32::consts::FRAC_PI_2 * t)
+    };
+    let caret = Icon::new(IconName::ChevronRight).xsmall();
+    match turn {
+        Some(count) => caret
+            .with_animation(
+                ("caret-turn", count),
+                gpui::Animation::new(ui::motion::FAST).with_easing(ui::motion::ease_out),
+                move |caret, t| caret.rotate(angle(t)),
+            )
+            .into_any_element(),
+        None => caret.rotate(angle(1.0)).into_any_element(),
+    }
+}
+
+/// The last folder opened or closed by hand.
+struct Turn {
+    path: PathBuf,
+    /// Counts the turns, so each plays its animation afresh.
+    count: u64,
+    at: Instant,
 }
 
 /// A problem marker, or a folder's request count.

@@ -26,7 +26,7 @@ use gpui_component::input::{Enter, Input, InputEvent, InputState, Undo};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 
 use crate::actions::{self, LeaveEditor, RevertEditor, SendRequest};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
@@ -209,6 +209,11 @@ pub struct RequestView {
     response: Entity<ResponsePanel>,
     /// The send under way, and how to cancel it and stop its scripts.
     sending: Option<(Task<()>, tokio::task::AbortHandle, Arc<AtomicBool>)>,
+    /// Shows the sending bar once a send has run a moment; true once it has.
+    reveal: Option<Task<()>>,
+    sending_bar: bool,
+    /// Counts the sends, so each one's bar starts its sweep afresh.
+    sends: u64,
     /// The request before a cURL command was pasted, and as the paste left
     /// it: Undo puts the first back while nothing else has changed.
     pasted: Option<(Request, Request)>,
@@ -336,6 +341,9 @@ impl RequestView {
             tests,
             response,
             sending: None,
+            reveal: None,
+            sending_bar: false,
+            sends: 0,
             pasted: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -534,7 +542,7 @@ impl RequestView {
         let target = format!("{method} {}", self.scope.read(cx).preview(&self.draft.url));
         let name = self.draft.name.clone();
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, cx| {
+        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
             let this = this.clone();
             let secondary = theme::colors(cx).text_secondary;
             alert
@@ -593,6 +601,20 @@ impl RequestView {
             .ok();
         });
         self.sending = Some((task, abort, stop));
+        self.sends += 1;
+        self.sending_bar = false;
+        self.reveal = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(ui::motion::SENDING_DELAY)
+                .await;
+            this.update(cx, |this, cx| {
+                if this.sending.is_some() {
+                    this.sending_bar = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
         cx.notify();
     }
 
@@ -609,6 +631,11 @@ impl RequestView {
     #[cfg(test)]
     pub fn is_sending(&self) -> bool {
         self.sending.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn shows_sending_bar(&self) -> bool {
+        self.sending.is_some() && self.sending_bar
     }
 
     pub fn response(&self) -> Entity<ResponsePanel> {
@@ -1147,9 +1174,13 @@ impl RequestView {
         let label = method.map_or("—", Method::as_str);
         let this = cx.entity().downgrade();
         h_flex()
+            .relative()
             .gap_2()
             .px_3()
             .py_2()
+            .when(self.sending.is_some() && self.sending_bar, |bar| {
+                bar.child(ui::motion::sending_bar(("sending-bar", self.sends), cx))
+            })
             .child(
                 ui::button("method")
                     .accessibility_label(format!("Method {label}"))

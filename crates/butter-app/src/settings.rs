@@ -58,6 +58,28 @@ pub enum TabMode {
     None,
 }
 
+/// Whether the interface animates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    /// Follow the desktop's preference for reduced motion, live.
+    #[default]
+    System,
+    /// Everything appears and moves at once.
+    Reduced,
+    Full,
+}
+
+impl Motion {
+    pub fn label(self) -> &'static str {
+        match self {
+            Motion::System => "System",
+            Motion::Reduced => "Reduced",
+            Motion::Full => "Full",
+        }
+    }
+}
+
 /// A settings file that couldn't be used.
 #[derive(Debug)]
 pub struct SettingsError {
@@ -81,6 +103,7 @@ pub struct Settings {
     pub theme: String,
     pub appearance: Appearance,
     pub tab_mode: TabMode,
+    pub motion: Motion,
     /// Vim keys in the code editors.
     pub vim_mode: bool,
     /// Whether the requests sent are kept on this machine.
@@ -103,6 +126,7 @@ impl Default for Settings {
             theme: crate::theme::DEFAULT_THEME.to_owned(),
             appearance: Appearance::default(),
             tab_mode: TabMode::default(),
+            motion: Motion::default(),
             vim_mode: false,
             keep_history: true,
             copy_fills_variables: true,
@@ -167,6 +191,13 @@ impl Settings {
         );
         read_key(
             &raw,
+            "motion",
+            "\"system\", \"reduced\" or \"full\"",
+            &mut settings.motion,
+            &mut problems,
+        );
+        read_key(
+            &raw,
             "vimMode",
             "true or false",
             &mut settings.vim_mode,
@@ -217,6 +248,10 @@ impl Settings {
         self.raw.insert(
             "tabMode".to_owned(),
             serde_json::to_value(self.tab_mode).map_err(io::Error::other)?,
+        );
+        self.raw.insert(
+            "motion".to_owned(),
+            serde_json::to_value(self.motion).map_err(io::Error::other)?,
         );
         self.raw
             .insert("vimMode".to_owned(), Value::Bool(self.vim_mode));
@@ -282,7 +317,7 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true,\n  \"languageServers\": true\n}\n"
+            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"motion\": \"system\",\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true,\n  \"languageServers\": true\n}\n"
         );
     }
 
@@ -355,6 +390,17 @@ mod tests {
             message.contains("\"stacked\"") && message.contains("\"pink\""),
             "{message}"
         );
+    }
+
+    #[test]
+    fn motion_is_read_and_bad_values_are_reported() {
+        let (_dir, path) = file(r#"{ "motion": "reduced" }"#);
+        assert_eq!(Settings::load_from(&path).0.motion, Motion::Reduced);
+        let (_dir, path) = file(r#"{ "motion": "none" }"#);
+        let (settings, problem) = Settings::load_from(&path);
+        assert_eq!(settings.motion, Motion::System);
+        let message = problem.unwrap().message;
+        assert!(message.contains("\"reduced\""), "{message}");
     }
 
     #[test]

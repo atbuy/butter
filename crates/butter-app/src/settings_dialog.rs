@@ -18,7 +18,7 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::kbd::Kbd;
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
 use crate::actions::{
@@ -26,7 +26,7 @@ use crate::actions::{
 };
 use crate::keymap::{self, COMMANDS, Command, Group, UserKeys};
 use crate::python_view::{PythonView, PythonViewEvent};
-use crate::settings::{Appearance, Settings, TabMode};
+use crate::settings::{Appearance, Motion, Settings, TabMode};
 use crate::theme::{self, Preview};
 use crate::ui::{self, Inactive as _};
 
@@ -79,6 +79,7 @@ pub enum Change {
     Theme(SharedString),
     Appearance(Appearance),
     TabMode(TabMode),
+    Motion(Motion),
     VimMode(bool),
     KeepHistory(bool),
     LanguageServers(bool),
@@ -105,6 +106,7 @@ pub struct SettingsDialog {
     theme: SharedString,
     appearance: Appearance,
     tab_mode: TabMode,
+    motion: Motion,
     vim_mode: bool,
     keep_history: bool,
     language_servers: bool,
@@ -174,6 +176,7 @@ impl SettingsDialog {
             theme: theme::active_name(cx),
             appearance: settings.appearance,
             tab_mode: settings.tab_mode,
+            motion: settings.motion,
             vim_mode: settings.vim_mode,
             keep_history: settings.keep_history,
             language_servers: settings.language_servers,
@@ -225,6 +228,7 @@ impl SettingsDialog {
             Change::Theme(name) => self.theme = name.clone(),
             Change::Appearance(appearance) => self.appearance = *appearance,
             Change::TabMode(mode) => self.tab_mode = *mode,
+            Change::Motion(motion) => self.motion = *motion,
             Change::VimMode(on) => self.vim_mode = *on,
             Change::KeepHistory(on) => self.keep_history = *on,
             Change::LanguageServers(on) => self.language_servers = *on,
@@ -515,6 +519,7 @@ impl SettingsDialog {
         v_flex()
             .gap_7()
             .child(field("Mode").child(h_flex().child(self.render_appearance_switch(cx))))
+            .child(field("Motion").child(h_flex().child(self.render_motion_switch(cx))))
             .child(
                 field("Theme")
                     .child(
@@ -601,6 +606,47 @@ impl SettingsDialog {
                                 }
                             },
                         ))
+                    }),
+            )
+    }
+
+    /// System, Reduced and Full side by side.
+    fn render_motion_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme::colors(cx);
+        choices("motion", "Motion")
+            .p_0p5()
+            .gap_0p5()
+            .rounded(theme.radius)
+            .bg(colors.field)
+            .border_1()
+            .border_color(theme.border)
+            .children(
+                [Motion::System, Motion::Reduced, Motion::Full]
+                    .into_iter()
+                    .map(|motion| {
+                        let selected = self.motion == motion;
+                        choice(h_flex().id(motion.label()), motion.label(), selected)
+                            .h(px(28.0))
+                            .px_3()
+                            .rounded(theme.radius - px(2.0))
+                            .text_size(px(12.5))
+                            .cursor_pointer()
+                            .when(selected, |d| {
+                                d.bg(theme.background)
+                                    .font_medium()
+                                    .shadow(ring(theme.border, 1.0))
+                            })
+                            .when(!selected, |d| {
+                                d.text_color(colors.text_secondary)
+                                    .hover(|d| d.text_color(theme.foreground))
+                            })
+                            .child(motion.label())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if this.motion != motion {
+                                    this.change(Change::Motion(motion), cx);
+                                }
+                            }))
                     }),
             )
     }
@@ -1202,7 +1248,7 @@ pub fn open_dialog(
 ) -> Entity<SettingsDialog> {
     let dialog = cx.new(|cx| SettingsDialog::new(settings, section, window, cx));
     let content = dialog.clone();
-    window.open_dialog(cx, move |d, _, _| {
+    ui::open_dialog(window, cx, move |d, _, _| {
         d.w(px(WIDTH))
             .p_0()
             .close_button(false)

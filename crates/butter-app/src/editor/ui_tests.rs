@@ -1543,10 +1543,17 @@ fn a_slow_request_can_be_cancelled(cx: &mut TestAppContext) {
     }
     cx.run_until_parked();
     assert_eq!(f.summary(cx), "Sending");
+    // The sending bar waits a moment, so a quick send doesn't flash it.
+    assert!(!cx.read_entity(&view, |v, _| v.shows_sending_bar()));
+    cx.executor()
+        .advance_clock(crate::ui::motion::SENDING_DELAY);
+    cx.run_until_parked();
+    assert!(cx.read_entity(&view, |v, _| v.shows_sending_bar()));
     view.update_in(cx, |v, _, cx| v.cancel(cx));
     cx.run_until_parked();
     assert_eq!(f.summary(cx), "Cancelled");
     assert!(!cx.read_entity(&view, |v, _| v.is_sending()));
+    assert!(!cx.read_entity(&view, |v, _| v.shows_sending_bar()));
 }
 
 #[gpui::test]

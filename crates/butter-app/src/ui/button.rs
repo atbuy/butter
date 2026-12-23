@@ -287,6 +287,8 @@ pub const MENU_GAP: f32 = 6.0;
 #[derive(Default)]
 struct OpenMenu {
     menu: Option<(Entity<PopupMenu>, Subscription)>,
+    /// Counts the opens, so each one plays its entrance afresh.
+    opened: u64,
 }
 
 /// `base` as the trigger of a popover holding the menu `build` makes, opened
@@ -301,6 +303,7 @@ fn menu_popover(mut base: Base, build: MenuBuilder, window: &mut Window, cx: &mu
     let id = SharedString::from(format!("menu:{id:?}"));
     let state = window.use_keyed_state(id.clone(), cx, |_, _| OpenMenu::default());
     let menu = state.read(cx).menu.as_ref().map(|(menu, _)| menu.clone());
+    let opened = state.read(cx).opened;
     let focus = menu.as_ref().map(|menu| menu.focus_handle(cx));
     Popover::new(id)
         .appearance(false)
@@ -328,12 +331,16 @@ fn menu_popover(mut base: Base, build: MenuBuilder, window: &mut Window, cx: &mu
             });
             state.update(cx, |state, cx| {
                 state.menu = Some((menu, subscription));
+                state.opened += 1;
                 cx.notify();
             });
         })
         .trigger(base)
         .content(move |_, _, _| match &menu {
-            Some(menu) => menu.clone().into_any_element(),
+            // Rises the last 2px of the gap as it fades in.
+            Some(menu) => {
+                super::motion::rise_in(("menu-enter", opened), 2.0, menu.clone()).into_any_element()
+            }
             None => div().into_any_element(),
         })
 }

@@ -34,6 +34,12 @@ serde_json = "1.0.157"
 # Runs the HTTP engine, which is async on tokio.
 tokio = { version = "1.54.2", features = ["rt-multi-thread"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+# Reads the desktop's motion preference from its settings portal; the
+# version and runtime the UI toolkit already uses.
+ashpd = { version = "=0.14.3", default-features = false, features = ["async-io", "settings"] }
+futures-util = "0.3.34"
+
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
 # Headless rendering for the screenshot tests (src/screenshots.rs).

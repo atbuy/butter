@@ -8,6 +8,7 @@ use gpui::{App, Entity, Window};
 use gpui_component::WindowExt as _;
 
 use crate::session::Session;
+use crate::ui;
 
 /// Asks whether the collection's Python scripts may run, keeps the answer,
 /// then carries on with `then`, which sends either way: refused scripts are
@@ -21,7 +22,7 @@ pub fn ask(
     let name = session.read(cx).collection().name.clone();
     let session = session.downgrade();
     let then = std::rc::Rc::new(then);
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    ui::open_alert_dialog(window, cx, move |alert, _, _| {
         let answer = |allow: bool| {
             let session = session.clone();
             let then = std::rc::Rc::clone(&then);

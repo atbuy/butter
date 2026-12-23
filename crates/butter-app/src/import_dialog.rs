@@ -950,7 +950,7 @@ pub fn open_dialog(
         .detach();
     let focus = form.focus_handle(cx);
     let dialog_form = form.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let form = dialog_form.clone();
         let (busy, report, ready) = {
             let f = form.read(cx);
