@@ -26,9 +26,7 @@ use gpui::{
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::menu::ContextMenuExt as _;
-use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
-};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex};
 
 use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
 use crate::git_panel::{self, GitPanel, GitPanelEvent};
@@ -1132,14 +1130,7 @@ impl Editor {
         let leading = match &tab.view {
             TabView::Request(view) => {
                 let method = view.read(cx).method();
-                div()
-                    .flex_none()
-                    .font_family("JetBrains Mono")
-                    .font_bold()
-                    .text_size(px(10.5))
-                    .text_color(method.map_or(colors.method_other, |m| colors.method(m)))
-                    .child(method.map_or("—", method_label))
-                    .into_any_element()
+                ui::method_badge(method, method.map_or("—", method_label), cx).into_any_element()
             }
             TabView::Settings(_) => tab_icon("icons/settings-2.svg", colors.text_secondary),
             TabView::History(_) => tab_icon("icons/history.svg", colors.text_secondary),

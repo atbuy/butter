@@ -26,9 +26,7 @@ use gpui_component::input::{Enter, Input, InputEvent, InputState, Undo};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::actions::{self, LeaveEditor, RevertEditor, SendRequest};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
@@ -1145,10 +1143,8 @@ impl RequestView {
     // ----- Drawing -----
 
     fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = theme::colors(cx);
         let method = self.draft.method;
         let label = method.map_or("—", Method::as_str);
-        let color = method.map_or(colors.method_other, |m| colors.method(m));
         let this = cx.entity().downgrade();
         h_flex()
             .gap_2()
@@ -1158,25 +1154,21 @@ impl RequestView {
                 ui::button("method")
                     .accessibility_label(format!("Method {label}"))
                     .outline()
-                    .w(px(96.0))
-                    .child(
-                        div()
-                            .font_family("JetBrains Mono")
-                            .font_bold()
-                            .text_size(px(12.5))
-                            .text_color(color)
-                            .child(label),
-                    )
+                    .w(px(104.0))
+                    .child(ui::method_badge(method, label, cx))
                     .dropdown_menu(move |menu, _, _| {
                         let menu = menu.accessibility_label("Method");
                         Method::ALL.into_iter().fold(menu, |menu, m| {
                             let this = this.clone();
                             menu.item(
-                                PopupMenuItem::new(m.as_str())
-                                    .checked(Some(m) == method)
-                                    .on_click(move |_, _, cx| {
-                                        this.update(cx, |this, cx| this.set_method(m, cx)).ok();
-                                    }),
+                                PopupMenuItem::element(move |_, cx| {
+                                    ui::method_badge(Some(m), m.as_str(), cx)
+                                })
+                                .accessibility_label(m.as_str())
+                                .checked(Some(m) == method)
+                                .on_click(move |_, _, cx| {
+                                    this.update(cx, |this, cx| this.set_method(m, cx)).ok();
+                                }),
                             )
                         })
                     }),

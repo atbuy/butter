@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use gpui::{
     AppContext as _, Context, HeadlessAppContext, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, px, size,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputState};
@@ -193,6 +193,183 @@ fn controls() {
         cx.run_until_parked();
         let image = cx.capture_screenshot(window.into()).unwrap();
         let path = dir.join(format!("controls-{name}.png"));
+        image.save(&path).unwrap();
+        println!("{}", path.display());
+    }
+}
+
+/// The method badges where requests are listed and chosen.
+struct Badges;
+
+impl Badges {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one mock for each place a method shows"
+    )]
+    fn panel(cx: &gpui::App) -> gpui::Div {
+        use butter_core::model::Method;
+        let theme = cx.theme();
+        let colors = crate::theme::colors(cx);
+        let badge = |m: Method, w: Option<f32>| {
+            ui::method_badge(Some(m), crate::sidebar::method_label(m), cx)
+                .when_some(w, |d, w| d.w(px(w)))
+        };
+        let tree_row = |m: Method, name: &'static str, selected: bool| {
+            h_flex()
+                .h(px(28.0))
+                .pl(px(26.0))
+                .pr_2()
+                .gap(px(8.0))
+                .rounded(theme.radius)
+                .when(selected, |d| d.bg(colors.selected))
+                .child(badge(m, Some(ui::BADGE_COLUMN_WIDTH)))
+                .child(name)
+        };
+        let sidebar = v_flex()
+            .w(px(230.0))
+            .p_1()
+            .gap_px()
+            .bg(colors.panel)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .h(px(28.0))
+                    .px_2()
+                    .gap_2()
+                    .child(gpui_component::Icon::new(IconName::Folder).small())
+                    .child("Orders"),
+            )
+            .child(tree_row(Method::Get, "List orders", false))
+            .child(tree_row(Method::Post, "Create order", true))
+            .child(tree_row(Method::Put, "Replace order", false))
+            .child(tree_row(Method::Patch, "Update status", false))
+            .child(tree_row(Method::Delete, "Cancel order", false))
+            .child(tree_row(Method::Options, "Allowed methods", false));
+        let tab = |m: Method, name: &'static str, active: bool| {
+            h_flex()
+                .h_full()
+                .px_3()
+                .gap_2()
+                .border_r_1()
+                .border_color(theme.border)
+                .when(active, |d| d.bg(theme.background))
+                .when(!active, |d| d.text_color(colors.text_secondary))
+                .child(badge(m, None))
+                .child(name)
+        };
+        let tabs = h_flex()
+            .h(px(36.0))
+            .bg(colors.panel)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(tab(Method::Post, "Create order", true))
+            .child(tab(Method::Get, "List orders", false))
+            .child(tab(Method::Delete, "Cancel order", false));
+        let bar = h_flex().p_3().gap_2().child(
+            ui::button("method")
+                .outline()
+                .w(px(104.0))
+                .child(ui::method_badge(Some(Method::Post), "POST", cx))
+                .dropdown_caret(true),
+        );
+        let menu = v_flex()
+            .ml_3()
+            .w(px(150.0))
+            .p_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .shadow_md()
+            .children(Method::ALL.into_iter().map(|m| {
+                h_flex()
+                    .h(px(28.0))
+                    .px_2()
+                    .gap_2()
+                    .rounded(theme.radius)
+                    .when(m == Method::Post, |d| d.bg(theme.accent))
+                    .child(ui::method_badge(Some(m), m.as_str(), cx))
+                    .when(m == Method::Post, |d| {
+                        d.child(gpui_component::Icon::new(IconName::Check).small().ml_auto())
+                    })
+            }));
+        let history_row = |m: Method, name: &'static str, time: &'static str| {
+            h_flex()
+                .h(px(28.0))
+                .px_2()
+                .gap_2()
+                .child(badge(m, Some(ui::BADGE_COLUMN_WIDTH)))
+                .child(div().flex_1().child(name))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(colors.text_secondary)
+                        .child(time),
+                )
+        };
+        let history = v_flex()
+            .w(px(260.0))
+            .child(history_row(Method::Post, "Create order", "12:04"))
+            .child(history_row(Method::Get, "List orders", "12:01"))
+            .child(history_row(Method::Delete, "Cancel order", "11:52"));
+        h_flex()
+            .flex_1()
+            .h_full()
+            .border_1()
+            .border_color(theme.border)
+            .child(sidebar)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .child(tabs)
+                    .child(bar)
+                    .child(h_flex().items_start().gap_4().child(menu).child(history)),
+            )
+    }
+}
+
+impl Render for Badges {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .size_full()
+            .p_4()
+            .gap_4()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .font_family(theme.font_family.clone())
+            .text_size(px(13.0))
+            .child(Self::panel(cx))
+    }
+}
+
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn method_badges() {
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let window = cx
+            .open_window(size(px(700.0), px(420.0)), |window, cx| {
+                crate::theme::apply(appearance, window, cx);
+                cx.new(|_| Badges)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        let path = dir.join(format!("method-badges-{name}.png"));
         image.save(&path).unwrap();
         println!("{}", path.display());
     }

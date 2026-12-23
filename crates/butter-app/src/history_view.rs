@@ -153,7 +153,6 @@ impl HistoryView {
         let theme = cx.theme();
         let colors = theme::colors(cx);
         let method = self.method();
-        let color = method.map_or(colors.method_other, |m| colors.method(m));
         let field = || {
             h_flex()
                 .h(px(32.0))
@@ -166,17 +165,11 @@ impl HistoryView {
             .gap_2()
             .px_3()
             .py_2()
-            .child(
-                field()
-                    .w(px(96.0))
-                    .flex_none()
-                    .justify_center()
-                    .font_family("JetBrains Mono")
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_size(px(12.5))
-                    .text_color(color)
-                    .child(self.summary.method.clone()),
-            )
+            .child(field().w(px(104.0)).flex_none().child(ui::method_badge(
+                method,
+                self.summary.method.clone(),
+                cx,
+            )))
             .child(
                 field()
                     .id("history-url")

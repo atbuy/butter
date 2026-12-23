@@ -860,7 +860,7 @@ impl Sidebar {
 
         #[allow(clippy::cast_precision_loss, reason = "depths are small")]
         let indent = px(6.0 + row.depth as f32 * INDENT);
-        let leading = row_leading(row, theme.muted_foreground, colors);
+        let leading = row_leading(row, theme.muted_foreground, cx);
 
         let trailing = row_trailing(ix, row, theme.muted_foreground, colors);
         let git_state = self.git_state(row);
@@ -1183,7 +1183,8 @@ fn tree_item(
 }
 
 /// The chevron and folder icon, or the request's method.
-fn row_leading(row: &Row, muted: Hsla, colors: &Colors) -> AnyElement {
+fn row_leading(row: &Row, muted: Hsla, cx: &App) -> AnyElement {
+    let colors = theme::colors(cx);
     match row.kind {
         RowKind::Folder => h_flex()
             .flex_none()
@@ -1206,23 +1207,23 @@ fn row_leading(row: &Row, muted: Hsla, colors: &Colors) -> AnyElement {
                 .small(),
             )
             .into_any_element(),
-        RowKind::Request | RowKind::Broken => div()
-            .flex_none()
-            .w(px(40.0))
-            .ml(px(18.0))
-            .text_size(px(10.5))
-            .font_bold()
-            .font_family("JetBrains Mono")
-            .text_color(match (row.kind, row.method) {
-                (RowKind::Broken, _) => colors.status_client_error,
-                (_, Some(m)) => colors.method(m),
-                (_, None) => colors.method_other,
-            })
-            .child(match (row.kind, row.method) {
-                (RowKind::Broken, _) | (_, None) => "—",
-                (_, Some(m)) => method_label(m),
-            })
-            .into_any_element(),
+        RowKind::Request | RowKind::Broken => match (row.kind, row.method) {
+            (RowKind::Request, Some(m)) => ui::method_badge(Some(m), method_label(m), cx)
+                .w(px(ui::BADGE_COLUMN_WIDTH))
+                .ml(px(18.0)),
+            (kind, _) => div()
+                .flex_none()
+                .w(px(ui::BADGE_COLUMN_WIDTH))
+                .ml(px(18.0))
+                .text_center()
+                .text_color(if kind == RowKind::Broken {
+                    colors.status_client_error
+                } else {
+                    colors.method_other
+                })
+                .child("—"),
+        }
+        .into_any_element(),
     }
 }
 
@@ -1388,14 +1389,11 @@ impl Render for DragPreview {
                         .small()
                         .text_color(theme.muted_foreground),
                 ),
-                (Kind::Request, method) => d.child(
-                    div()
-                        .text_size(px(10.5))
-                        .font_bold()
-                        .font_family("JetBrains Mono")
-                        .text_color(method.map_or(colors.method_other, |m| colors.method(m)))
-                        .child(method.map_or("—", method_label)),
-                ),
+                (Kind::Request, method) => d.child(ui::method_badge(
+                    method,
+                    method.map_or("—", method_label),
+                    cx,
+                )),
             })
             .child(self.0.name.clone())
     }

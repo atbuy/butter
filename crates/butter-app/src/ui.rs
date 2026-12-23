@@ -14,6 +14,9 @@
 
 mod button;
 
+mod badge;
+
+pub use badge::{COLUMN_WIDTH as BADGE_COLUMN_WIDTH, method_badge};
 pub use button::Button;
 
 use gpui::{ElementId, Styled};

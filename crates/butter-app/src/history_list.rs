@@ -296,7 +296,6 @@ impl HistoryList {
             (None, _) => (theme.danger, "ERR".to_owned()),
         };
         let method = summary.method.parse::<butter_core::model::Method>().ok();
-        let method_color = method.map_or(colors.method_other, |m| colors.method(m));
         let method_text: SharedString = method.map_or_else(
             || summary.method.clone().into(),
             |m| crate::sidebar::method_label(m).into(),
@@ -334,12 +333,7 @@ impl HistoryList {
                     .when(selected, |d| d.bg(colors.selected))
                     .when(!selected, |d| d.hover(|s| s.bg(colors.raised)))
                     .child(mono(11.0, status).w(px(26.0)).child(status_text))
-                    .child(
-                        mono(10.5, method_color)
-                            .w(px(34.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(method_text),
-                    )
+                    .child(ui::method_badge(method, method_text, cx).w(px(ui::BADGE_COLUMN_WIDTH)))
                     .child(
                         div()
                             .flex_1()
@@ -431,12 +425,7 @@ impl HistoryList {
                                 .text_color(colors.accent_text),
                         ),
                     )
-                    .child(
-                        mono(10.5, colors.text_secondary)
-                            .w(px(34.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("RUN"),
-                    )
+                    .child(ui::method_badge(None, "RUN", cx).w(px(ui::BADGE_COLUMN_WIDTH)))
                     .child(div().flex_1().min_w_0().truncate().child(run.name.clone()))
                     .child(mono(11.0, count_color).child(format!("{}/{ran}", run.passed)))
                     .child(mono(11.0, colors.text_secondary).child(time)),

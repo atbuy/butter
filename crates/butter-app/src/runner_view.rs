@@ -1443,15 +1443,10 @@ fn mono(size: f32, color: Hsla) -> Div {
 }
 
 fn method_cell(method: &str, cx: &App) -> Div {
-    let colors = theme::colors(cx);
     let parsed = method.parse::<Method>().ok();
-    let color = parsed.map_or(colors.method_other, |m| colors.method(m));
     let text: SharedString =
         parsed.map_or_else(|| method.to_owned().into(), |m| method_label(m).into());
-    mono(10.5, color)
-        .w(px(34.0))
-        .font_weight(gpui::FontWeight::BOLD)
-        .child(text)
+    ui::method_badge(parsed, text, cx).w(px(ui::BADGE_COLUMN_WIDTH))
 }
 
 fn name_cell(name: &str, folders: &str, cx: &App) -> Div {

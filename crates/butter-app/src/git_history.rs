@@ -14,12 +14,11 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 
 use crate::history_list::day_label;
-use crate::sidebar::method_label;
 use crate::theme;
 use crate::ui::{self, Inactive as _};
 
@@ -258,10 +257,8 @@ impl GitHistoryView {
 
     fn render_revision(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let colors = theme::colors(cx);
         let request = self.revision.as_ref().and_then(|r| r.request.as_ref());
         let method = request.and_then(|r| r.method);
-        let color = method.map_or(colors.method_other, |m| colors.method(m));
         let field = || {
             h_flex()
                 .h(px(32.0))
@@ -274,17 +271,11 @@ impl GitHistoryView {
             .gap_2()
             .px_3()
             .py_2()
-            .child(
-                field()
-                    .w(px(96.0))
-                    .flex_none()
-                    .justify_center()
-                    .font_family("JetBrains Mono")
-                    .font_bold()
-                    .text_size(px(12.5))
-                    .text_color(color)
-                    .child(method.map_or("—", method_label)),
-            )
+            .child(field().w(px(104.0)).flex_none().child(ui::method_badge(
+                method,
+                method.map_or("—", butter_core::model::Method::as_str),
+                cx,
+            )))
             .child(
                 field().id("git-url").flex_1().min_w_0().text_sm().child(
                     div()
