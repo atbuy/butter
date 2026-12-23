@@ -423,14 +423,13 @@ impl RunnerView {
         };
         let name = self.name.clone();
         let this = cx.entity().downgrade();
-        ui::open_alert_dialog(window, cx, move |alert, _, _| {
+        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
             let this = this.clone();
             let settings = settings.clone();
             alert
                 .title(format!("Run “{name}” with {environment}?"))
                 .description(format!("This sends {what}."))
-                .show_cancel(true)
-                .ok_text("Run")
+                .footer(ui::dialog::buttons(ui::dialog::ok("Run"), cx))
                 .on_ok(move |_, _, cx| {
                     let settings = settings.clone();
                     this.update(cx, |this, cx| this.start_run(settings, cx))

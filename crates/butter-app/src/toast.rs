@@ -529,13 +529,17 @@ impl Render for ToastStack {
 fn show_whole(title: SharedString, detail: SharedString, window: &mut Window, cx: &mut App) {
     ui::open_alert_dialog(window, cx, move |alert, _, cx| {
         let mono = cx.theme().mono_font_family.clone();
-        alert.title(title.clone()).description(
-            div()
-                .font_family(mono)
-                .text_size(px(12.0))
-                .whitespace_normal()
-                .child(detail.clone()),
-        )
+        alert
+            .title(title.clone())
+            .width(ui::dialog::WIDE)
+            .description(
+                div()
+                    .font_family(mono)
+                    .text_size(px(12.0))
+                    .whitespace_normal()
+                    .child(detail.clone()),
+            )
+            .footer(ui::dialog::close(cx))
     });
 }
 

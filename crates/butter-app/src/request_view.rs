@@ -555,8 +555,8 @@ impl RequestView {
                         .truncate()
                         .child(target.clone()),
                 )
-                .show_cancel(true)
-                .ok_text("Send")
+                .width(ui::dialog::FORM)
+                .footer(ui::dialog::buttons(ui::dialog::ok("Send"), cx))
                 .on_ok(move |_, _, cx| {
                     this.update(cx, RequestView::send).ok();
                     true

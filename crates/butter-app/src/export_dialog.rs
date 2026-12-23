@@ -19,7 +19,7 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::radio::RadioGroup;
-use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
 
 use crate::import_dialog::note_rows;
 use crate::paths::display_path;
@@ -481,11 +481,8 @@ pub fn open_dialog(
             (f.busy, f.ready(), f.title())
         };
         let export = form.clone();
-        dialog.title(title).w(px(560.0)).child(form).footer(
-            h_flex()
-                .w_full()
-                .justify_end()
-                .gap_2()
+        dialog.title(title).w(ui::dialog::WIDE).child(form).footer(
+            ui::dialog::footer(cx)
                 .child(
                     ui::button("cancel")
                         .label("Cancel")

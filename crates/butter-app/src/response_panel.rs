@@ -24,7 +24,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window,
     div, img, px,
 };
-use gpui_component::button::{ButtonVariant, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::kbd::Kbd;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{
@@ -1732,8 +1732,8 @@ fn confirm_trust(refused: ServerCertificate, window: &mut Window, cx: &mut Conte
         let refused = refused.clone();
         let alert = alert
             .title(format!("Trust this certificate for {}?", refused.authority))
-            .show_cancel(true)
-            .ok_text("Trust")
+            .width(ui::dialog::FORM)
+            .footer(ui::dialog::buttons(ui::dialog::ok("Trust certificate"), cx))
             .on_ok(move |_, _, cx| {
                 this.update(cx, |_, cx| {
                     cx.emit(ResponsePanelEvent::TrustCertificate(refused.clone()));
@@ -1751,14 +1751,16 @@ fn confirm_trust(refused: ServerCertificate, window: &mut Window, cx: &mut Conte
 /// Asks before skipping certificate checks for `server`.
 fn confirm_skip(server: String, window: &mut Window, cx: &mut Context<ResponsePanel>) {
     let this = cx.entity().downgrade();
-    ui::open_alert_dialog(window, cx, move |alert, _, _| {
+    ui::open_alert_dialog(window, cx, move |alert, _, cx| {
         let this = this.clone();
         let server = server.clone();
         alert
             .title(format!("Skip certificate checks for {server}?"))
-            .show_cancel(true)
-            .ok_text("Skip checks")
-            .ok_variant(ButtonVariant::Danger)
+            .description("Butter will accept any certificate this server presents.")
+            .footer(ui::dialog::buttons(
+                ui::dialog::ok("Skip checks").danger(),
+                cx,
+            ))
             .on_ok(move |_, _, cx| {
                 this.update(cx, |_, cx| {
                     cx.emit(ResponsePanelEvent::SkipChecks(server.clone()));

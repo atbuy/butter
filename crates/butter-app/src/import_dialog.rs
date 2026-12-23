@@ -959,10 +959,7 @@ pub fn open_dialog(
         let footer = if report {
             let save = form.clone();
             let done = form.clone();
-            h_flex()
-                .w_full()
-                .justify_end()
-                .gap_2()
+            ui::dialog::footer(cx)
                 .child(ui::button("save-report").label("Save report…").on_click(
                     move |_, window, cx| {
                         save.update(cx, |f, cx| f.save_report(window, cx));
@@ -976,10 +973,7 @@ pub fn open_dialog(
                 )
         } else {
             let import = form.clone();
-            h_flex()
-                .w_full()
-                .justify_end()
-                .gap_2()
+            ui::dialog::footer(cx)
                 .child(
                     ui::button("cancel")
                         .label("Cancel")
@@ -996,7 +990,7 @@ pub fn open_dialog(
         };
         dialog
             .title(if report { "Imported" } else { "Import" })
-            .w(px(560.0))
+            .w(ui::dialog::WIDE)
             .child(form)
             .footer(footer)
     });

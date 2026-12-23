@@ -1237,18 +1237,15 @@ pub fn confirm_unsaved(
 ) {
     let title = title.to_owned();
     let done = std::rc::Rc::new(done);
-    ui::open_dialog(window, cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let (save_views, discard_views) = (views.clone(), views.clone());
         let (on_save, on_discard, on_cancel) = (done.clone(), done.clone(), done.clone());
         dialog
             .title(title.clone())
-            .w(px(420.0))
+            .w(ui::dialog::CONFIRM)
             .child("Your edits will be lost if you don't save them.")
             .footer(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap_2()
+                ui::dialog::footer(cx)
                     .child(
                         ui::button("cancel")
                             .debug_selector(|| "cancel".to_owned())

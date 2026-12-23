@@ -657,8 +657,9 @@ fn show_details(title: &str, certificates: &[CertificateInfo], window: &mut Wind
             }));
         alert
             .title(title.clone())
-            .ok_text("Close")
+            .width(ui::dialog::FORM)
             .description(details)
+            .footer(ui::dialog::close(cx))
     });
 }
 

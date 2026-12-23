@@ -251,31 +251,24 @@ pub fn open_dialog(
     ui::open_dialog(window, cx, move |dialog, _, cx| {
         let busy = form.read(cx).busy;
         let create = form.clone();
-        dialog
-            .title("New collection")
-            .w(px(480.0))
-            .child(form.clone())
-            .footer(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        ui::button("cancel")
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        ui::button("create")
-                            .primary()
-                            .label("Create")
-                            .loading(busy)
-                            .inactive(busy)
-                            .on_click(move |_, _, cx| {
-                                create.update(cx, NewCollection::create);
-                            }),
-                    ),
-            )
+        dialog.title("New collection").child(form.clone()).footer(
+            ui::dialog::footer(cx)
+                .child(
+                    ui::button("cancel")
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    ui::button("create")
+                        .primary()
+                        .label("Create collection")
+                        .loading(busy)
+                        .inactive(busy)
+                        .on_click(move |_, _, cx| {
+                            create.update(cx, NewCollection::create);
+                        }),
+                ),
+        )
     });
     window.focus(&focus, cx);
 }

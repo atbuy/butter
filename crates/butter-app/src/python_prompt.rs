@@ -4,7 +4,7 @@
 //! could do anything with them. Butter asks once per collection and keeps
 //! the answer on this machine; the collection's Python settings change it.
 
-use gpui::{App, Entity, Window};
+use gpui::{App, Entity, ParentElement as _, Window};
 
 use crate::session::Session;
 use crate::ui;
@@ -21,7 +21,7 @@ pub fn ask(
     let name = session.read(cx).collection().name.clone();
     let session = session.downgrade();
     let then = std::rc::Rc::new(then);
-    ui::open_alert_dialog(window, cx, move |alert, _, _| {
+    ui::open_alert_dialog(window, cx, move |alert, _, cx| {
         let answer = |allow: bool| {
             let session = session.clone();
             let then = std::rc::Rc::clone(&then);
@@ -39,9 +39,12 @@ pub fn ask(
             .description(
                 "Python scripts aren't sandboxed: they can do anything you can on this computer.",
             )
-            .show_cancel(true)
-            .ok_text("Run Python scripts")
-            .cancel_text("Don't run them")
+            .width(ui::dialog::FORM)
+            .footer(
+                ui::dialog::footer(cx)
+                    .child(ui::dialog::cancel("Don't run them"))
+                    .child(ui::dialog::ok("Run Python scripts")),
+            )
             .on_ok(answer(true))
             .on_cancel(answer(false))
     });

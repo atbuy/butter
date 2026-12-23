@@ -13,7 +13,7 @@
 #![allow(clippy::disallowed_methods)]
 
 mod button;
-mod dialog;
+pub mod dialog;
 mod input;
 mod logo;
 pub mod motion;

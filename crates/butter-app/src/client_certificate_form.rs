@@ -432,13 +432,9 @@ pub fn open_dialog(
         let add = dialog_form.clone();
         dialog
             .title("Client certificate")
-            .w(px(480.0))
             .child(dialog_form.clone())
             .footer(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap_2()
+                ui::dialog::footer(cx)
                     .child(
                         ui::button("cancel")
                             .label("Cancel")
@@ -447,7 +443,7 @@ pub fn open_dialog(
                     .child(
                         ui::button("add-client-certificate")
                             .primary()
-                            .label("Add")
+                            .label("Add certificate")
                             .loading(busy)
                             .inactive(busy)
                             .on_click(move |_, _, cx| {

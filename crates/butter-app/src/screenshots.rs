@@ -940,3 +940,140 @@ fn toasts() {
         println!("{}", path.display());
     }
 }
+
+/// The new collection form's fields, as a dialog body.
+fn collection_form(name: &gpui::Entity<InputState>, cx: &gpui::App) -> gpui::AnyElement {
+    let colors = crate::theme::colors(cx);
+    let label = |text: &'static str| {
+        div()
+            .text_size(px(12.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(colors.text_secondary)
+            .child(text)
+    };
+    v_flex()
+        .gap_4()
+        .child(
+            v_flex()
+                .gap_1p5()
+                .child(label("Name"))
+                .child(ui::input(name)),
+        )
+        .child(
+            v_flex().gap_1p5().child(label("Folder")).child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(12.5))
+                            .child("~/Projects/shop-api"),
+                    )
+                    .child(ui::button("change").small().label("Change…")),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Renders a question, a question with its own answers, and a form, in
+/// dark and light.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn dialogs() {
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let settle = |cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle| {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, _| window.refresh())
+                .unwrap();
+            cx.advance_clock(std::time::Duration::from_millis(300));
+        }
+        cx.run_until_parked();
+    };
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for what in ["confirm", "question", "form", "settings"] {
+            let window = cx
+                .open_window(size(px(880.0), px(440.0)), |window, cx| {
+                    crate::theme::apply(appearance, window, cx);
+                    let view = cx.new(|_| ToastWindow);
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                })
+                .unwrap();
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.update_window(window.into(), |_, window, cx| {
+                let input = cx.new(|cx| InputState::new(window, cx).default_value("Shop API"));
+                match what {
+                    "settings" => {
+                        crate::settings_dialog::open_dialog(
+                            &crate::settings::Settings::default(),
+                            crate::settings_dialog::Section::Appearance,
+                            window,
+                            cx,
+                        );
+                    }
+                    "form" => {
+                        ui::open_dialog(window, cx, move |dialog, _, cx| {
+                            dialog
+                                .title("New collection")
+                                .child(collection_form(&input, cx))
+                                .footer(
+                                    ui::dialog::footer(cx)
+                                        .child(ui::button("cancel").label("Cancel"))
+                                        .child(
+                                            ui::button("create")
+                                                .primary()
+                                                .label("Create collection"),
+                                        ),
+                                )
+                        });
+                    }
+                    "question" => {
+                        ui::open_alert_dialog(window, cx, |alert, _, cx| {
+                            alert
+                                .title("Run the Python scripts of “Shop API”?")
+                                .description(
+                                    "Python scripts aren't sandboxed: they can do anything you \
+                                     can on this computer.",
+                                )
+                                .width(ui::dialog::FORM)
+                                .footer(
+                                    ui::dialog::footer(cx)
+                                        .child(ui::dialog::cancel("Don't run them"))
+                                        .child(ui::dialog::ok("Run Python scripts")),
+                                )
+                        });
+                    }
+                    _ => {
+                        ui::open_alert_dialog(window, cx, |alert, _, cx| {
+                            alert
+                                .title("Delete “Create order”?")
+                                .footer(ui::dialog::buttons(
+                                    ui::dialog::ok("Delete request").danger(),
+                                    cx,
+                                ))
+                        });
+                    }
+                }
+            })
+            .unwrap();
+            settle(&mut cx, window.into());
+            let image = cx.capture_screenshot(window.into()).unwrap();
+            let path = dir.join(format!("dialog-{what}-{name}.png"));
+            image.save(&path).unwrap();
+            println!("{}", path.display());
+        }
+    }
+}

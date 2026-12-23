@@ -365,6 +365,7 @@ impl SettingsDialog {
             .px_2()
             .gap_0p5()
             .bg(colors.panel)
+            .rounded_l(ui::dialog::INNER_RADIUS)
             .border_r_1()
             .border_color(theme.border)
             .child(
@@ -1199,7 +1200,7 @@ impl Render for SettingsDialog {
             .w_full()
             .h(height)
             .overflow_hidden()
-            .rounded(cx.theme().radius_lg)
+            .rounded(ui::dialog::INNER_RADIUS)
             .on_action(cx.listener(|this, _: &CloseDialog, _, cx| {
                 if this.recording.is_none() {
                     cx.emit(SettingsDialogEvent::Close);

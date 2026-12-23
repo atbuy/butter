@@ -481,13 +481,10 @@ pub fn open_dialog(
         let to = form.read(cx).to;
         dialog
             .title(format!("Convert to {}", format_name(to)))
-            .w(px(560.0))
+            .w(ui::dialog::WIDE)
             .child(form)
             .footer(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap_2()
+                ui::dialog::footer(cx)
                     .child(
                         ui::button("cancel")
                             .label("Cancel")

@@ -396,20 +396,35 @@ impl GitPanel {
             return;
         };
         let name = self.display_name(path);
-        let title = if change.unstaged == Some(ChangeKind::Untracked) {
-            format!("Delete “{name}”? It was never committed.")
+        let (title, about, ok) = if change.unstaged == Some(ChangeKind::Untracked) {
+            (
+                format!("Delete “{name}”?"),
+                Some("It was never committed, so Git can't bring it back."),
+                "Delete file",
+            )
         } else {
-            format!("Throw away the changes to “{name}”?")
+            (
+                format!("Throw away the changes to “{name}”?"),
+                None,
+                "Discard changes",
+            )
         };
-        Self::confirm(title, "Discard", window, cx, move |this, window, cx| {
-            let change = change.clone();
-            this.run(
-                window,
-                cx,
-                move |repo| repo.discard(&change).map(|()| None),
-                |_, _, _| {},
-            );
-        });
+        Self::confirm(
+            title,
+            about,
+            ok.to_owned(),
+            window,
+            cx,
+            move |this, window, cx| {
+                let change = change.clone();
+                this.run(
+                    window,
+                    cx,
+                    move |repo| repo.discard(&change).map(|()| None),
+                    |_, _, _| {},
+                );
+            },
+        );
     }
 
     /// Stages, unstages or discards hunk `ix` of the diff shown.
@@ -424,7 +439,8 @@ impl GitPanel {
         if discard {
             Self::confirm(
                 "Throw away this change?".to_owned(),
-                "Discard",
+                None,
+                "Discard change".to_owned(),
                 window,
                 cx,
                 move |this, window, cx| {
@@ -450,21 +466,21 @@ impl GitPanel {
 
     fn confirm(
         title: String,
-        ok: &'static str,
+        about: Option<&'static str>,
+        ok: String,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let this = cx.entity().downgrade();
         let then = std::rc::Rc::new(then);
-        ui::open_alert_dialog(window, cx, move |alert, _, _| {
+        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
             let this = this.clone();
             let then = then.clone();
             alert
                 .title(title.clone())
-                .show_cancel(true)
-                .ok_text(ok)
-                .ok_variant(ButtonVariant::Danger)
+                .when_some(about, |alert, about| alert.description(about))
+                .footer(ui::dialog::buttons(ui::dialog::ok(ok.clone()).danger(), cx))
                 .on_ok(move |_, window, cx| {
                     let then = then.clone();
                     this.update(cx, |this, cx| then(this, window, cx)).ok();
@@ -584,7 +600,8 @@ impl GitPanel {
             "Stop {} and put everything back as it was?",
             operation.label().to_lowercase()
         );
-        Self::confirm(title, "Abort", window, cx, move |this, window, cx| {
+        let ok = format!("Abort {}", operation.label().to_lowercase());
+        Self::confirm(title, None, ok, window, cx, move |this, window, cx| {
             this.run(
                 window,
                 cx,
@@ -720,13 +737,12 @@ impl GitPanel {
         let reply = std::rc::Rc::new(Reply(Some(reply)));
         let focus = input.read(cx).focus_handle(cx);
         let title: SharedString = question.trim().trim_end_matches(':').to_owned().into();
-        ui::open_dialog(window, cx, move |dialog, _, _| {
+        ui::open_dialog(window, cx, move |dialog, _, cx| {
             let answer = input.clone();
             let ok = reply.clone();
             let cancel = reply.clone();
             dialog
                 .title("Git asks")
-                .w(px(440.0))
                 .child(
                     v_flex()
                         .gap_2()
@@ -734,10 +750,7 @@ impl GitPanel {
                         .child(ui::input(&input)),
                 )
                 .footer(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap_2()
+                    ui::dialog::footer(cx)
                         .child(
                             ui::button("askpass-cancel")
                                 .label("Cancel")
@@ -750,7 +763,7 @@ impl GitPanel {
                         .child(
                             ui::button("askpass-ok")
                                 .primary()
-                                .label("OK")
+                                .label("Continue")
                                 .debug_selector(|| "askpass-ok".to_owned())
                                 .on_click(move |_, window, cx| {
                                     ok.send(Some(answer.read(cx).value().to_string()));

@@ -11,7 +11,7 @@ use gpui::{
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
 };
-use gpui_component::button::{ButtonVariant, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -259,13 +259,14 @@ impl HistoryList {
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
         let name = session.read(cx).collection().name.clone();
-        ui::open_alert_dialog(window, cx, move |alert, _, _| {
+        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
             let session = session.clone();
             alert
                 .title(format!("Clear the history of “{name}”?"))
-                .show_cancel(true)
-                .ok_text("Clear")
-                .ok_variant(ButtonVariant::Danger)
+                .footer(ui::dialog::buttons(
+                    ui::dialog::ok("Clear history").danger(),
+                    cx,
+                ))
                 .on_ok(move |_, _, cx| {
                     session.update(cx, Session::clear_history);
                     true

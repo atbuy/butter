@@ -24,7 +24,7 @@ use gpui::{
     ParentElement as _, Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement,
     Styled as _, Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
-use gpui_component::button::{ButtonVariant, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt, h_flex, v_flex};
@@ -604,15 +604,18 @@ impl Sidebar {
             .or_else(|| ix.checked_sub(1).map(|i| &self.rows[i]))
             .map(|r| r.path.clone());
         let this = cx.entity().downgrade();
-        ui::open_alert_dialog(window, cx, move |alert, _, _| {
+        let ok = if row.kind == RowKind::Folder {
+            "Delete folder"
+        } else {
+            "Delete request"
+        };
+        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
             let this = this.clone();
             let path = path.clone();
             let next = next.clone();
             alert
                 .title(title.clone())
-                .show_cancel(true)
-                .ok_text("Delete")
-                .ok_variant(ButtonVariant::Danger)
+                .footer(ui::dialog::buttons(ui::dialog::ok(ok).danger(), cx))
                 .on_ok(move |_, _, cx| {
                     let path = path.clone();
                     let next = next.clone();

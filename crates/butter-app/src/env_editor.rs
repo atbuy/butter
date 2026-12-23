@@ -478,17 +478,14 @@ impl EnvEditor {
             return;
         }
         let this = cx.entity().downgrade();
-        ui::open_dialog(window, cx, move |dialog, _, _| {
+        ui::open_dialog(window, cx, move |dialog, _, cx| {
             let (save, discard) = (this.clone(), this.clone());
             dialog
                 .title("Save the changes to your environments?")
-                .w(px(440.0))
+                .w(ui::dialog::CONFIRM)
                 .child("Your edits will be lost if you don't save them.")
                 .footer(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap_2()
+                    ui::dialog::footer(cx)
                         .child(
                             ui::button("cancel")
                                 .debug_selector(|| "env-prompt-cancel".to_owned())
@@ -711,14 +708,15 @@ impl EnvEditor {
     fn confirm_delete(name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let name = name.to_owned();
-        ui::open_alert_dialog(window, cx, move |alert, _, _| {
+        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
             let this = this.clone();
             let name = name.clone();
             alert
                 .title(format!("Delete “{name}”?"))
-                .show_cancel(true)
-                .ok_text("Delete")
-                .ok_variant(ButtonVariant::Danger)
+                .footer(ui::dialog::buttons(
+                    ui::dialog::ok("Delete environment").danger(),
+                    cx,
+                ))
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| this.delete(&name, window, cx))
                         .ok();
@@ -818,6 +816,7 @@ impl EnvEditor {
             .px_2()
             .gap_0p5()
             .bg(panel)
+            .rounded_tl(ui::dialog::INNER_RADIUS)
             .border_r_1()
             .border_color(border)
             .child(
@@ -1189,6 +1188,7 @@ impl EnvEditor {
             .border_t_1()
             .border_color(theme.border)
             .bg(colors.panel)
+            .rounded_b(ui::dialog::INNER_RADIUS)
             .child(
                 div()
                     .flex_1()
@@ -1286,7 +1286,7 @@ impl Render for EnvEditor {
             .w_full()
             .h(height)
             .overflow_hidden()
-            .rounded(cx.theme().radius_lg)
+            .rounded(ui::dialog::INNER_RADIUS)
             .on_action(cx.listener(|this, _: &SaveRequest, window, cx| {
                 this.save(window, cx, |_, _, _| {});
             }))
