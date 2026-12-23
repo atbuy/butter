@@ -8,12 +8,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, ElementId, FontWeight, Hsla, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, Refineable as _, RenderOnce, SharedString, StyleRefinement, Styled,
-    Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, Context, DismissEvent, ElementId, Entity, Focusable as _, FontWeight,
+    Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement, Refineable as _,
+    RenderOnce, SharedString, StyleRefinement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button as Base, ButtonVariant, ButtonVariants};
-use gpui_component::menu::{DropdownMenu as _, PopupMenu};
+use gpui_component::menu::PopupMenu;
+use gpui_component::popover::Popover;
 use gpui_component::{
     ActiveTheme as _, Disableable, Icon, IconName, Selectable, Sizable, Size, h_flex,
 };
@@ -201,7 +203,7 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let m = metrics(self.size);
         let has_text = self.label.is_some() || !self.children.is_empty();
         let icon_only = self.icon.is_some() && !has_text && !self.caret;
@@ -272,12 +274,68 @@ impl RenderOnce for Button {
             );
         }
         match self.menu {
-            Some(menu) => base
-                .dropdown_menu(move |m, window, cx| menu(m, window, cx))
-                .into_any_element(),
+            Some(menu) => menu_popover(base, menu, window, cx).into_any_element(),
             None => base.into_any_element(),
         }
     }
+}
+
+/// The space between a button and the menu it opens.
+pub const MENU_GAP: f32 = 6.0;
+
+/// The menu a button has open, kept between frames.
+#[derive(Default)]
+struct OpenMenu {
+    menu: Option<(Entity<PopupMenu>, Subscription)>,
+}
+
+/// `base` as the trigger of a popover holding the menu `build` makes, opened
+/// [`MENU_GAP`] below it. The library's own dropdown menu opens almost
+/// touching its button and has no setting for the gap.
+fn menu_popover(mut base: Base, build: MenuBuilder, window: &mut Window, cx: &mut App) -> Popover {
+    let id = base
+        .interactivity()
+        .element_id
+        .clone()
+        .unwrap_or_else(|| ElementId::from("menu-button"));
+    let id = SharedString::from(format!("menu:{id:?}"));
+    let state = window.use_keyed_state(id.clone(), cx, |_, _| OpenMenu::default());
+    let menu = state.read(cx).menu.as_ref().map(|(menu, _)| menu.clone());
+    let focus = menu.as_ref().map(|menu| menu.focus_handle(cx));
+    Popover::new(id)
+        .appearance(false)
+        .anchor(Anchor::TopLeft)
+        .offset(px(MENU_GAP))
+        .when_some(focus, |popover, focus| popover.track_focus(&focus))
+        .open(menu.is_some())
+        .on_open_change(move |open, window, cx| {
+            if !*open {
+                state.update(cx, |state, _| state.menu = None);
+                return;
+            }
+            let build = build.clone();
+            let menu =
+                PopupMenu::build(window, cx, move |menu, window, cx| build(menu, window, cx));
+            menu.focus_handle(cx).focus(window, cx);
+            let closing = state.downgrade();
+            let subscription = window.subscribe(&menu, cx, move |_, _: &DismissEvent, _, cx| {
+                closing
+                    .update(cx, |state, cx| {
+                        state.menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+            });
+            state.update(cx, |state, cx| {
+                state.menu = Some((menu, subscription));
+                cx.notify();
+            });
+        })
+        .trigger(base)
+        .content(move |_, _, _| match &menu {
+            Some(menu) => menu.clone().into_any_element(),
+            None => div().into_any_element(),
+        })
 }
 
 impl ParentElement for Button {
@@ -338,5 +396,75 @@ impl Selectable for Button {
 
     fn is_open(&self) -> bool {
         self.base.is_open()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{
+        AppContext as _, Context, InteractiveElement as _, IntoElement, Modifiers,
+        ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
+    };
+    use gpui_component::menu::PopupMenuItem;
+
+    use crate::keymap::UserKeys;
+
+    struct Toolbar {
+        chosen: Rc<Cell<u32>>,
+    }
+
+    impl Render for Toolbar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let chosen = self.chosen.clone();
+            div().size_full().p_4().child(
+                crate::ui::button("kind")
+                    .debug_selector(|| "kind".into())
+                    .label("JSON")
+                    .dropdown_menu(move |menu, _, _| {
+                        let chosen = chosen.clone();
+                        menu.item(PopupMenuItem::new("JSON")).item(
+                            PopupMenuItem::new("GraphQL").on_click(move |_, _, _| {
+                                chosen.set(chosen.get() + 1);
+                            }),
+                        )
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_moves_with_j_and_closes_after_a_choice(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::init(cx).unwrap();
+            cx.set_global(UserKeys::load_from(&dir.path().join("keybindings.json")).0);
+            crate::actions::init(cx);
+        });
+        let chosen = Rc::new(Cell::new(0));
+        let seen = chosen.clone();
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|_| Toolbar { chosen: seen });
+            gpui_component::Root::new(view, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        cx.run_until_parked();
+
+        let button = cx.debug_bounds("kind").expect("no menu button").center();
+        cx.simulate_click(button, Modifiers::none());
+        cx.simulate_keystrokes("j j enter");
+        assert_eq!(chosen.get(), 1, "the second item runs on enter");
+
+        // Closed: the same keys reach no menu.
+        cx.simulate_keystrokes("j j enter");
+        assert_eq!(chosen.get(), 1, "the menu closed after the choice");
+
+        // And it opens again.
+        cx.simulate_click(button, Modifiers::none());
+        cx.simulate_keystrokes("j j enter");
+        assert_eq!(chosen.get(), 2);
     }
 }

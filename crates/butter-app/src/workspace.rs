@@ -1725,10 +1725,7 @@ impl Workspace {
                     .role(gpui::Role::Button)
                     .aria_label(collection.name.clone())
                     .aria_description("Collection settings")
-                    .tooltip(|window, cx| {
-                        gpui_component::tooltip::Tooltip::new("Collection settings")
-                            .build(window, cx)
-                    })
+                    .tooltip(|window, cx| ui::tooltip("Collection settings").build(window, cx))
                     .on_click(|_: &ClickEvent, window, cx| {
                         window.dispatch_action(Box::new(CollectionSettings), cx);
                     }),

@@ -7,5 +7,6 @@ disallowed-methods = [
     { path = "gpui_component::radio::Radio::new", reason = "use ui::radio, which shows the pointer" },
     { path = "gpui_component::switch::Switch::new", reason = "use ui::switch, which shows the pointer" },
     { path = "gpui_component::tab::Tab::new", reason = "use ui::tab, which shows the pointer" },
+    { path = "gpui_component::tooltip::Tooltip::new", reason = "use ui::tooltip, which keeps the tooltip clear of the pointer" },
     { path = "gpui_component::Disableable::disabled", reason = "use ui::Inactive::inactive, which also puts the arrow back" },
 ]

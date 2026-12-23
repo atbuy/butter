@@ -929,6 +929,7 @@ dependencies = [
  "butter-vim",
  "env_logger",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",

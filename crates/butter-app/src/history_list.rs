@@ -343,9 +343,7 @@ impl HistoryList {
                     )
                     .child(mono(11.0, colors.text_secondary).child(time)),
             )
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-            })
+            .tooltip(move |window, cx| ui::tooltip(tooltip.clone()).build(window, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener({
@@ -430,9 +428,7 @@ impl HistoryList {
                     .child(mono(11.0, count_color).child(format!("{}/{ran}", run.passed)))
                     .child(mono(11.0, colors.text_secondary).child(time)),
             )
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-            })
+            .tooltip(move |window, cx| ui::tooltip(tooltip.clone()).build(window, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener({

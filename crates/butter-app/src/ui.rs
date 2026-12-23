@@ -17,7 +17,7 @@ mod button;
 mod badge;
 
 pub use badge::{COLUMN_WIDTH as BADGE_COLUMN_WIDTH, method_badge};
-pub use button::Button;
+pub use button::{Button, MENU_GAP};
 
 use gpui::{ElementId, Styled};
 use gpui_component::Disableable;
@@ -25,6 +25,16 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::radio::Radio;
 use gpui_component::switch::Switch;
 use gpui_component::tab::Tab;
+
+/// How far below the pointer a tooltip on a row starts, so the pointer
+/// doesn't cover it. Such tooltips follow the pointer rather than their row.
+const POINTER_CLEARANCE: f32 = 24.0;
+
+/// A tooltip for an element that isn't a button, such as a list row. Buttons
+/// take theirs with `.tooltip(text)`, which places it below the button.
+pub fn tooltip(text: impl Into<gpui_component::text::Text>) -> gpui_component::tooltip::Tooltip {
+    gpui_component::tooltip::Tooltip::new(text).mt(gpui::px(POINTER_CLEARANCE))
+}
 
 /// A button in Butter's sizes that shows the pointer.
 pub fn button(id: impl Into<ElementId>) -> Button {

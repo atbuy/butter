@@ -895,9 +895,7 @@ impl RunnerView {
                                     .child(time),
                             )
                     })
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-                    })
+                    .tooltip(move |window, cx| ui::tooltip(tooltip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         window.focus(&this.focus, cx);
                         this.select(item, cx);

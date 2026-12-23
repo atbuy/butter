@@ -509,6 +509,9 @@ pub const COMMANDS: &[Command] = &[
 /// everywhere.
 fn fixed_bindings() -> Vec<KeyBinding> {
     vec![
+        // Menus move with j and k as well as the arrows.
+        KeyBinding::new("j", gpui_base::actions::SelectDown, Some("PopupMenu")),
+        KeyBinding::new("k", gpui_base::actions::SelectUp, Some("PopupMenu")),
         KeyBinding::new("escape", CloseDialog, Some(actions::ENVIRONMENTS)),
         KeyBinding::new("escape", CloseDialog, Some(actions::SETTINGS)),
         KeyBinding::new("f3", FindNext, Some(actions::RESPONSE_TEXT)),

@@ -1083,9 +1083,7 @@ impl Sidebar {
                     "file with problems",
                     "files with problems",
                 ))
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(message.clone()).build(window, cx)
-                })
+                .tooltip(move |window, cx| ui::tooltip(message.clone()).build(window, cx))
                 .into_any_element(),
         )
     }
@@ -1121,9 +1119,7 @@ impl Sidebar {
                     "file opens read-only",
                     "files open read-only",
                 ))
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(message.clone()).build(window, cx)
-                })
+                .tooltip(move |window, cx| ui::tooltip(message.clone()).build(window, cx))
                 .into_any_element(),
         )
     }
@@ -1236,9 +1232,7 @@ fn row_trailing(ix: usize, row: &Row, muted: Hsla, colors: &Colors) -> Option<An
                 .flex_none()
                 .text_color(colors.status_client_error)
                 .child(Icon::new(IconName::TriangleAlert).xsmall())
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(problems.clone()).build(window, cx)
-                })
+                .tooltip(move |window, cx| ui::tooltip(problems.clone()).build(window, cx))
                 .into_any_element(),
         )
     } else if row.kind == RowKind::Folder {
@@ -1281,7 +1275,7 @@ fn git_mark(
             .text_size(px(10.5))
             .child(letter)
     };
-    mark.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(word).build(window, cx))
+    mark.tooltip(move |window, cx| ui::tooltip(word).build(window, cx))
         .into_any_element()
 }
 

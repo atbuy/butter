@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AppContext as _, Context, HeadlessAppContext, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px, size,
+    AppContext as _, Context, HeadlessAppContext, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputState};
@@ -373,4 +374,148 @@ fn method_badges() {
         image.save(&path).unwrap();
         println!("{}", path.display());
     }
+}
+
+/// A toolbar with a tooltip and a menu to open, for checking popup spacing.
+struct Popups;
+
+impl Render for Popups {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .size_full()
+            .items_start()
+            .p_5()
+            .gap_3()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .font_family(theme.font_family.clone())
+            .child(
+                ui::button("body")
+                    .outline()
+                    .small()
+                    .label("JSON")
+                    .dropdown_menu(|menu, _, _| {
+                        menu.item(gpui_component::menu::PopupMenuItem::new("JSON"))
+                            .item(gpui_component::menu::PopupMenuItem::new("GraphQL"))
+                            .item(gpui_component::menu::PopupMenuItem::new("Form"))
+                    }),
+            )
+            .child(
+                ui::button("copy")
+                    .ghost()
+                    .icon(IconName::Copy)
+                    .tooltip("Copy as"),
+            )
+            .child(
+                div()
+                    .id("row")
+                    .w(px(120.0))
+                    .h(px(28.0))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded(theme.radius)
+                    .bg(crate::theme::colors(cx).raised)
+                    .child("Create order")
+                    .tooltip(|window, cx| ui::tooltip("POST /orders").build(window, cx)),
+            )
+    }
+}
+
+/// One step of a screenshot: something done to the window.
+type Act<'a> = &'a dyn Fn(&mut Window, &mut gpui::App);
+
+/// Renders `Popups` with the menu open and with the tooltip showing.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn popups() {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+        crate::actions::init(cx);
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    // Runs each step on its own frame, so a step sees what the last one drew.
+    let shoot = |cx: &mut HeadlessAppContext, name: &str, steps: &[Act]| {
+        let window = cx
+            .open_window(size(px(360.0), px(200.0)), |window, cx| {
+                crate::theme::apply(Appearance::Dark, window, cx);
+                let view = cx.new(|_| Popups);
+                cx.new(|cx| gpui_component::Root::new(view, window, cx))
+            })
+            .unwrap();
+        for step in steps {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| {
+                step(window, cx);
+                window.refresh();
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx))
+                .ok();
+        }
+        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        let path = dir.join(format!("popups-{name}.png"));
+        image.save(&path).unwrap();
+        println!("{}", path.display());
+    };
+    // The JSON trigger sits at the top left, the copy button right of it.
+    let open_menu = |window: &mut Window, cx: &mut gpui::App| {
+        let at = point(px(40.0), px(34.0));
+        window.simulate_mouse_move(at, cx);
+        for event in [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+        ] {
+            window.dispatch_event(event, cx);
+        }
+    };
+    let press_j = |window: &mut Window, cx: &mut gpui::App| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("j").unwrap(), cx);
+    };
+    shoot(&mut cx, "menu", &[&open_menu]);
+    shoot(&mut cx, "menu-jj", &[&open_menu, &press_j, &press_j]);
+    shoot(
+        &mut cx,
+        "tooltip",
+        &[&|window, cx| {
+            window.simulate_mouse_move(point(px(118.0), px(36.0)), cx);
+        }],
+    );
+    // The pointer rests on the row, at (190, 30).
+    shoot(
+        &mut cx,
+        "row-tooltip",
+        &[&|window, cx| {
+            window.simulate_mouse_move(point(px(190.0), px(30.0)), cx);
+        }],
+    );
 }

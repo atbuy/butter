@@ -501,9 +501,7 @@ impl SettingsDialog {
                     .child(theme_sample(family.preview(dark)))
                     .child(card_label(name.clone(), selected, cx))
                     .when_some(tip, |d, tip| {
-                        d.tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        })
+                        d.tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if this.theme != name {

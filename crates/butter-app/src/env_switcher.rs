@@ -106,6 +106,7 @@ impl Render for EnvSwitcher {
             .appearance(false)
             .when_some(menu_focus, |popover, focus| popover.track_focus(&focus))
             .anchor(Anchor::TopRight)
+            .offset(gpui::px(ui::MENU_GAP))
             .open(menu.is_some())
             .on_open_change(move |open, window, cx| {
                 this.update(cx, |this, cx| {
