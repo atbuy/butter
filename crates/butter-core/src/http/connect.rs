@@ -603,9 +603,37 @@ fn tls_config(
     config
 }
 
+/// Whether this computer, not the server, is why a connection can't be
+/// opened: too many are open already, or no local port is free.
+fn out_of_connections(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::AddrNotAvailable {
+        return true;
+    }
+    // EMFILE and ENFILE, the same on every Unix; WSAEMFILE and WSAENOBUFS.
+    let codes: &[i32] = if cfg!(windows) {
+        &[10024, 10055]
+    } else {
+        &[24, 23]
+    };
+    err.raw_os_error().is_some_and(|code| codes.contains(&code))
+}
+
+const OUT_OF_CONNECTIONS: &str =
+    "this computer can't open any more connections; send fewer requests at once";
+
 fn dns_reason(err: &io::Error) -> String {
     let text = err.to_string();
-    if text.contains("not known") || text.contains("No address") || text.contains("not found") {
+    // Looking up a name needs a connection too, and doesn't say when it
+    // couldn't have one: see whether one can be opened now.
+    let out = out_of_connections(err)
+        || std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .is_err_and(|e| out_of_connections(&e));
+    if out {
+        OUT_OF_CONNECTIONS.to_owned()
+    } else if text.contains("not known")
+        || text.contains("No address")
+        || text.contains("not found")
+    {
         "the name doesn't exist, or no DNS server could be reached".to_owned()
     } else {
         text
@@ -615,6 +643,9 @@ fn dns_reason(err: &io::Error) -> String {
 /// Why connecting failed; `role` is what was connected to, such as
 /// "server".
 fn connect_reason(err: &io::Error, role: &str) -> String {
+    if out_of_connections(err) {
+        return OUT_OF_CONNECTIONS.to_owned();
+    }
     match err.kind() {
         io::ErrorKind::ConnectionRefused => {
             format!("the connection was refused; is the {role} running?")
@@ -746,5 +777,22 @@ impl AsyncWrite for Stream {
             Stream::Plain(s) => Pin::new(s).poll_shutdown(cx),
             Stream::Tls(s, _) => Pin::new(s.as_mut()).poll_shutdown(cx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_out_of_connections_does_not_blame_the_server() {
+        let many = io::Error::from_raw_os_error(if cfg!(windows) { 10024 } else { 24 });
+        let no_port = io::Error::from(io::ErrorKind::AddrNotAvailable);
+        for err in [many, no_port] {
+            assert_eq!(connect_reason(&err, "server"), OUT_OF_CONNECTIONS);
+            assert_eq!(dns_reason(&err), OUT_OF_CONNECTIONS);
+        }
+        let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
+        assert!(connect_reason(&refused, "server").contains("refused"));
     }
 }

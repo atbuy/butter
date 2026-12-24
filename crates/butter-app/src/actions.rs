@@ -122,6 +122,8 @@ actions!(
         ShowTimeline,
         /// Send the shown request.
         SendRequest,
+        /// Send one request many times at once, asking how many.
+        SendSeveral,
         /// Run the selected folder, or the folder of the selected request,
         /// in the collection runner.
         RunFolder,

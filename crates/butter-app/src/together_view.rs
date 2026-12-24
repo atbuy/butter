@@ -54,11 +54,14 @@ const LABELLED_CLOCK: f32 = 280.0;
 /// How often the bars grow while requests are on their way.
 const FRAME: Duration = Duration::from_millis(50);
 
+/// Requests to send together, and how many times each.
+pub type Group = Vec<(PathBuf, usize)>;
+
 pub enum TogetherEvent {
     /// Open this request in its own tab.
     Open(PathBuf),
     /// Send these again, as they are now, with the results shown here.
-    SendAgain(Vec<PathBuf>),
+    SendAgain(Group),
     /// Show this script line or assertion.
     GoTo(Spot),
     /// Something to tell, such as a link to a script that has gone.
@@ -78,6 +81,8 @@ enum State {
 struct Row {
     path: PathBuf,
     name: SharedString,
+    /// Which one it is of those that send the same request, from 1.
+    number: Option<usize>,
     method: Option<Method>,
     moments: Arc<Moments>,
     abort: AbortHandle,
@@ -86,6 +91,14 @@ struct Row {
 }
 
 impl Row {
+    /// Its name, and which one it is when there are several.
+    fn title(&self) -> String {
+        match self.number {
+            Some(n) => format!("{} #{n}", self.name),
+            None => self.name.to_string(),
+        }
+    }
+
     fn is_going(&self) -> bool {
         matches!(self.state, State::Going)
     }
@@ -126,6 +139,13 @@ impl Row {
         )
     }
 
+    /// Where it begins on the clock that starts at `start`, and how long it
+    /// is.
+    fn span(&self, start: Instant, now: Instant) -> Option<(Duration, Duration)> {
+        let offset = self.moments.left()?.saturating_duration_since(start);
+        Some((offset, self.took(now)?))
+    }
+
     fn status(&self) -> String {
         match &self.state {
             State::Going if self.moments.left().is_none() => "Preparing".to_owned(),
@@ -141,6 +161,14 @@ impl Row {
             },
         }
     }
+}
+
+/// The clock the bars are drawn on.
+#[derive(Clone, Copy)]
+struct Clock {
+    start: Instant,
+    now: Instant,
+    length: Duration,
 }
 
 pub struct TogetherView {
@@ -199,7 +227,19 @@ impl TogetherView {
     }
 
     pub fn name(&self) -> String {
-        plural(self.rows.len(), "request", "requests")
+        match (self.only_request(), self.rows.as_slice()) {
+            (Some(_), [first, _, ..]) => format!("{} × {}", first.name, self.rows.len()),
+            _ => plural(self.rows.len(), "request", "requests"),
+        }
+    }
+
+    /// The request, when all the results are of the same one.
+    pub fn only_request(&self) -> Option<&Path> {
+        let first = &self.rows.first()?.path;
+        self.rows
+            .iter()
+            .all(|r| r.path == *first)
+            .then_some(first.as_path())
     }
 
     /// Whether any request is still being prepared or on its way.
@@ -207,25 +247,28 @@ impl TogetherView {
         self.rows.iter().any(Row::is_going)
     }
 
-    /// Sends `requests` together, in place of the results shown.
-    pub fn send(&mut self, requests: Vec<(PathBuf, Request)>, cx: &mut Context<Self>) {
+    /// Sends each of `requests` as many times as it says, all together, in
+    /// place of the results shown.
+    pub fn send(&mut self, requests: &[(PathBuf, Request, usize)], cx: &mut Context<Self>) {
         if self.is_sending() || requests.is_empty() {
             return;
         }
         let session = self.session.read(cx);
         self.environment = session.environment().map(str::to_owned);
-        let about: Vec<_> = requests
-            .iter()
-            .map(|(_, request)| (SharedString::from(request.name.clone()), request.method))
-            .collect();
-        let jobs: Vec<_> = requests
-            .into_iter()
-            .map(|(path, request)| session.job(&path, request))
-            .collect();
+        let mut about = Vec::new();
+        let mut jobs = Vec::new();
+        for (path, request, times) in requests {
+            let name = SharedString::from(request.name.clone());
+            for n in 1..=*times {
+                let number = (*times > 1).then_some(n);
+                about.push((name.clone(), number, request.method));
+                jobs.push(session.job(path, request.clone()));
+            }
+        }
         let started: Vec<_> = jobs.iter().map(Started::of).collect();
         self.round += 1;
         self.rows.clear();
-        for (ix, (sending, (started, (name, method)))) in engine::send_together(jobs)
+        for (ix, (sending, (started, (name, number, method)))) in engine::send_together(jobs)
             .into_iter()
             .zip(started.into_iter().zip(about))
             .enumerate()
@@ -234,6 +277,7 @@ impl TogetherView {
             self.rows.push(Row {
                 path: started.path.clone(),
                 name,
+                number,
                 method,
                 moments,
                 abort: handle.abort_handle(),
@@ -291,8 +335,14 @@ impl TogetherView {
     /// Asks for the requests to be sent again, unless they still are.
     pub fn send_again(&mut self, cx: &mut Context<Self>) {
         if !self.is_sending() {
-            let paths = self.rows.iter().map(|r| r.path.clone()).collect();
-            cx.emit(TogetherEvent::SendAgain(paths));
+            let mut group = Group::new();
+            for row in &self.rows {
+                match group.last_mut() {
+                    Some((path, times)) if *path == row.path => *times += 1,
+                    _ => group.push((row.path.clone(), 1)),
+                }
+            }
+            cx.emit(TogetherEvent::SendAgain(group));
         }
     }
 
@@ -385,17 +435,14 @@ impl TogetherView {
         self.rows.iter().filter_map(|r| r.moments.left()).min()
     }
 
-    /// Where row `ix` begins on the clock, and how long it is.
-    fn span(&self, row: &Row, now: Instant) -> Option<(Duration, Duration)> {
-        let offset = row.moments.left()?.saturating_duration_since(self.start()?);
-        Some((offset, row.took(now)?))
-    }
-
     /// The time until the last one ended, or until now.
     fn elapsed(&self, now: Instant) -> Duration {
+        let Some(start) = self.start() else {
+            return Duration::ZERO;
+        };
         self.rows
             .iter()
-            .filter_map(|r| self.span(r, now))
+            .filter_map(|r| r.span(start, now))
             .map(|(offset, took)| offset + took)
             .max()
             .unwrap_or_default()
@@ -451,7 +498,8 @@ impl TogetherView {
             .border_color(theme.border)
             .child(
                 div()
-                    .flex_none()
+                    .min_w(px(60.0))
+                    .truncate()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(self.name()),
             )
@@ -505,10 +553,14 @@ impl TogetherView {
         // The selected row shows a ring while the list has keyboard focus.
         let keyboard = window.last_input_was_keyboard() && self.focus.is_focused(window);
         let now = Instant::now();
-        let scale = scale(self.elapsed(now));
+        let clock = Clock {
+            start: self.start().unwrap_or(now),
+            now,
+            length: scale(self.elapsed(now)),
+        };
         range
             .filter(|ix| *ix < self.rows.len())
-            .map(|ix| self.render_row(ix, keyboard, now, scale, cx))
+            .map(|ix| self.render_row(ix, keyboard, clock, cx))
             .collect()
     }
 
@@ -516,8 +568,7 @@ impl TogetherView {
         &self,
         ix: usize,
         keyboard: bool,
-        now: Instant,
-        scale: Duration,
+        clock: Clock,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -552,7 +603,7 @@ impl TogetherView {
                 .truncate()
                 .text_color(colors.text_secondary)
                 .child(problem),
-            None => self.render_track(row, now, scale, cx),
+            None => render_track(row, clock, cx),
         };
         let cancel = row.is_going().then(|| {
             ui::button(("cancel", ix))
@@ -569,7 +620,13 @@ impl TogetherView {
             h_flex()
                 .gap(px(8.0))
                 .child(ui::method_badge(row.method, method, cx).w(px(ui::BADGE_COLUMN_WIDTH)))
-                .child(div().min_w_0().truncate().child(row.name.clone())),
+                .child(div().min_w_0().truncate().child(row.name.clone()))
+                .children(row.number.map(|n| {
+                    div()
+                        .flex_none()
+                        .text_color(colors.text_secondary)
+                        .child(format!("#{n}"))
+                })),
             div().truncate().text_color(status_color).child(status),
             track,
             number(colors.text_secondary).child(time),
@@ -578,7 +635,7 @@ impl TogetherView {
         ])
         .id(("together", ix))
         .role(gpui::Role::ListItem)
-        .aria_label(format!("{method} {}", row.name))
+        .aria_label(format!("{method} {}", row.title()))
         .aria_description(description.join(", "))
         .aria_selected(selected)
         .h(px(ROW_HEIGHT))
@@ -600,52 +657,6 @@ impl TogetherView {
             }
         }))
         .into_any_element()
-    }
-
-    /// The row's bar on the shared clock: one colour until the response is
-    /// in, then where its time went.
-    fn render_track(&self, row: &Row, now: Instant, scale: Duration, cx: &App) -> Div {
-        let colors = theme::colors(cx);
-        let border = cx.theme().border;
-        let track = div()
-            .relative()
-            .h(px(BAR_HEIGHT))
-            .children((0..DIVISIONS).map(|n| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(relative(f32::from(n) / f32::from(DIVISIONS)))
-                    .w(px(1.0))
-                    .bg(border)
-            }));
-        let Some((offset, took)) = self.span(row, now) else {
-            return track;
-        };
-        let parts = match row.exchange() {
-            Some(exchange) => phases(exchange, cx).to_vec(),
-            None => vec![(took, colors.text_secondary)],
-        };
-        let parts: Vec<_> = parts.into_iter().filter(|(d, _)| !d.is_zero()).collect();
-        let whole: Duration = parts.iter().map(|(part, _)| *part).sum();
-        let last = parts.len().saturating_sub(1);
-        track.child(
-            h_flex()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative(share(offset, scale)))
-                .w(relative(share(took, scale)))
-                .min_w(px(2.0))
-                .children(parts.into_iter().enumerate().map(|(ix, (part, color))| {
-                    div()
-                        .h_full()
-                        .w(relative(share(part, whole)))
-                        .bg(color)
-                        .when(ix == 0, |d| d.rounded_l(px(3.0)))
-                        .when(ix == last, |d| d.rounded_r(px(3.0)))
-                })),
-        )
     }
 
     fn render_axis(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -718,7 +729,7 @@ impl TogetherView {
                             .min_w_0()
                             .truncate()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(row.name.clone()),
+                            .child(row.title()),
                     )
                     .child(div().flex_1())
                     .child(
@@ -742,7 +753,7 @@ impl TogetherView {
         self.rows
             .iter()
             .map(|r| {
-                let mut line = format!("{}: {}", r.name, r.status());
+                let mut line = format!("{}: {}", r.title(), r.status());
                 if let Some(problem) = r.problem() {
                     line = format!("{line} ({problem})");
                 }
@@ -788,6 +799,52 @@ fn number(color: Hsla) -> Div {
         .justify_end()
         .whitespace_nowrap()
         .text_color(color)
+}
+
+/// The row's bar on the shared clock: one colour until the response is
+/// in, then where its time went.
+fn render_track(row: &Row, clock: Clock, cx: &App) -> Div {
+    let colors = theme::colors(cx);
+    let border = cx.theme().border;
+    let track = div()
+        .relative()
+        .h(px(BAR_HEIGHT))
+        .children((0..DIVISIONS).map(|n| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(f32::from(n) / f32::from(DIVISIONS)))
+                .w(px(1.0))
+                .bg(border)
+        }));
+    let Some((offset, took)) = row.span(clock.start, clock.now) else {
+        return track;
+    };
+    let parts = match row.exchange() {
+        Some(exchange) => phases(exchange, cx).to_vec(),
+        None => vec![(took, colors.text_secondary)],
+    };
+    let parts: Vec<_> = parts.into_iter().filter(|(d, _)| !d.is_zero()).collect();
+    let whole: Duration = parts.iter().map(|(part, _)| *part).sum();
+    let last = parts.len().saturating_sub(1);
+    track.child(
+        h_flex()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(relative(share(offset, clock.length)))
+            .w(relative(share(took, clock.length)))
+            .min_w(px(2.0))
+            .children(parts.into_iter().enumerate().map(|(ix, (part, color))| {
+                div()
+                    .h_full()
+                    .w(relative(share(part, whole)))
+                    .bg(color)
+                    .when(ix == 0, |d| d.rounded_l(px(3.0)))
+                    .when(ix == last, |d| d.rounded_r(px(3.0)))
+            })),
+    )
 }
 
 /// Where the exchange's time went, all its hops together: connecting,

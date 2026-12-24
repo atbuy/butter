@@ -24,6 +24,34 @@ pub enum SessionEvent {
     EnvironmentChosen,
 }
 
+/// A finished send, to be written to the history.
+struct ToKeep {
+    path: PathBuf,
+    request: Request,
+    environment: Option<String>,
+    sent: Arc<Sent>,
+}
+
+impl ToKeep {
+    fn record(&self) -> Option<Record<'_>> {
+        let outcome = match &self.sent.outcome {
+            Outcome::Response(exchange) => Ok(exchange),
+            Outcome::NotSent(err) => Err(err),
+            Outcome::NotPrepared(_) => return None,
+        };
+        Some(Record {
+            path: &self.path,
+            request: &self.request,
+            environment: self.environment.as_deref(),
+            outcome,
+            secrets: &self.sent.secrets,
+            warnings: &self.sent.warnings,
+            scripts: Some(&self.sent.report),
+            run: None,
+        })
+    }
+}
+
 pub struct Session {
     collection: Arc<Collection>,
     /// The chosen environment's name as the collection writes it.
@@ -42,6 +70,10 @@ pub struct Session {
     history: Option<Store>,
     /// Whether new sends are kept; those kept already stay either way.
     recording: bool,
+    /// Finished sends not in the history yet, and whether they are being
+    /// written.
+    to_keep: Vec<ToKeep>,
+    keeping: bool,
     /// The reading of the history under way.
     reading: Task<()>,
     /// The requests sent, newest first.
@@ -82,6 +114,8 @@ impl Session {
             local_error,
             history: None,
             recording: true,
+            to_keep: Vec::new(),
+            keeping: false,
             reading: Task::ready(()),
             sent: Vec::new(),
             runs: Vec::new(),
@@ -189,36 +223,42 @@ impl Session {
         if matches!(sent.outcome, Outcome::NotPrepared(_)) {
             return;
         }
+        self.to_keep.push(ToKeep {
+            path,
+            request,
+            environment,
+            sent,
+        });
+        if self.keeping {
+            return;
+        }
+        self.keeping = true;
         let root = self.collection.root.clone();
-        cx.spawn(async move |this, cx| {
-            let reader = store.clone();
-            let kept = cx
-                .background_spawn(async move {
-                    let outcome = match &sent.outcome {
-                        Outcome::Response(exchange) => Ok(exchange),
-                        Outcome::NotSent(err) => Err(err),
-                        Outcome::NotPrepared(_) => return false,
-                    };
-                    let record = Record {
-                        path: &path,
-                        request: &request,
-                        environment: environment.as_deref(),
-                        outcome,
-                        secrets: &sent.secrets,
-                        warnings: &sent.warnings,
-                        scripts: Some(&sent.report),
-                        run: None,
-                    };
-                    if let Err(err) = store.add(&record, &root) {
-                        log::warn!("can't keep the request in the history: {err}");
-                        return false;
+        // One at a time, so no two change the files at once; what finishes
+        // meanwhile is kept in one go after. The session stays until all is
+        // kept, even when its collection is closed.
+        let this = cx.entity();
+        cx.spawn(async move |_, cx| {
+            loop {
+                let batch = this.update(cx, |this, cx| {
+                    let batch = std::mem::take(&mut this.to_keep);
+                    if batch.is_empty() {
+                        this.keeping = false;
+                        this.reload_history(store.clone(), cx);
                     }
-                    true
+                    batch
+                });
+                if batch.is_empty() {
+                    break;
+                }
+                let (store, root) = (store.clone(), root.clone());
+                cx.background_spawn(async move {
+                    let records = batch.iter().filter_map(ToKeep::record);
+                    if let Err(err) = store.add_all(records, &root) {
+                        log::warn!("can't keep the request in the history: {err}");
+                    }
                 })
                 .await;
-            if kept {
-                this.update(cx, |this, cx| this.reload_history(reader, cx))
-                    .ok();
             }
         })
         .detach();
@@ -247,6 +287,7 @@ impl Session {
         };
         self.sent.clear();
         self.runs.clear();
+        self.to_keep.clear();
         // What is being read is from before.
         self.reading = Task::ready(());
         cx.notify();

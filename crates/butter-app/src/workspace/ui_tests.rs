@@ -1499,3 +1499,91 @@ fn sending_several_asks_once_about_python_scripts(cx: &mut TestAppContext) {
     assert_eq!(finished(&w, cx).len(), 3);
     assert_eq!(received(&server).len(), 3);
 }
+
+// Sending one request several times.
+
+#[gpui::test]
+fn one_request_is_sent_as_many_times_as_asked(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply("{}")));
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    // Its unsaved edit is sent too.
+    cx.simulate_keystrokes("end enter ctrl-l end");
+    cx.simulate_input("?deep=1");
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    cx.run_until_parked();
+    assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
+    let missing = unnamed("send several", &a11y_tree(cx));
+    assert_eq!(missing, Vec::<String>::new());
+    // The number offered is selected: typing replaces it.
+    cx.simulate_input("3");
+    cx.simulate_keystrokes("enter");
+    let rows = [
+        "Health check #1: 200 OK",
+        "Health check #2: 200 OK",
+        "Health check #3: 200 OK",
+    ];
+    assert_eq!(finished(&w, cx), rows);
+    assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
+    assert_eq!(received(&server), ["GET /health?deep=1 HTTP/1.1"; 3]);
+    let view = results(&w, cx);
+    let name = cx.read_entity(&view, |v, _| v.name());
+    assert_eq!(name, "Health check × 3");
+    wait_for_history(&w, 3, cx);
+    assert_eq!(history_len(&w, cx), 3);
+
+    // Again: all three.
+    cx.simulate_keystrokes("ctrl-enter");
+    assert_eq!(finished(&w, cx), rows);
+    assert_eq!(received(&server).len(), 6);
+    // Asked from the results, it offers the last number.
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert_eq!(finished(&w, cx), rows);
+    assert_eq!(received(&server).len(), 9);
+    // Once is a number of times too.
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    cx.run_until_parked();
+    cx.simulate_input("1");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(finished(&w, cx), ["Health check: 200 OK"]);
+    assert_eq!(received(&server).len(), 10);
+}
+
+#[gpui::test]
+fn a_number_that_is_not_one_sends_nothing(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply("{}")));
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    cx.simulate_keystrokes("end ctrl-alt-enter");
+    cx.run_until_parked();
+    cx.simulate_input("0");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
+    cx.simulate_keystrokes("escape escape");
+    cx.run_until_parked();
+    assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
+    assert_eq!(tab_names(&w, cx), Vec::<String>::new());
+    assert_eq!(received(&server), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn sending_one_several_times_asks_once_where_that_is_wanted(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply("{}")));
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    session(&w, cx).update(cx, |s, cx| s.set_confirms("local", true, cx).unwrap());
+    cx.simulate_keystrokes("end ctrl-alt-enter");
+    cx.run_until_parked();
+    cx.simulate_input("4");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
+    assert_eq!(received(&server), Vec::<String>::new());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(finished(&w, cx).len(), 4);
+    assert_eq!(received(&server).len(), 4);
+}

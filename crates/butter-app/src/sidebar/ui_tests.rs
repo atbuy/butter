@@ -60,6 +60,9 @@ impl Harness {
                 SidebarEvent::Run(path) => {
                     this.events.push(format!("run {}", path.display()));
                 }
+                SidebarEvent::SendSeveral(path) => {
+                    this.events.push(format!("send several {}", path.display()));
+                }
                 SidebarEvent::SendTogether(paths) => {
                     let paths: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();
                     this.events.push(format!("send {}", paths.join(" ")));

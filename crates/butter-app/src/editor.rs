@@ -42,7 +42,7 @@ use crate::settings_view::{
 };
 use crate::sidebar::method_label;
 use crate::theme;
-use crate::together_view::{TogetherEvent, TogetherView};
+use crate::together_view::{Group, TogetherEvent, TogetherView};
 use crate::ui;
 use crate::var_scope::{CollectionVars, VarScope};
 
@@ -245,6 +245,8 @@ struct OpenTab {
 }
 
 pub struct Editor {
+    /// How many times a request was last sent with "Send several…".
+    several: usize,
     collection: Arc<Collection>,
     /// What the collection gives every request's variables.
     vars: Arc<CollectionVars>,
@@ -272,6 +274,7 @@ impl Editor {
     ) -> Self {
         let subscription = cx.observe(&session, |this, _, cx| this.close_forgotten(cx));
         Self {
+            several: 10,
             vars: Arc::new(CollectionVars::new(Arc::clone(&collection))),
             session,
             collection,
@@ -500,47 +503,47 @@ impl Editor {
 
     // ----- Sending together -----
 
-    /// Sends the requests at `paths` together, first asking when the chosen
+    /// Sends the requests of `group` together, first asking when the chosen
     /// environment wants that or they have Python scripts not allowed yet:
     /// one question for all of them. The results show in `tab`, when they
     /// are sent again from there.
     pub fn request_send_together(
         &mut self,
-        paths: Vec<PathBuf>,
+        group: Group,
         tab: Option<Entity<TogetherView>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let requests: Vec<(PathBuf, Request)> = paths
-            .into_iter()
-            .filter_map(|path| Some((path.clone(), self.request_as_edited(&path, cx)?)))
-            .collect();
-        let paths: Vec<PathBuf> = requests.iter().map(|(path, _)| path.clone()).collect();
+        let requests = self.group_as_edited(&group, cx);
         let this = cx.entity().downgrade();
         let session = self.session.read(cx);
         if requests
             .iter()
-            .any(|(path, request)| session.asks_about_python(path, request))
+            .any(|(path, request, _)| session.asks_about_python(path, request))
         {
             crate::python_prompt::ask(&self.session, window, cx, move |window, cx| {
                 this.update(cx, |this, cx| {
-                    this.request_send_together(paths.clone(), tab.clone(), window, cx);
+                    this.request_send_together(group.clone(), tab.clone(), window, cx);
                 })
                 .ok();
             });
             return;
         }
         let Some(environment) = session.environment().filter(|e| session.confirms(e)) else {
-            self.send_together(&paths, tab.as_ref(), window, cx);
+            self.send_together(&group, tab.as_ref(), window, cx);
             return;
         };
         let title = format!(
             "Send {} with {environment}?",
-            crate::workspace::plural(requests.len(), "request", "requests")
+            crate::workspace::plural(
+                requests.iter().map(|(.., times)| times).sum(),
+                "request",
+                "requests"
+            )
         );
         let targets: Vec<SharedString> = requests
             .iter()
-            .map(|(path, request)| {
+            .map(|(path, request, times)| {
                 let scope = VarScope::new(
                     Arc::clone(&self.vars),
                     path,
@@ -549,11 +552,16 @@ impl Editor {
                     session.captured(),
                 );
                 let method = request.method.map_or("GET", Method::as_str);
-                format!("{method} {}", scope.preview(&request.url)).into()
+                let target = format!("{method} {}", scope.preview(&request.url));
+                if *times == 1 {
+                    target.into()
+                } else {
+                    format!("{times} × {target}").into()
+                }
             })
             .collect();
         ui::open_alert_dialog(window, cx, move |alert, _, cx| {
-            let (this, paths, tab) = (this.clone(), paths.clone(), tab.clone());
+            let (this, group, tab) = (this.clone(), group.clone(), tab.clone());
             alert
                 .title(title.clone())
                 .description(
@@ -575,12 +583,44 @@ impl Editor {
                 .footer(ui::dialog::buttons(ui::dialog::ok("Send"), cx))
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        this.send_together(&paths, tab.as_ref(), window, cx);
+                        this.send_together(&group, tab.as_ref(), window, cx);
                     })
                     .ok();
                     true
                 })
         });
+    }
+
+    /// Asks how many times to send the request at `path`, then sends it
+    /// that many times at once.
+    pub fn ask_how_many(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(request) = self.request_as_edited(path, cx) else {
+            return;
+        };
+        let (this, path) = (cx.entity().downgrade(), path.to_owned());
+        crate::send_several::ask(
+            &request.name,
+            self.several,
+            window,
+            cx,
+            move |times, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.several = times;
+                    this.request_send_together(vec![(path.clone(), times)], None, window, cx);
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// The requests of `group` still there, with their unsaved edits.
+    fn group_as_edited(&self, group: &Group, cx: &App) -> Vec<(PathBuf, Request, usize)> {
+        group
+            .iter()
+            .filter_map(|(path, times)| {
+                Some((path.clone(), self.request_as_edited(path, cx)?, *times))
+            })
+            .collect()
     }
 
     /// The request at `path` with its unsaved edits, when it is open.
@@ -594,20 +634,17 @@ impl Editor {
         }
     }
 
-    /// Sends the requests at `paths` together and shows the results: in
+    /// Sends the requests of `group` together and shows the results: in
     /// `tab` when they are sent again from there, or else in a results tab
     /// that isn't busy, or a new one.
     fn send_together(
         &mut self,
-        paths: &[PathBuf],
+        group: &Group,
         tab: Option<&Entity<TogetherView>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let requests: Vec<_> = paths
-            .iter()
-            .filter_map(|path| Some((path.clone(), self.request_as_edited(path, cx)?)))
-            .collect();
+        let requests = self.group_as_edited(group, cx);
         if requests.is_empty() {
             return;
         }
@@ -621,7 +658,7 @@ impl Editor {
             .max_by_key(|view| tab == Some(view))
             .cloned();
         let view = free.unwrap_or_else(|| self.new_results(window, cx));
-        view.update(cx, |view, cx| view.send(requests, cx));
+        view.update(cx, |view, cx| view.send(&requests, cx));
         if let Some(ix) = self
             .tabs
             .iter()
@@ -649,8 +686,8 @@ impl Editor {
                 TogetherEvent::Open(_) => cx.emit(EditorEvent::Notice(
                     "This request is no longer in the collection.".to_owned(),
                 )),
-                TogetherEvent::SendAgain(paths) => {
-                    this.request_send_together(paths.clone(), Some(view.clone()), window, cx);
+                TogetherEvent::SendAgain(group) => {
+                    this.request_send_together(group.clone(), Some(view.clone()), window, cx);
                 }
                 TogetherEvent::GoTo(spot) => this.go_to(spot, window, cx),
                 TogetherEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),

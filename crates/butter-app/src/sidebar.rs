@@ -33,7 +33,7 @@ use crate::actions::{
     self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, ExportFolder, ExtendNext,
     ExtendPrevious, FolderSettings, GitHistory, ImportFile, NewFolder, NewRequest, RenameItem,
     RevealItem, RunCollection, RunFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious,
-    SendRequest, ToggleFolder,
+    SendRequest, SendSeveral, ToggleFolder,
 };
 use crate::theme::{self, Colors};
 use crate::ui;
@@ -63,6 +63,8 @@ pub enum SidebarEvent {
     Run(PathBuf),
     /// Send these requests together, in the tree's order.
     SendTogether(Vec<PathBuf>),
+    /// Send this request several times at once.
+    SendSeveral(PathBuf),
     /// Show the Git history of this request.
     GitHistory(PathBuf),
     /// Copy this request as code.
@@ -443,6 +445,19 @@ impl Sidebar {
             .filter(|path| self.picked.contains(path))
             .collect();
         cx.emit(SidebarEvent::SendTogether(paths));
+    }
+
+    /// Sends the selected request several times. On a folder it is the
+    /// request shown, as everywhere else in the window.
+    fn on_send_several(&mut self, _: &SendSeveral, _: &mut Window, cx: &mut Context<Self>) {
+        let row = self.only_row().map(|ix| &self.rows[ix]);
+        match row {
+            Some(row) if row.kind == RowKind::Request => {
+                cx.emit(SidebarEvent::SendSeveral(row.path.clone()));
+            }
+            _ if self.picked.is_empty() => cx.propagate(),
+            _ => {}
+        }
     }
 
     fn select_row(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -1561,6 +1576,11 @@ fn row_menu(
                 .action(Box::new(ExportFolder)),
         )
     } else {
+        let menu = menu.item(
+            PopupMenuItem::new("Send several…")
+                .icon(Icon::empty().path("icons/play.svg"))
+                .action(Box::new(SendSeveral)),
+        );
         crate::copy_code::submenu(menu, window, cx).when(in_git, |menu| {
             menu.item(
                 PopupMenuItem::new("Git history")
@@ -1752,6 +1772,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::on_extend_previous))
             .on_action(cx.listener(Self::on_extend_next))
             .on_action(cx.listener(Self::on_send))
+            .on_action(cx.listener(Self::on_send_several))
             .on_action(cx.listener(Self::on_select_first))
             .on_action(cx.listener(Self::on_select_last))
             .on_action(cx.listener(Self::on_collapse_or_parent))

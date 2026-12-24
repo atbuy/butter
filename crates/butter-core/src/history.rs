@@ -461,6 +461,41 @@ impl Store {
     ///
     /// Returns an error when the files can't be written.
     pub fn add(&self, record: &Record<'_>, root: &Path) -> io::Result<Summary> {
+        let summary = self.write_entry(record, root)?;
+        self.extend_index(std::slice::from_ref(&summary))?;
+        self.prune()?;
+        Ok(summary)
+    }
+
+    /// Keeps many sends as [`Self::add`] does each, going through the index
+    /// once for all of them. One that can't be written doesn't stop the
+    /// others.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last error when any of the files can't be written.
+    pub fn add_all<'a>(
+        &self,
+        records: impl IntoIterator<Item = Record<'a>>,
+        root: &Path,
+    ) -> io::Result<()> {
+        let mut result = Ok(());
+        let mut summaries = Vec::new();
+        for record in records {
+            match self.write_entry(&record, root) {
+                Ok(summary) => summaries.push(summary),
+                Err(err) => result = Err(err),
+            }
+        }
+        if !summaries.is_empty() {
+            self.extend_index(&summaries)?;
+            self.prune()?;
+        }
+        result
+    }
+
+    /// Writes the file of one send, not in the index yet.
+    fn write_entry(&self, record: &Record<'_>, root: &Path) -> io::Result<Summary> {
         let now = SystemTime::now();
         let mut entry = build_entry(record, now, &self.limits);
         let entries = self.dir.join("entries");
@@ -480,8 +515,16 @@ impl Store {
             text = serde_json::to_string(&entry).map_err(io::Error::other)?;
         }
         write_atomically(&self.entry_path(&entry.summary.id), &text)?;
-        let mut line = serde_json::to_string(&entry.summary).map_err(io::Error::other)?;
-        line.push('\n');
+        Ok(entry.summary)
+    }
+
+    /// Adds lines to the end of the index.
+    fn extend_index(&self, summaries: &[Summary]) -> io::Result<()> {
+        let mut lines = String::new();
+        for summary in summaries {
+            lines.push_str(&serde_json::to_string(summary).map_err(io::Error::other)?);
+            lines.push('\n');
+        }
         let mut index = OpenOptions::new()
             .create(true)
             .read(true)
@@ -489,11 +532,9 @@ impl Store {
             .open(self.index())?;
         // A line cut short, as by a crash, ends here so this one is whole.
         if ends_mid_line(&mut index)? {
-            line.insert(0, '\n');
+            lines.insert(0, '\n');
         }
-        index.write_all(line.as_bytes())?;
-        self.prune()?;
-        Ok(entry.summary)
+        index.write_all(lines.as_bytes())
     }
 
     /// The summaries, newest first. Lines that can't be read are skipped.

@@ -942,6 +942,7 @@ dependencies = [
  "lsp-types",
  "notify",
  "rcgen",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

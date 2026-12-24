@@ -44,6 +44,7 @@ mod screenshots;
 mod script_editor;
 mod script_help;
 mod secret_findings;
+mod send_several;
 mod session;
 mod settings;
 mod settings_dialog;
@@ -114,6 +115,28 @@ fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Comm
     Ok(Command::Run(path))
 }
 
+/// Takes as many open files as the system allows, instead of the 1,024 a
+/// desktop app usually starts with: each request on its way needs one, and
+/// so does the rest of Butter meanwhile.
+fn allow_many_connections() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let limit = getrlimit(Resource::Nofile);
+        // macOS says there is no limit, but refuses more than this.
+        let most = limit.maximum.or(Some(10_240));
+        if limit.current.is_some_and(|now| Some(now) < most) {
+            let new = Rlimit {
+                current: most,
+                maximum: limit.maximum,
+            };
+            if let Err(err) = setrlimit(Resource::Nofile, new) {
+                log::warn!("can't allow more open connections: {err}");
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     // Started by Git to ask a question, such as a password: ask the Butter
     // that started Git, and end.
@@ -141,6 +164,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    allow_many_connections();
+
     // A relative path means relative to where Butter was started.
     let open = open.map(|p| std::path::absolute(&p).unwrap_or(p));
 

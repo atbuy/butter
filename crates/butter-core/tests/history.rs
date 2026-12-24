@@ -126,6 +126,39 @@ fn add(store: &Store, root: &Path, outcome: &Result<Exchange, SendError>, secret
         .unwrap();
 }
 
+#[test]
+fn many_sends_are_kept_in_one_go() {
+    let s = setup();
+    let limits = Limits {
+        entries: 3,
+        ..Limits::default()
+    };
+    let store = Store::for_collection(&s.base, &s.root, limits);
+    let request = request("{{host}}/orders/1");
+    let exchanges: Vec<_> = (200..205)
+        .map(|status| Exchange {
+            hops: vec![hop("http://h/", &[], status, b"", b"")],
+        })
+        .collect();
+    let records = exchanges.iter().map(|exchange| Record {
+        path: Path::new("orders/get.bru"),
+        request: &request,
+        environment: None,
+        outcome: Ok(exchange),
+        secrets: &[],
+        warnings: &[],
+        scripts: None,
+        run: None,
+    });
+    store.add_all(records, &s.root).unwrap();
+    let list = store.list();
+    let statuses: Vec<_> = list.iter().map(|s| s.status.unwrap()).collect();
+    assert_eq!(statuses, [204, 203, 202]);
+    assert!(list.iter().all(|s| store.load(&s.id).is_ok()));
+    let files = fs::read_dir(store.dir().join("entries")).unwrap().count();
+    assert_eq!(files, 3);
+}
+
 /// Every byte under `dir`, file by file.
 fn everything(dir: &Path) -> Vec<u8> {
     let mut all = Vec::new();

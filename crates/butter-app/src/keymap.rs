@@ -31,8 +31,8 @@ use crate::actions::{
     FindNext, FindPrevious, FocusSidebar, FocusUrl, FormatBody, GitHistory, GoBack, GoForward,
     ImportFile, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection, OpenSettings,
     PreviousTab, Quit, RenameItem, ReopenClosedTab, RunCollection, RunFolder, SaveRequest,
-    SelectAllText, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, ShowAuth,
-    ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw,
+    SelectAllText, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, SendSeveral,
+    ShowAuth, ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw,
     ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
     ToggleFolder, ToggleHistory, ToggleSidebar,
 };
@@ -219,6 +219,14 @@ pub const COMMANDS: &[Command] = &[
         Window,
         SendRequest,
         ["ctrl-enter"]
+    ),
+    command!(
+        "sendSeveral",
+        "Send request several times",
+        Requests,
+        Window,
+        SendSeveral,
+        ["ctrl-alt-enter"]
     ),
     command!(
         "runCollection",

@@ -27,10 +27,10 @@ use crate::actions::{
     CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance, EditEnvironments, ExportCollection,
     FocusSidebar, FocusUrl, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder,
     NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab,
-    RunCollection, SaveRequest, SendRequest, ShowAuth, ShowBody, ShowDocs, ShowGitPanel,
-    ShowHeaders, ShowHistory, ShowParams, ShowPretty, ShowRaw, ShowRequests, ShowResponseHeaders,
-    ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars, ToggleCopySecrets,
-    ToggleCopyVariables, ToggleHistory, ToggleSidebar,
+    RunCollection, SaveRequest, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs,
+    ShowGitPanel, ShowHeaders, ShowHistory, ShowParams, ShowPretty, ShowRaw, ShowRequests,
+    ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
+    ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -610,8 +610,12 @@ impl Workspace {
             }
             SidebarEvent::SendTogether(paths) => {
                 self.with_editor(cx, |editor, cx| {
-                    editor.request_send_together(paths.clone(), None, window, cx);
+                    let group = paths.iter().map(|path| (path.clone(), 1)).collect();
+                    editor.request_send_together(group, None, window, cx);
                 });
+            }
+            SidebarEvent::SendSeveral(path) => {
+                self.with_editor(cx, |editor, cx| editor.ask_how_many(path, window, cx));
             }
             SidebarEvent::GitHistory(path) => self.git_history(Some(path.clone()), window, cx),
             SidebarEvent::CopyAs { path, language } => {
@@ -864,6 +868,21 @@ impl Workspace {
         {
             view.update(cx, |view, cx| view.request_send(window, cx));
         }
+    }
+
+    /// Sends the shown request, or the one whose results are shown, several
+    /// times.
+    fn on_send_several(&mut self, _: &SendSeveral, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, |editor, cx| {
+            let path = match (editor.active_results(), editor.active_view()) {
+                (Some(view), _) => view.read(cx).only_request().map(Path::to_owned),
+                (None, Some(view)) => Some(view.read(cx).path().to_owned()),
+                (None, None) => None,
+            };
+            if let Some(path) = path {
+                editor.ask_how_many(&path, window, cx);
+            }
+        });
     }
 
     fn on_save(&mut self, _: &SaveRequest, _: &mut Window, cx: &mut Context<Self>) {
@@ -2011,6 +2030,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_sidebar))
             .map(|root| Self::view_actions(root, cx))
             .on_action(cx.listener(Self::on_send))
+            .on_action(cx.listener(Self::on_send_several))
             .on_action(cx.listener(Self::on_choose_environment))
             .on_action(cx.listener(Self::on_edit_environments))
             .on_action(cx.listener(Self::on_collection_settings))
