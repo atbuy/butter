@@ -16,7 +16,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use crate::auth::{aws, wsse};
 use crate::collection::{Collection, Folder};
 use crate::http::{ChallengeAuth, HttpRequest};
-use crate::model::{ApiKeyPlacement, Auth, Body, FormPart, KeyValue, PartValue, Request};
+use crate::model::{
+    ApiKeyPlacement, Auth, Body, Environment, FormPart, KeyValue, PartValue, Request,
+};
 use crate::vars::{Issue, Resolved, Variables};
 
 /// A request ready to send, and what was noticed while preparing it.
@@ -268,14 +270,78 @@ fn auth_place(request: &Request, context: Context<'_>) -> String {
 
 impl Prepared {
     /// One sentence for each issue: the variable, where it is used, and
-    /// how to give it a value.
-    pub fn warnings(&self, collection: &Collection) -> Vec<String> {
+    /// how to give it a value. `environment` is the one chosen.
+    pub fn warnings(
+        &self,
+        collection: &Collection,
+        environment: Option<&Environment>,
+    ) -> Vec<String> {
         self.issues
             .iter()
             .zip(&self.issue_places)
-            .map(|(issue, places)| describe(issue, places, collection))
+            .map(|(issue, places)| {
+                let setters = setters(issue, collection, environment);
+                if setters.is_empty() {
+                    describe(issue, places, collection)
+                } else {
+                    format!(
+                        "{} has no value in {}, because no environment is chosen. It is set in {}.",
+                        placeholder(issue),
+                        join_places(places),
+                        join_names(&setters)
+                    )
+                }
+            })
             .collect()
     }
+
+    /// Whether choosing an environment would give a missing variable a
+    /// value: none is chosen, and there is one that sets it.
+    pub fn needs_environment(
+        &self,
+        collection: &Collection,
+        environment: Option<&Environment>,
+    ) -> bool {
+        self.issues
+            .iter()
+            .any(|issue| !setters(issue, collection, environment).is_empty())
+    }
+}
+
+/// The environments that set a missing variable, when none is chosen.
+fn setters<'a>(
+    issue: &Issue,
+    collection: &'a Collection,
+    chosen: Option<&Environment>,
+) -> Vec<&'a str> {
+    let Issue::Missing(name) = issue else {
+        return Vec::new();
+    };
+    if chosen.is_some() {
+        return Vec::new();
+    }
+    collection
+        .environments
+        .iter()
+        .filter(|e| e.get(name).is_some())
+        .map(|e| e.name.as_str())
+        .collect()
+}
+
+fn placeholder(issue: &Issue) -> String {
+    let (Issue::Missing(name) | Issue::SecretUnavailable { name, .. } | Issue::Cycle(name)) = issue;
+    format!("{{{{{name}}}}}")
+}
+
+/// "local", "local and Staging", "local, Staging, Test and 4 more".
+fn join_names(names: &[&str]) -> String {
+    const SHOWN: usize = 3;
+    let mut shown: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    if names.len() > SHOWN + 1 {
+        shown.truncate(SHOWN);
+        shown.push(format!("{} more", names.len() - SHOWN));
+    }
+    join_places(&shown)
 }
 
 fn describe(issue: &Issue, places: &[String], collection: &Collection) -> String {

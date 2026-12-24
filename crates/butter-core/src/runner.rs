@@ -110,6 +110,9 @@ pub struct Ran {
     pub result: RanResult,
     /// Things worth knowing that didn't stop the request.
     pub warnings: Vec<String>,
+    /// Whether choosing an environment would give a missing variable a
+    /// value.
+    pub needs_environment: bool,
     /// Values to hide in anything shown.
     pub secrets: Vec<String>,
     /// What the request's scripts did.
@@ -692,6 +695,7 @@ impl Runner<'_> {
             request: None,
             result: RanResult::NotPrepared(String::new()),
             warnings: Vec::new(),
+            needs_environment: false,
             secrets: Vec::new(),
             report: Report::default(),
         };
@@ -714,7 +718,9 @@ impl Runner<'_> {
             }
         };
         let prepared = &ready.prepared;
-        ran.warnings.extend(prepared.warnings(self.collection));
+        ran.warnings
+            .extend(prepared.warnings(self.collection, self.environment));
+        ran.needs_environment = prepared.needs_environment(self.collection, self.environment);
         ran.secrets.clone_from(&prepared.secrets);
         ran.secrets.extend(self.client.proxies().secrets());
         ran.method.clone_from(&prepared.request.method);

@@ -31,7 +31,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
-use crate::actions::{FindInText, RESPONSE_TEXT};
+use crate::actions::{ChooseEnvironment, FindInText, RESPONSE_TEXT};
 use crate::doc_view::{CODE_SIZE, DocView};
 use crate::engine::{Outcome, Sent, capitalized};
 use crate::response_text::{self, Doc};
@@ -81,6 +81,15 @@ struct Shown {
     image: Option<Arc<Image>>,
     /// The views are still being built.
     building: bool,
+}
+
+impl Shown {
+    /// Whether the warnings already say why nothing was sent: a variable in
+    /// the URL has no value.
+    fn explained(&self) -> bool {
+        !self.sent.warnings.is_empty()
+            && matches!(&self.sent.outcome, Outcome::NotSent(err) if err.missing_variable)
+    }
 }
 
 /// What the user chose to do about a server's certificate.
@@ -728,6 +737,20 @@ impl ResponsePanel {
                         .iter()
                         .map(|w| div().child(capitalized(w))),
                 )
+                .when(shown.sent.needs_environment, |d| {
+                    d.child(
+                        h_flex().py_1().child(
+                            ui::button("choose-environment")
+                                .outline()
+                                .small()
+                                .label("Choose environment")
+                                .debug_selector(|| "choose-environment".to_owned())
+                                .on_click(|_: &ClickEvent, window, cx| {
+                                    window.dispatch_action(Box::new(ChooseEnvironment), cx);
+                                }),
+                        ),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -1716,6 +1739,9 @@ impl Render for ResponsePanel {
         let failed = !matches!(shown.sent.outcome, Outcome::Response(_));
         let summary = self.render_summary(shown, cx);
         let warnings = Self::render_warnings(shown, cx);
+        if shown.explained() {
+            return panel.child(summary).children(warnings);
+        }
         if failed {
             let failure = self.render_failure(shown, cx);
             return panel.child(summary).children(warnings).child(failure);
@@ -1930,6 +1956,7 @@ mod tests {
             outcome: Outcome::Response(Exchange { hops: vec![hop] }),
             secrets: vec!["t0ps3cret".into()],
             warnings: Vec::new(),
+            needs_environment: false,
             report: butter_core::sending::Report::default(),
         };
         let panel = cx.new(|_| ResponsePanel::new());

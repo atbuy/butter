@@ -694,6 +694,7 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
                 hops: hops.clone(),
                 // Public: what the server shows anyone who connects.
                 certificate: err.certificate.clone(),
+                missing_variable: err.missing_variable,
                 client_certificate_wanted: err.client_certificate_wanted.clone(),
                 proxy: err.proxy.as_deref().map(|p| mask.text(p)),
             };

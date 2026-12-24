@@ -83,9 +83,45 @@ fn a_missing_variable_is_explained_where_it_is_used() {
     assert_eq!(prepared.issue_places, [["the auth from Orders"]]);
     let collection = Collection::open(shop()).unwrap();
     assert_eq!(
-        prepared.warnings(&collection),
+        prepared.warnings(&collection, collection.environment("local")),
         ["{{token}} has no value in the auth from Orders. Send Log in to set it."]
     );
+}
+
+#[test]
+fn a_variable_only_environments_set_asks_for_one() {
+    let prepared = prepare_named(&shop(), "List orders", None, &MemoryStore::new()).unwrap();
+    let mut collection = Collection::open(shop()).unwrap();
+    let url = |collection: &Collection| prepared.warnings(collection, None)[0].clone();
+    assert_eq!(
+        prepared.warnings(&collection, None),
+        [
+            "{{baseUrl}} has no value in the URL, because no environment is chosen. It is set in local and Staging.",
+            "{{token}} has no value in the auth from Orders. Send Log in to set it.",
+        ]
+    );
+    assert!(prepared.needs_environment(&collection, None));
+    assert!(!prepared.needs_environment(&collection, collection.environment("local")));
+
+    // Many are not all named.
+    let local = collection.environment("local").unwrap().clone();
+    for name in ["Test", "QA", "Live"] {
+        let environment = butter_core::model::Environment {
+            name: name.to_owned(),
+            ..local.clone()
+        };
+        collection.environments.push(environment);
+    }
+    let text = url(&collection);
+    assert!(text.ends_with("local, Staging, Test and 2 more."), "{text}");
+
+    // None has it: the advice is to add it.
+    collection.environments.clear();
+    assert_eq!(
+        url(&collection),
+        "{{baseUrl}} has no value in the URL. Add it to an environment or the collection's variables."
+    );
+    assert!(!prepared.needs_environment(&collection, None));
 }
 
 #[test]

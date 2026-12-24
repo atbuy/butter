@@ -332,6 +332,9 @@ pub struct SendError {
     /// happened on the way to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
+    /// Whether a variable without a value keeps the URL from being one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing_variable: bool,
 }
 
 /// A certificate a server presented.
@@ -360,6 +363,7 @@ impl SendError {
             certificate: None,
             client_certificate_wanted: None,
             proxy: None,
+            missing_variable: false,
         }
     }
 
@@ -633,11 +637,17 @@ fn has_authorization(request: &HttpRequest) -> bool {
 
 fn parse_url(text: &str) -> Result<Url, SendError> {
     let invalid = |why: String| SendError::new(ErrorKind::InvalidRequest, why);
-    let url = Url::parse(text.trim()).map_err(|e| match e {
-        url::ParseError::RelativeUrlWithoutBase => invalid(format!(
+    let url = Url::parse(text.trim()).map_err(|e| match (missing_in_server(text.trim()), e) {
+        (Some(name), _) => SendError {
+            missing_variable: true,
+            ..invalid(format!(
+                "the URL can't be used while {{{{{name}}}}} has no value"
+            ))
+        },
+        (None, url::ParseError::RelativeUrlWithoutBase) => invalid(format!(
             "`{text}` is not a full URL: it needs to start with http:// or https://"
         )),
-        _ => invalid(format!("`{text}` is not a valid URL: {e}")),
+        (None, _) => invalid(format!("`{text}` is not a valid URL: {e}")),
     })?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(invalid(format!(
@@ -649,6 +659,22 @@ fn parse_url(text: &str) -> Result<Url, SendError> {
         return Err(invalid(format!("`{text}` has no host")));
     }
     Ok(url)
+}
+
+/// The first variable still a placeholder in the part of a URL that says
+/// where it goes: the scheme and server, or the start when it has neither.
+fn missing_in_server(url: &str) -> Option<&str> {
+    let part = match url.split_once("://") {
+        Some((scheme, rest)) if !scheme.contains(['/', '?', '#']) => {
+            let server = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            &url[..scheme.len() + 3 + server]
+        }
+        _ if url.starts_with("{{") => url,
+        _ => return None,
+    };
+    let (_, after) = part.split_once("{{")?;
+    let (name, _) = after.split_once("}}")?;
+    Some(name.trim())
 }
 
 fn validate(request: &HttpRequest) -> Result<(), SendError> {

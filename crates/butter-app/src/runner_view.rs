@@ -718,6 +718,7 @@ impl RunnerView {
                 // Masked when kept: nothing is left to hide.
                 secrets: Vec::new(),
                 warnings: entry.warnings,
+                needs_environment: false,
                 report: entry.scripts.unwrap_or_default(),
             },
             Err(_) => {

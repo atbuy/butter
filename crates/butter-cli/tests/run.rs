@@ -385,3 +385,17 @@ fn a_proxy_that_cant_be_reached_is_named() {
     );
     assert!(out.contains(&format!("through the proxy http://{closed}; --proxy URL sets another, --no-proxy '*' goes direct")), "{out}");
 }
+
+#[test]
+fn without_an_environment_the_ones_that_set_the_variable_are_named() {
+    let dir = collection("http://127.0.0.1:9");
+    let output = butter(dir.path(), &["run", "1-login.bru"]);
+    let out = stdout(&output);
+    assert_ne!(output.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("because no environment is chosen. It is set in local."),
+        "{out}"
+    );
+    assert!(out.contains("--env NAME chooses an environment"), "{out}");
+    assert!(!out.contains("is not a full URL"), "{out}");
+}

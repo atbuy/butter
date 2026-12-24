@@ -94,6 +94,9 @@ pub struct Sent {
     /// Missing variables, variables that weren't captured, and scripts
     /// that failed.
     pub warnings: Vec<String>,
+    /// Whether choosing an environment would give a missing variable a
+    /// value.
+    pub needs_environment: bool,
     /// What the scripts did, and the post-response variables captured.
     pub report: Report,
 }
@@ -104,6 +107,7 @@ impl Sent {
             outcome: Outcome::NotPrepared(message),
             secrets: Vec::new(),
             warnings: Vec::new(),
+            needs_environment: false,
             report: Report::default(),
         }
     }
@@ -271,6 +275,7 @@ impl Sent {
             outcome,
             secrets: ran.secrets,
             warnings,
+            needs_environment: ran.needs_environment,
             report: ran.report,
         }
     }
@@ -525,7 +530,14 @@ fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
             return Err(Box::new(sent));
         }
     };
-    let mut warnings = ready.prepared.warnings(&job.collection);
+    let environment = job
+        .environment
+        .as_deref()
+        .and_then(|name| job.collection.environment(name));
+    let mut warnings = ready.prepared.warnings(&job.collection, environment);
+    let needs_environment = ready
+        .prepared
+        .needs_environment(&job.collection, environment);
     warnings.extend(report.notes.iter().cloned());
     let (client, problems) =
         job.local
@@ -540,6 +552,7 @@ fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
         outcome: Outcome::NotPrepared(String::new()),
         secrets,
         warnings,
+        needs_environment,
         report,
     };
     Ok(Box::new(Prepared {

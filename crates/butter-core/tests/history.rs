@@ -440,6 +440,7 @@ fn failed_sends_are_kept_with_their_reason() {
         hops: Vec::new(),
         certificate: None,
         client_certificate_wanted: None,
+        missing_variable: false,
         proxy: None,
     };
     add(&store, &s.root, &Err(err), &["secret.example".to_owned()]);

@@ -1743,3 +1743,32 @@ async fn a_proxy_is_kept_with_the_collection() {
         ["the proxy isn't used: `ftp://` isn't a kind of proxy"]
     );
 }
+
+#[tokio::test]
+async fn a_missing_variable_in_the_server_is_the_reason_given() {
+    let client = Client::new();
+    let cases = [
+        ("{{baseUrl}}/orders", Some("baseUrl")),
+        ("http://{{ host }}:80/x", Some("host")),
+        ("{{scheme}}://127.0.0.1/x", Some("scheme")),
+        // The variable isn't what is wrong with these.
+        ("example.com/{{id}}", None),
+        ("/x?to=http://{{host}}", None),
+    ];
+    for (url, name) in cases {
+        let request = HttpRequest::new("GET", url);
+        let err = client
+            .send(&request, &Options::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(err.missing_variable, name.is_some(), "{url}: {err}");
+        match name {
+            Some(name) => assert_eq!(
+                err.message,
+                format!("the URL can't be used while {{{{{name}}}}} has no value")
+            ),
+            None => assert!(err.message.contains("is not a full URL"), "{err}"),
+        }
+    }
+}

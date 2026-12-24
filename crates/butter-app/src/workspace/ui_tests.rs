@@ -1662,3 +1662,37 @@ fn shortcuts_keep_working_once_a_tab_is_closed(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-b");
     assert!(!sidebar_open(&w, cx));
 }
+
+#[gpui::test]
+fn a_send_without_an_environment_offers_to_choose_one(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply(r#"{"ok":true}"#)));
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    let session = session(&w, cx);
+    session.update(cx, |s, cx| s.set_environment(None, cx));
+    cx.simulate_keystrokes("end enter ctrl-enter");
+    let view = shown(&w, cx).unwrap();
+    wait_for_response(&view, cx);
+    let response = cx.read_entity(&view, |v, _| v.response().clone());
+    assert_eq!(
+        cx.read_entity(&response, |r, _| r.warnings()),
+        [
+            "{{baseUrl}} has no value in the URL, because no environment is chosen. It is set in local and Staging."
+        ]
+    );
+    assert!(server.requests.lock().unwrap().is_empty());
+
+    // The button opens the menu, and the first environment follows "No
+    // environment".
+    click("choose-environment", cx);
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_entity(&session, |s, _| s.environment().map(str::to_owned)),
+        Some("local".to_owned())
+    );
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_for_response(&view, cx);
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
+    assert!(cx.debug_bounds("choose-environment").is_none());
+}

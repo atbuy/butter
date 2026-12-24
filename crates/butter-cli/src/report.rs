@@ -383,6 +383,9 @@ impl Reporter {
         for warning in &ran.warnings {
             println!("{pad}    {WARN}! {warning}{WARN:#}");
         }
+        if ran.needs_environment {
+            println!("{pad}    {DIM}--env NAME chooses an environment{DIM:#}");
+        }
         print_report(
             &ran.report.masked(&ran.secrets, MASK),
             &format!("{pad}    "),
