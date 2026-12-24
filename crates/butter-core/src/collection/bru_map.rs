@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use crate::bru::Document;
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, Method,
-    PartValue, PythonScripts, Request, RequestKind, Variable,
+    About, ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue,
+    Method, PartValue, PythonScripts, Request, RequestKind, Variable,
 };
 
 /// The names of the blocks that hold a request's method and URL.
@@ -23,6 +23,10 @@ pub(super) fn pairs(doc: &Document, block: &str) -> Vec<KeyValue> {
                     name: e.key().to_owned(),
                     value: e.value().to_owned(),
                     enabled: e.is_enabled(),
+                    about: About {
+                        description: e.description().to_owned(),
+                        ..About::default()
+                    },
                 })
                 .collect()
         })

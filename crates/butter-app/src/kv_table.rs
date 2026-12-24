@@ -16,7 +16,7 @@
 //! value, as files do.
 
 use butter_core::assertions::{self, Operator};
-use butter_core::model::KeyValue;
+use butter_core::model::{About, KeyValue};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -110,6 +110,7 @@ struct Row {
     name_cell: Entity<VarInput>,
     value_cell: Entity<VarInput>,
     enabled: bool,
+    about: About,
     secret: bool,
     /// With [`Options::operators`]: how the row compares.
     operator: Operator,
@@ -130,6 +131,9 @@ pub struct KvTable {
     secret: Vec<bool>,
     /// The text while bulk editing.
     bulk: Option<(Entity<TextareaState>, Subscription)>,
+    /// The pairs the text started from. A name half typed is no pair's, so
+    /// descriptions come from these and not from the last keystroke's.
+    bulk_from: Vec<KeyValue>,
     name_placeholder: SharedString,
     value_placeholder: SharedString,
     vars: Option<Entity<VarScope>>,
@@ -157,6 +161,7 @@ impl KvTable {
             pairs: Vec::new(),
             secret: Vec::new(),
             bulk: None,
+            bulk_from: Vec::new(),
             name_placeholder: name_placeholder.into(),
             value_placeholder: value_placeholder.into(),
             vars: options.vars,
@@ -232,6 +237,7 @@ impl KvTable {
         for (ix, row) in self.rows.iter_mut().enumerate() {
             let pair = pairs.get(ix).unwrap_or(&blank);
             row.enabled = pair.enabled;
+            row.about.clone_from(&pair.about);
             let value = if operators {
                 let (operator, value) = assertions::split(&pair.value);
                 row.operator = operator;
@@ -247,7 +253,8 @@ impl KvTable {
         }
         if let Some((bulk, _)) = &self.bulk {
             let text = to_text(pairs);
-            if parse_text(&bulk.read(cx).value()) != pairs {
+            self.bulk_from = pairs.to_vec();
+            if to_text(&parse_text(&bulk.read(cx).value())) != text {
                 bulk.update(cx, |input, cx| input.set_value(text, window, cx));
             }
         }
@@ -320,6 +327,7 @@ impl KvTable {
             name_cell,
             value_cell,
             enabled: true,
+            about: About::default(),
             secret: false,
             operator: Operator::Eq,
             _subscriptions: subscriptions,
@@ -344,6 +352,7 @@ impl KvTable {
                     name,
                     value,
                     enabled: row.enabled,
+                    about: row.about.clone(),
                 }
             })
             .collect();
@@ -469,13 +478,15 @@ impl KvTable {
         });
         let subscription = cx.subscribe_in(&input, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::Change) {
-                let pairs = parse_text(&input.read(cx).value());
+                let mut pairs = parse_text(&input.read(cx).value());
+                KeyValue::keep_about(&this.bulk_from, &mut pairs);
                 this.report(pairs, cx);
             }
         });
         let focus = input.focus_handle(cx);
         window.focus(&focus, cx);
         self.bulk = Some((input, subscription));
+        self.bulk_from = self.pairs.clone();
         cx.notify();
     }
 
@@ -854,14 +865,10 @@ pub fn parse_text(text: &str) -> Vec<KeyValue> {
                 None => (true, line),
             };
             let (name, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
             KeyValue {
-                name: name.trim().to_owned(),
-                value: value
-                    .strip_prefix(' ')
-                    .unwrap_or(value)
-                    .trim_end()
-                    .to_owned(),
                 enabled,
+                ..KeyValue::new(name.trim(), value.trim_end())
             }
         })
         .collect()
@@ -876,9 +883,8 @@ mod tests {
         let pairs = vec![
             KeyValue::new("Accept", "application/json"),
             KeyValue {
-                name: "X-Debug".into(),
-                value: "1".into(),
                 enabled: false,
+                ..KeyValue::new("X-Debug", "1")
             },
             KeyValue::new("Referer", "https://example.test:8080/a"),
             KeyValue::new("Empty", ""),
@@ -914,9 +920,8 @@ mod tests {
             [
                 KeyValue::new("a", "1"),
                 KeyValue {
-                    name: "b".into(),
-                    value: " two".into(),
-                    enabled: false
+                    enabled: false,
+                    ..KeyValue::new("b", " two")
                 },
                 KeyValue::new("c", ""),
             ]

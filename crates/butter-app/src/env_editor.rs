@@ -1363,9 +1363,8 @@ fn rows(environment: &Environment) -> (Vec<KeyValue>, Vec<bool>) {
         .map(|v| {
             (
                 KeyValue {
-                    name: v.name.clone(),
-                    value: v.value.clone(),
                     enabled: v.enabled,
+                    ..KeyValue::new(&v.name, &v.value)
                 },
                 v.secret,
             )

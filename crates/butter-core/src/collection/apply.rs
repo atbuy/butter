@@ -271,7 +271,7 @@ pub(super) fn bru_body(doc: &mut Document, body: &Body) {
         Body::Form(fields) => sync_pairs(doc, "body:form-urlencoded", fields),
         Body::Multipart(parts) => {
             let pairs: Vec<KeyValue> = parts.iter().map(multipart_pair).collect();
-            sync_pairs(doc, "body:multipart-form", &pairs);
+            sync_values(doc, "body:multipart-form", &pairs);
         }
         Body::GraphQl { query, variables } => {
             sync_text(doc, "body:graphql", query);
@@ -290,7 +290,7 @@ pub(super) fn bru_body(doc: &mut Document, body: &Body) {
                     multipart_pair(&part)
                 })
                 .collect();
-            sync_pairs(doc, "body:file", &pairs);
+            sync_values(doc, "body:file", &pairs);
         }
     }
 }
@@ -313,9 +313,8 @@ fn multipart_pair(part: &FormPart) -> KeyValue {
         value.push(')');
     }
     KeyValue {
-        name: part.name.clone(),
-        value,
         enabled: part.enabled,
+        ..KeyValue::new(&part.name, value)
     }
 }
 
@@ -389,6 +388,17 @@ pub(super) fn bru_auth(doc: &mut Document, auth: &Auth) {
 /// Makes a dictionary block hold exactly `pairs`, in order, editing entries
 /// in place. An empty list removes the block.
 pub(super) fn sync_pairs(doc: &mut Document, name: &str, pairs: &[KeyValue]) {
+    sync_values(doc, name, pairs);
+    if let Some(dict) = doc.block_mut(name).and_then(Block::as_dict_mut) {
+        for (entry, pair) in dict.entries_mut().zip(pairs) {
+            entry.set_description(&pair.about.as_text());
+        }
+    }
+}
+
+/// As [`sync_pairs`], for lists whose descriptions Butter doesn't show:
+/// those in the file stay with their entries.
+pub(super) fn sync_values(doc: &mut Document, name: &str, pairs: &[KeyValue]) {
     if pairs.is_empty() {
         doc.remove_block(name);
         return;
@@ -399,6 +409,7 @@ pub(super) fn sync_pairs(doc: &mut Document, name: &str, pairs: &[KeyValue]) {
     let Some(dict) = doc.block_mut(name).and_then(Block::as_dict_mut) else {
         return;
     };
+    dict.annotations_follow(pairs.iter().map(|p| p.name.as_str()));
     let mut count = 0;
     for (entry, pair) in dict.entries_mut().zip(pairs) {
         if entry.key() != pair.name {

@@ -35,18 +35,12 @@ pub fn query_from_url(existing: &[KeyValue], url: &str) -> Vec<KeyValue> {
         if !pair.enabled {
             out.push(pair.clone());
         } else if let Some((name, value)) = from_url.next() {
-            out.push(KeyValue {
-                name,
-                value,
-                enabled: true,
-            });
+            out.push(KeyValue::new(name, value));
         }
     }
-    out.extend(from_url.map(|(name, value)| KeyValue {
-        name,
-        value,
-        enabled: true,
-    }));
+    out.extend(from_url.map(|(name, value)| KeyValue::new(name, value)));
+    let on = existing.iter().filter(|p| p.enabled);
+    KeyValue::keep_about(on, out.iter_mut().filter(|p| p.enabled));
     out
 }
 
@@ -158,6 +152,7 @@ pub fn path_params_from_url(existing: &[KeyValue], url: &str) -> Vec<KeyValue> {
             KeyValue {
                 value: kept.map_or_default(|p| p.value.clone()),
                 enabled: kept.is_none_or(|p| p.enabled),
+                about: kept.map_or_default(|p| p.about.clone()),
                 name,
             }
         })
@@ -170,9 +165,8 @@ mod tests {
 
     fn kv(name: &str, value: &str, enabled: bool) -> KeyValue {
         KeyValue {
-            name: name.to_owned(),
-            value: value.to_owned(),
             enabled,
+            ..KeyValue::new(name, value)
         }
     }
 

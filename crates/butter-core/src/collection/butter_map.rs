@@ -10,8 +10,8 @@ use toml_edit::{Document, Item, Table, TableLike, Value};
 
 use crate::butter::line_at;
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, PartValue,
-    PythonScripts, Request, RequestKind, Variable,
+    About, ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue,
+    PartValue, PythonScripts, Request, RequestKind, Variable,
 };
 
 pub(super) type Parsed = Document<String>;
@@ -177,9 +177,22 @@ impl<'a> Reader<'a> {
                 name,
                 value: self.string(entry, value_key).unwrap_or_default(),
                 enabled: self.enabled(entry),
+                about: self.about(entry),
             });
         }
         pairs
+    }
+
+    fn about(&mut self, entry: &dyn TableLike) -> About {
+        let required = entry.get("required");
+        if let Some(item) = required.filter(|r| r.as_bool().is_none()) {
+            self.problem(Some(item), "`required` must be true or false".into());
+        }
+        About {
+            description: self.string(entry, "description").unwrap_or_default(),
+            kind: self.string(entry, "type").unwrap_or_default(),
+            required: required.and_then(Item::as_bool).unwrap_or(false),
+        }
     }
 
     fn assertions(&mut self, table: &dyn TableLike) -> Vec<KeyValue> {
@@ -196,6 +209,7 @@ impl<'a> Reader<'a> {
                 name: check,
                 value: self.string(entry, "expect").unwrap_or_default(),
                 enabled: self.enabled(entry),
+                about: self.about(entry),
             });
         }
         pairs

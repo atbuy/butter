@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::apply::{copy_parts, sync_pairs};
+use super::apply::{copy_parts, sync_values};
 use super::request_file::{Doc, RequestFile};
 use super::{FileError, bru_map, butter_map, oc_map};
 use crate::bru::{Block, Document};
@@ -194,9 +194,8 @@ fn split(variables: &[Variable]) -> (Vec<KeyValue>, Vec<(String, bool)>) {
         .iter()
         .filter(|v| !v.secret)
         .map(|v| KeyValue {
-            name: v.name.clone(),
-            value: v.value.clone(),
             enabled: v.enabled,
+            ..KeyValue::new(&v.name, &v.value)
         })
         .collect();
     let secrets = variables
@@ -217,7 +216,7 @@ fn sync_bru_vars(doc: &mut Document, pairs: &[KeyValue]) {
             doc.push_block(Block::dict(BRU_VARS));
         }
     }
-    sync_pairs(doc, BRU_VARS, pairs);
+    sync_values(doc, BRU_VARS, pairs);
 }
 
 /// Makes the `vars:secret` list hold exactly these names. Names already in

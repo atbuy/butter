@@ -30,7 +30,7 @@ use crate::bru::Document;
 use crate::butter::{self, normalize};
 use crate::import::{Level, Report};
 use crate::local::{CLIENT_CERTIFICATE_SECRETS, LocalSettings, PROXY_PASSWORD, PROXY_SECRETS};
-use crate::model::{Auth, Defaults, Environment, Example, Request};
+use crate::model::{About, Auth, Body, Defaults, Environment, Example, KeyValue, Request};
 use crate::secrets::{LOCAL_DIR, SECRETS_FILE, SecretError, SecretStore};
 
 /// Script files beside `.butter` files, by the field they fill.
@@ -641,7 +641,7 @@ impl Planner<'_> {
         };
         match back {
             Some(back) => {
-                let differ = request_differences(request, &back);
+                let differ = request_differences(&held_request(self.to, request), &back);
                 if !differ.is_empty() {
                     self.lost_fields(&differ, &at);
                 }
@@ -783,10 +783,12 @@ impl Planner<'_> {
     fn check_settings_back(&mut self, text: &str, kind: Kind, defaults: &Defaults, at: &str) {
         let back = read_settings(self.to, text, kind);
         match back {
-            Some(back) if back == *defaults => {}
             Some(back) => {
-                let differ = defaults_differences(defaults, &back);
-                self.lost_fields(&differ, at);
+                let held = held_defaults(self.to, defaults);
+                if back != held {
+                    let differ = defaults_differences(&held, &back);
+                    self.lost_fields(&differ, at);
+                }
             }
             None => self.unreadable(at),
         }
@@ -1252,6 +1254,48 @@ fn read_settings(format: Format, text: &str, kind: Kind) -> Option<Defaults> {
 }
 
 /// The fields of a request that differ, by the names a user knows them by.
+/// Writes a parameter's type and whether it is required into its
+/// description, as the formats that hold only that keep them.
+fn hold(lists: &mut [&mut Vec<KeyValue>]) {
+    for pair in lists.iter_mut().flat_map(|list| list.iter_mut()) {
+        pair.about = About {
+            description: pair.about.as_text(),
+            ..About::default()
+        };
+    }
+}
+
+/// `request` as a file of `format` can hold it.
+fn held_request(format: Format, request: &Request) -> Request {
+    let mut held = request.clone();
+    if format != Format::Butter {
+        hold(&mut [
+            &mut held.query,
+            &mut held.path_params,
+            &mut held.headers,
+            &mut held.vars_pre_request,
+            &mut held.vars_post_response,
+            &mut held.assertions,
+        ]);
+        if let Body::Form(fields) = &mut held.body {
+            hold(&mut [fields]);
+        }
+    }
+    held
+}
+
+fn held_defaults(format: Format, defaults: &Defaults) -> Defaults {
+    let mut held = defaults.clone();
+    if format != Format::Butter {
+        hold(&mut [
+            &mut held.headers,
+            &mut held.vars_pre_request,
+            &mut held.vars_post_response,
+        ]);
+    }
+    held
+}
+
 fn request_differences(a: &Request, b: &Request) -> Vec<&'static str> {
     let fields: [(&str, bool); 18] = [
         ("name", a.name == b.name),

@@ -217,9 +217,8 @@ pub(super) fn script(text: String) -> Option<String> {
 /// A pair, enabled unless `disabled`.
 pub(super) fn pair(name: impl Into<String>, value: impl Into<String>, disabled: bool) -> KeyValue {
     KeyValue {
-        name: name.into(),
-        value: value.into(),
         enabled: !disabled,
+        ..KeyValue::new(name, value)
     }
 }
 

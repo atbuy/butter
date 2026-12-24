@@ -1,5 +1,6 @@
 use std::fmt;
 
+use super::annotation::Annotation;
 use super::document::{
     Block, Body, Dict, DictLine, Document, Entry, INDENT_WIDTH, Item, List, ListItem, ListLine,
     Newline, Text,
@@ -224,11 +225,28 @@ fn dict_line(
     start: usize,
     newline: Newline,
 ) -> Result<(DictLine, usize), ParseError> {
-    let raw = lines[start];
+    let mut annotations = Vec::new();
+    let first = start;
+    let mut start = start;
+    while let Some((annotation, count)) = Annotation::read(&lines[start..]) {
+        annotations.push(annotation);
+        start += count;
+    }
+    // Above anything but an entry they are lines like any other.
+    let stray = |annotations: &[Annotation]| {
+        let raw = annotations.iter().map(|a| a.raw.as_str()).collect();
+        Ok((DictLine::Other(raw), start))
+    };
+    let Some(&raw) = lines.get(start) else {
+        return stray(&annotations);
+    };
     let line = content(raw);
     let rest = line.trim_start();
     let indent = &line[..line.len() - rest.len()];
     let Some((key_raw, key, enabled, after_key)) = split_key(rest) else {
+        if start > first {
+            return stray(&annotations);
+        }
         return Ok((DictLine::Other(raw.to_owned()), start + 1));
     };
     let value_start = after_key
@@ -238,6 +256,7 @@ fn dict_line(
     let (sep, value_raw) = after_key.split_at(value_start);
 
     let mut entry = Entry {
+        annotations,
         indent: indent.to_owned(),
         key_raw: key_raw.to_owned(),
         sep: sep.to_owned(),

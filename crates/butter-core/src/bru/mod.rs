@@ -39,6 +39,7 @@
 //! assert_eq!(doc.to_string(), "meta {\n  name: Get user\n  seq: 2\n}\n");
 //! ```
 
+mod annotation;
 mod document;
 mod parse;
 

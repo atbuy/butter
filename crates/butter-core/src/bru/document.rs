@@ -1,5 +1,6 @@
 use std::fmt;
 
+use super::annotation::Annotation;
 use super::parse::{self, ParseError};
 
 /// A parsed `.bru` file that remembers its exact original text.
@@ -77,6 +78,8 @@ pub(super) enum DictLine {
 /// A value can span several lines when written between `'''` markers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+    /// The `@name(…)` lines above it.
+    pub(super) annotations: Vec<Annotation>,
     pub(super) indent: String,
     /// The key as written, including a leading `~` and any quotes.
     pub(super) key_raw: String,
@@ -128,7 +131,7 @@ pub struct ListItem {
 }
 
 /// How block contents are indented.
-const INDENT: &str = "  ";
+pub(super) const INDENT: &str = "  ";
 pub(super) const INDENT_WIDTH: usize = INDENT.len();
 
 impl Document {
@@ -653,6 +656,9 @@ impl Block {
                         match line {
                             DictLine::Entry(entry) => {
                                 entry.newline = newline;
+                                for note in &mut entry.annotations {
+                                    fix(&mut note.raw);
+                                }
                                 fix(&mut entry.eol);
                                 fix(&mut entry.value_raw);
                             }
@@ -784,6 +790,7 @@ impl Dict {
             .last()
             .map_or_else(|| INDENT.to_owned(), |entry| entry.indent.clone());
         let mut entry = Entry {
+            annotations: Vec::new(),
             indent,
             key_raw: String::new(),
             sep: ": ".to_owned(),
@@ -805,6 +812,37 @@ impl Dict {
         match &mut self.lines[at] {
             DictLine::Entry(entry) => entry,
             DictLine::Other(_) => unreachable!("an entry was just inserted here"),
+        }
+    }
+
+    /// Gives each entry the annotations of the first entry not yet used that
+    /// has the key it is about to get. An entry whose new key is in none
+    /// keeps its own: it is renamed.
+    pub(crate) fn annotations_follow<'a>(&mut self, keys: impl Iterator<Item = &'a str>) {
+        let keys: Vec<&str> = keys.collect();
+        if self.entries().all(|e| e.annotations.is_empty())
+            || self.entries().map(Entry::key).eq(keys.iter().copied())
+        {
+            return;
+        }
+        let mut old: Vec<Option<(String, Vec<Annotation>)>> = self
+            .entries_mut()
+            .map(|e| Some((e.key.clone(), std::mem::take(&mut e.annotations))))
+            .collect();
+        let mut new: Vec<Option<Vec<Annotation>>> = keys
+            .iter()
+            .map(|key| {
+                old.iter_mut()
+                    .find(|o| o.as_ref().is_some_and(|(k, _)| k == key))
+                    .and_then(Option::take)
+                    .map(|(_, notes)| notes)
+            })
+            .collect();
+        for (ix, notes) in new.iter_mut().enumerate().filter(|(_, n)| n.is_none()) {
+            *notes = old.get_mut(ix).and_then(Option::take).map(|(_, n)| n);
+        }
+        for (entry, notes) in self.entries_mut().zip(new) {
+            entry.annotations = notes.unwrap_or_default();
         }
     }
 
@@ -924,6 +962,30 @@ impl Entry {
         self.value = values.join("\n");
     }
 
+    /// What its `@description` line says; empty without one.
+    pub fn description(&self) -> &str {
+        self.annotations
+            .iter()
+            .find(|a| a.is_description())
+            .and_then(|a| a.value.as_deref())
+            .unwrap_or_default()
+    }
+
+    /// Changes its `@description` line; an empty text removes it.
+    pub fn set_description(&mut self, text: &str) {
+        if self.description() == text {
+            return;
+        }
+        let at = self.annotations.iter().position(Annotation::is_description);
+        if let Some(at) = at {
+            self.annotations.remove(at);
+        }
+        if !text.is_empty() {
+            let note = Annotation::description(text, &self.indent, self.newline);
+            self.annotations.insert(at.unwrap_or(0), note);
+        }
+    }
+
     /// Enables or disables the entry.
     pub fn set_enabled(&mut self, enabled: bool) {
         if self.enabled != enabled {
@@ -939,6 +1001,9 @@ impl Entry {
 
 impl fmt::Display for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for note in &self.annotations {
+            f.write_str(&note.raw)?;
+        }
         f.write_str(&self.indent)?;
         f.write_str(&self.key_raw)?;
         f.write_str(&self.sep)?;

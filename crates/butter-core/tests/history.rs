@@ -80,11 +80,7 @@ fn request(url: &str) -> Request {
         name: "Get order".into(),
         method: Some(Method::Get),
         url: url.into(),
-        headers: vec![KeyValue {
-            name: "Authorization".into(),
-            value: "Bearer {{token}}".into(),
-            enabled: true,
-        }],
+        headers: vec![KeyValue::new("Authorization", "Bearer {{token}}")],
         ..Request::default()
     }
 }

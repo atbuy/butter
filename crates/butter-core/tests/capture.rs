@@ -93,18 +93,13 @@ fn post_response_variables_come_from_every_level_in_order() {
     ] {
         request
             .vars_post_response
-            .push(butter_core::model::KeyValue {
-                name: name.into(),
-                value: from.into(),
-                enabled: true,
-            });
+            .push(butter_core::model::KeyValue::new(name, from));
     }
     request
         .vars_post_response
         .push(butter_core::model::KeyValue {
-            name: "off".into(),
-            value: "res.status".into(),
             enabled: false,
+            ..butter_core::model::KeyValue::new("off", "res.status")
         });
 
     let captured = butter_core::capture::post_response(

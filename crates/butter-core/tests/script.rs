@@ -26,9 +26,8 @@ fn request() -> Request {
         headers: vec![
             KeyValue::new("Accept", "application/json"),
             KeyValue {
-                name: "X-Debug".into(),
-                value: "1".into(),
                 enabled: false,
+                ..KeyValue::new("X-Debug", "1")
             },
         ],
         body: Body::Json("{\n  \"name\": \"Ada\",\n  \"age\": 36.0\n}".into()),
@@ -164,9 +163,8 @@ fn changes_the_request() {
         vec![
             KeyValue::new("Accept", "text/plain"),
             KeyValue {
-                name: "X-Debug".into(),
-                value: "1".into(),
-                enabled: false
+                enabled: false,
+                ..KeyValue::new("X-Debug", "1")
             },
             KeyValue::new("X-Trace", "1"),
         ]
@@ -189,9 +187,8 @@ fn removes_headers_and_keeps_disabled_ones() {
         changed.headers,
         vec![
             KeyValue {
-                name: "X-Debug".into(),
-                value: "1".into(),
-                enabled: false
+                enabled: false,
+                ..KeyValue::new("X-Debug", "1")
             },
             KeyValue::new("X-Debug", "2"),
         ]

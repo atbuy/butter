@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, ContentKind, Defaults, Environment, Example,
+    About, ApiKeyPlacement, Auth, Body, BodyFile, ContentKind, Defaults, Environment, Example,
     ExampleRequest, ExampleResponse, FormPart, KeyValue, PartValue, Request,
 };
 
@@ -72,9 +72,8 @@ pub fn environment(environment: &Environment) -> String {
         .iter()
         .filter(|v| !v.secret)
         .map(|v| KeyValue {
-            name: v.name.clone(),
-            value: v.value.clone(),
             enabled: v.enabled,
+            ..KeyValue::new(&v.name, &v.value)
         })
         .collect();
     w.pairs("vars", &plain, "value");
@@ -180,10 +179,9 @@ impl Writer {
         let entries: Vec<Vec<(&str, String)>> = pairs
             .iter()
             .map(|p| {
-                entry(
-                    &[("name", basic(&p.name)), (value_key, basic(&p.value))],
-                    p.enabled,
-                )
+                let mut fields = vec![("name", basic(&p.name)), (value_key, basic(&p.value))];
+                about(&mut fields, &p.about);
+                entry(&fields, p.enabled)
             })
             .collect();
         self.list(key, &entries);
@@ -212,10 +210,9 @@ impl Writer {
         let entries: Vec<Vec<(&str, String)>> = pairs
             .iter()
             .map(|p| {
-                entry(
-                    &[("check", basic(&p.name)), ("expect", basic(&p.value))],
-                    p.enabled,
-                )
+                let mut fields = vec![("check", basic(&p.name)), ("expect", basic(&p.value))];
+                about(&mut fields, &p.about);
+                entry(&fields, p.enabled)
             })
             .collect();
         self.list("assertions", &entries);
@@ -377,6 +374,19 @@ fn entry<'a>(fields: &[(&'a str, String)], enabled: bool) -> Vec<(&'a str, Strin
         fields.push(("enabled", "false".to_owned()));
     }
     fields
+}
+
+/// What a pair is for, after its name and value.
+fn about(fields: &mut Vec<(&str, String)>, about: &About) {
+    if !about.kind.is_empty() {
+        fields.push(("type", basic(&about.kind)));
+    }
+    if about.required {
+        fields.push(("required", "true".to_owned()));
+    }
+    if !about.description.is_empty() {
+        fields.push(("description", basic(&about.description)));
+    }
 }
 
 /// One entry of an environment's `secrets` list: the bare name, or

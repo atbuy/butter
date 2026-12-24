@@ -209,3 +209,34 @@ fn emptying_the_last_rows_keeps_the_one_being_typed_in(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(f.pairs(cx)[2].name, "Z");
 }
+
+#[gpui::test]
+fn typing_and_bulk_edit_keep_descriptions(cx: &mut TestAppContext) {
+    let limit = KeyValue {
+        about: butter_core::model::About {
+            description: "The most to return.".into(),
+            kind: "integer".into(),
+            required: true,
+        },
+        ..KeyValue::new("limit", "20")
+    };
+    let pairs = [KeyValue::new("q", "mug"), limit.clone()];
+    let (f, cx) = open(Shape::Free, &pairs, cx);
+    let value = cx.read_entity(&f.table, |t, _| t.cell(1, true));
+    value.update_in(cx, |input, window, cx| input.focus(window, cx));
+    cx.simulate_input("0");
+    let now = f.pairs(cx);
+    assert_ne!(now[1].value, "20");
+    assert_eq!(now[1].about, limit.about);
+
+    // As text, a line taken out leaves the others with their own.
+    f.table.update_in(cx, super::KvTable::toggle_bulk);
+    let bulk = cx.read_entity(&f.table, |t, _| t.bulk_input()).unwrap();
+    bulk.update_in(cx, |input, window, cx| input.focus(window, cx));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("limit: 5");
+    cx.run_until_parked();
+    let now = f.pairs(cx);
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].about, limit.about);
+}

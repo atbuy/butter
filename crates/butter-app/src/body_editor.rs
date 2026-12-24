@@ -663,9 +663,8 @@ pub fn part_to_pair(part: &FormPart) -> KeyValue {
         }
     };
     KeyValue {
-        name: part.name.clone(),
-        value,
         enabled: part.enabled,
+        ..KeyValue::new(&part.name, value)
     }
 }
 

@@ -1121,8 +1121,19 @@ impl RequestView {
     /// Puts `request`, as it was sent earlier, in the editor. What the
     /// history doesn't keep (the name, the place in the folder, scripts and
     /// tests) stays as it is; saving writes the rest.
-    pub fn restore(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn restore(&mut self, mut request: Request, window: &mut Window, cx: &mut Context<Self>) {
         let current = &self.draft;
+        // What was sent doesn't say what its parameters are for.
+        for (now, sent) in [
+            (&current.query, &mut request.query),
+            (&current.path_params, &mut request.path_params),
+            (&current.headers, &mut request.headers),
+        ] {
+            KeyValue::keep_about(now, sent);
+        }
+        if let (Body::Form(now), Body::Form(sent)) = (&current.body, &mut request.body) {
+            KeyValue::keep_about(now, sent);
+        }
         let kind = if matches!(request.body, Body::GraphQl { .. }) {
             butter_core::model::RequestKind::GraphQl
         } else {

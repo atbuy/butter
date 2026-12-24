@@ -150,11 +150,7 @@ name = \"Bare\"
 ";
 
 fn pair(name: &str, value: &str) -> KeyValue {
-    KeyValue {
-        name: name.to_owned(),
-        value: value.to_owned(),
-        enabled: true,
-    }
+    KeyValue::new(name, value)
 }
 
 fn full(name: &str) -> Example {

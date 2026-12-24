@@ -13,8 +13,8 @@
 use std::path::PathBuf;
 
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, Method,
-    PartValue, PythonScripts, Request, RequestKind, Variable,
+    About, ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue,
+    Method, PartValue, PythonScripts, Request, RequestKind, Variable,
 };
 use crate::yaml::{Document, Node, Value};
 
@@ -175,6 +175,7 @@ impl Reader {
                 name: self.text(item.get("name"), "name").unwrap_or_default(),
                 value: self.value_text(item.get("value"), "value"),
                 enabled: !self.flag(item.get("disabled"), "disabled").unwrap_or(false),
+                about: self.about(item),
             })
             .collect()
     }
@@ -187,6 +188,13 @@ impl Reader {
             }
         }
         tags
+    }
+
+    fn about(&mut self, item: &Node) -> About {
+        About {
+            description: self.docs(item.get("description")).unwrap_or_default(),
+            ..About::default()
+        }
     }
 
     /// Text that is either a string or `{content: …}`, as docs are.
@@ -292,6 +300,7 @@ pub(super) fn params(reader: &mut Reader, node: Option<&Node>) -> (Vec<KeyValue>
             enabled: !reader
                 .flag(item.get("disabled"), "disabled")
                 .unwrap_or(false),
+            about: reader.about(&item),
         };
         match item.get("type").and_then(Node::as_str) {
             Some("path") => path_params.push(pair),
@@ -347,6 +356,7 @@ fn actions(reader: &mut Reader, node: Option<&Node>) -> Vec<KeyValue> {
                     )
                     .unwrap_or_default(),
                 enabled: !reader.flag(a.get("disabled"), "disabled").unwrap_or(false),
+                about: reader.about(a),
             }
         })
         .collect()
@@ -371,6 +381,7 @@ fn assertions(reader: &mut Reader, node: Option<&Node>) -> Vec<KeyValue> {
                     None => operator,
                 },
                 enabled: !reader.flag(a.get("disabled"), "disabled").unwrap_or(false),
+                about: reader.about(a),
             }
         })
         .collect()
@@ -742,6 +753,13 @@ pub(super) fn push(entries: &mut Vec<(String, Value)>, key: &str, value: Value) 
     entries.push((key.to_owned(), value));
 }
 
+fn push_about(entries: &mut Vec<(String, Value)>, pair: &KeyValue) {
+    let text = pair.about.as_text();
+    if !text.is_empty() {
+        push(entries, "description", s(&text));
+    }
+}
+
 /// `name`/`value` items, with `disabled: true` on those switched off.
 pub(super) fn pairs_value(pairs: &[KeyValue]) -> Value {
     Value::Seq(
@@ -752,6 +770,7 @@ pub(super) fn pairs_value(pairs: &[KeyValue]) -> Value {
                     ("name".to_owned(), s(&p.name)),
                     ("value".to_owned(), s(&p.value)),
                 ];
+                push_about(&mut e, p);
                 if !p.enabled {
                     push(&mut e, "disabled", Value::Bool(true));
                 }
@@ -801,6 +820,7 @@ fn actions_value(captures: &[KeyValue]) -> Value {
                         Value::map([("name", s(name)), ("scope", s(scope))]),
                     ),
                 ];
+                push_about(&mut e, c);
                 if !c.enabled {
                     push(&mut e, "disabled", Value::Bool(true));
                 }
@@ -829,6 +849,7 @@ fn assertions_value(assertions: &[KeyValue]) -> Value {
                 if !UNARY_OPERATORS.contains(&operator) {
                     push(&mut e, "value", s(value));
                 }
+                push_about(&mut e, a);
                 if !a.enabled {
                     push(&mut e, "disabled", Value::Bool(true));
                 }
@@ -1110,6 +1131,7 @@ pub(super) fn params_value(query: &[KeyValue], path: &[KeyValue]) -> Option<Valu
                     ("value".to_owned(), s(&p.value)),
                     ("type".to_owned(), s(kind)),
                 ];
+                push_about(&mut e, p);
                 if !p.enabled {
                     push(&mut e, "disabled", Value::Bool(true));
                 }

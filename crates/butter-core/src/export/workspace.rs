@@ -507,9 +507,8 @@ impl Writer {
             .variables
             .iter()
             .map(|v| KeyValue {
-                name: v.name.clone(),
-                value: v.value.clone(),
                 enabled: v.enabled,
+                ..KeyValue::new(&v.name, &v.value)
             })
             .collect();
         let mut value = vec![

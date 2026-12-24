@@ -12,6 +12,46 @@ pub struct KeyValue {
     pub name: String,
     pub value: String,
     pub enabled: bool,
+    pub about: About,
+}
+
+/// What a parameter, header or variable is for, as the API's documentation
+/// says or the user wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct About {
+    pub description: String,
+    /// The type of its value, such as `integer`; empty when not known.
+    pub kind: String,
+    /// The API doesn't work without it.
+    pub required: bool,
+}
+
+impl About {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// All of it as one text, for files with room only for a description:
+    /// `Integer, required. The most to return.`
+    pub fn as_text(&self) -> String {
+        let facts = match (self.kind.as_str(), self.required) {
+            ("", false) => return self.description.clone(),
+            ("", true) => "Required.".to_owned(),
+            (kind, required) => {
+                let mut chars = kind.chars();
+                let first = chars
+                    .next()
+                    .map_or_default(|c| c.to_uppercase().to_string());
+                let required = if required { ", required" } else { "" };
+                format!("{first}{}{required}.", chars.as_str())
+            }
+        };
+        if self.description.is_empty() {
+            facts
+        } else {
+            format!("{facts} {}", self.description)
+        }
+    }
 }
 
 impl KeyValue {
@@ -21,6 +61,37 @@ impl KeyValue {
             name: name.into(),
             value: value.into(),
             enabled: true,
+            about: About::default(),
+        }
+    }
+
+    /// Gives pairs edited where descriptions don't show, such as in a URL or
+    /// as text, those of the pairs they were: the ones with their names, or
+    /// for a renamed pair the one in its place with its value.
+    pub fn keep_about<'a>(
+        existing: impl IntoIterator<Item = &'a Self>,
+        edited: impl IntoIterator<Item = &'a mut Self>,
+    ) {
+        let mut left: Vec<Option<&Self>> = existing.into_iter().map(Some).collect();
+        if left.iter().flatten().all(|p| p.about.is_empty()) {
+            return;
+        }
+        let mut edited: Vec<&mut Self> = edited.into_iter().collect();
+        let same = left.len() == edited.len();
+        let mut renamed = Vec::new();
+        for (ix, pair) in edited.iter_mut().enumerate() {
+            let was = left
+                .iter_mut()
+                .find(|p| p.is_some_and(|p| p.name == pair.name));
+            match was.and_then(Option::take) {
+                Some(was) => pair.about.clone_from(&was.about),
+                None => renamed.push(ix),
+            }
+        }
+        for ix in renamed.into_iter().filter(|_| same) {
+            if let Some(was) = left[ix].filter(|p| p.value == edited[ix].value) {
+                edited[ix].about.clone_from(&was.about);
+            }
         }
     }
 }
@@ -262,13 +333,26 @@ pub struct Example {
 impl ExampleRequest {
     /// The parts of a request that an example of it keeps.
     pub fn of(request: &Request) -> Self {
+        // What the parameters are for is the request's to say.
+        let bare = |pairs: &[KeyValue]| -> Vec<KeyValue> {
+            pairs
+                .iter()
+                .map(|p| KeyValue {
+                    enabled: p.enabled,
+                    ..KeyValue::new(&p.name, &p.value)
+                })
+                .collect()
+        };
         Self {
             method: request.method,
             url: request.url.clone(),
-            query: request.query.clone(),
-            path_params: request.path_params.clone(),
-            headers: request.headers.clone(),
-            body: request.body.clone(),
+            query: bare(&request.query),
+            path_params: bare(&request.path_params),
+            headers: bare(&request.headers),
+            body: match &request.body {
+                Body::Form(fields) => Body::Form(bare(fields)),
+                body => body.clone(),
+            },
         }
     }
 }
