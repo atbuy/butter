@@ -474,13 +474,16 @@ impl GitPanel {
     ) {
         let this = cx.entity().downgrade();
         let then = std::rc::Rc::new(then);
-        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+        ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
             let this = this.clone();
             let then = then.clone();
             alert
                 .title(title.clone())
                 .when_some(about, |alert, about| alert.description(about))
-                .footer(ui::dialog::buttons(ui::dialog::ok(ok.clone()).danger(), cx))
+                .footer(ui::dialog::buttons(
+                    ui::dialog::ok(ok.clone(), focus).danger(),
+                    cx,
+                ))
                 .on_ok(move |_, window, cx| {
                     let then = then.clone();
                     this.update(cx, |this, cx| then(this, window, cx)).ok();
@@ -737,7 +740,6 @@ impl GitPanel {
         let reply = std::rc::Rc::new(Reply(Some(reply)));
         let focus = input.read(cx).focus_handle(cx);
         let title: SharedString = question.trim().trim_end_matches(':').to_owned().into();
-        let cancel_focus = cx.focus_handle();
         ui::open_dialog(window, cx, move |dialog, _, cx| {
             let cancel = reply.clone();
             let send = {
@@ -747,7 +749,7 @@ impl GitPanel {
                     window.close_dialog(cx);
                 }
             };
-            let (on_enter, others) = (send.clone(), [cancel_focus.clone()]);
+            let on_enter = send.clone();
             dialog
                 .title("Git asks")
                 .child(
@@ -762,7 +764,6 @@ impl GitPanel {
                             ui::button("askpass-cancel")
                                 .label("Cancel")
                                 .debug_selector(|| "askpass-cancel".to_owned())
-                                .track_focus(&cancel_focus)
                                 .on_click(move |_, window, cx| {
                                     cancel.send(None);
                                     window.close_dialog(cx);
@@ -777,9 +778,7 @@ impl GitPanel {
                         ),
                 )
                 .on_ok(move |_, window, cx| {
-                    if !ui::dialog::leave_to_focused(&others, window, cx) {
-                        on_enter(window, cx);
-                    }
+                    on_enter(window, cx);
                     // Sending the answer has closed it.
                     false
                 })

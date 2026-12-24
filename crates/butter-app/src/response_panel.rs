@@ -1791,13 +1791,16 @@ impl Render for ResponsePanel {
 fn confirm_trust(refused: ServerCertificate, window: &mut Window, cx: &mut Context<ResponsePanel>) {
     let this = cx.entity().downgrade();
     let info = refused.info();
-    ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+    ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
         let this = this.clone();
         let refused = refused.clone();
         let alert = alert
             .title(format!("Trust this certificate for {}?", refused.authority))
             .width(ui::dialog::FORM)
-            .footer(ui::dialog::buttons(ui::dialog::ok("Trust certificate"), cx))
+            .footer(ui::dialog::buttons(
+                ui::dialog::ok("Trust certificate", focus),
+                cx,
+            ))
             .on_ok(move |_, _, cx| {
                 this.update(cx, |_, cx| {
                     cx.emit(ResponsePanelEvent::TrustCertificate(refused.clone()));
@@ -1815,14 +1818,14 @@ fn confirm_trust(refused: ServerCertificate, window: &mut Window, cx: &mut Conte
 /// Asks before skipping certificate checks for `server`.
 fn confirm_skip(server: String, window: &mut Window, cx: &mut Context<ResponsePanel>) {
     let this = cx.entity().downgrade();
-    ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+    ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
         let this = this.clone();
         let server = server.clone();
         alert
             .title(format!("Skip certificate checks for {server}?"))
             .description("Butter will accept any certificate this server presents.")
             .footer(ui::dialog::buttons(
-                ui::dialog::ok("Skip checks").danger(),
+                ui::dialog::ok("Skip checks", focus).danger(),
                 cx,
             ))
             .on_ok(move |_, _, cx| {

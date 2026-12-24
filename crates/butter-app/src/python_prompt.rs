@@ -21,7 +21,7 @@ pub fn ask(
     let name = session.read(cx).collection().name.clone();
     let session = session.downgrade();
     let then = std::rc::Rc::new(then);
-    ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+    ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
         let answer = |allow: bool| {
             let session = session.clone();
             let then = std::rc::Rc::clone(&then);
@@ -43,7 +43,7 @@ pub fn ask(
             .footer(
                 ui::dialog::footer(cx)
                     .child(ui::dialog::cancel("Don't run them"))
-                    .child(ui::dialog::ok("Run Python scripts")),
+                    .child(ui::dialog::ok("Run Python scripts", focus)),
             )
             .on_ok(answer(true))
             .on_cancel(answer(false))

@@ -88,6 +88,7 @@ pub struct Button {
     icon: Option<Icon>,
     loading: bool,
     caret: bool,
+    dialog_action: bool,
     children: Vec<AnyElement>,
     menu: Option<MenuBuilder>,
 }
@@ -107,6 +108,7 @@ impl Button {
             icon: None,
             loading: false,
             caret: false,
+            dialog_action: false,
             children: Vec::new(),
             menu: None,
         }
@@ -171,6 +173,13 @@ impl Button {
         handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.base = self.base.on_click(handler);
+        self
+    }
+
+    /// Marks the button that runs its dialog's action: Enter does so without
+    /// it being pressed.
+    pub fn dialog_action(mut self) -> Self {
+        self.dialog_action = true;
         self
     }
 
@@ -281,7 +290,8 @@ impl RenderOnce for Button {
         }
         match self.menu {
             Some(menu) => menu_popover(base, menu, window, cx).into_any_element(),
-            None => base.into_any_element(),
+            None if self.dialog_action => base.into_any_element(),
+            None => base.key_context(crate::actions::BUTTON).into_any_element(),
         }
     }
 }

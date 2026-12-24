@@ -626,7 +626,7 @@ impl RequestView {
         let target = format!("{method} {}", self.scope.read(cx).preview(&self.draft.url));
         let name = self.draft.name.clone();
         let this = cx.entity().downgrade();
-        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+        ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
             let this = this.clone();
             let secondary = theme::colors(cx).text_secondary;
             alert
@@ -640,7 +640,7 @@ impl RequestView {
                         .child(target.clone()),
                 )
                 .width(ui::dialog::FORM)
-                .footer(ui::dialog::buttons(ui::dialog::ok("Send"), cx))
+                .footer(ui::dialog::buttons(ui::dialog::ok("Send", focus), cx))
                 .on_ok(move |_, _, cx| {
                     this.update(cx, RequestView::send).ok();
                     true

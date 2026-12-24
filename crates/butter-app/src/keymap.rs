@@ -532,7 +532,7 @@ pub const COMMANDS: &[Command] = &[
 
 /// Keys that can't be changed: moving around, and keys that mean the same
 /// everywhere.
-fn fixed_bindings() -> Vec<KeyBinding> {
+pub(crate) fn fixed_bindings() -> Vec<KeyBinding> {
     vec![
         // Menus move with j and k as well as the arrows.
         KeyBinding::new("j", gpui_base::actions::SelectDown, Some("PopupMenu")),
@@ -564,6 +564,9 @@ fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("end", SelectLast, Some(actions::RUNNER)),
         KeyBinding::new("up", SelectPrevious, Some(actions::TOGETHER)),
         KeyBinding::new("down", SelectNext, Some(actions::TOGETHER)),
+        // In a dialog, Enter runs its action, but presses a button that has
+        // the focus.
+        KeyBinding::new("enter", gpui::NoAction, Some("Dialog > Button")),
         KeyBinding::new("shift-up", ExtendPrevious, Some(actions::TOGETHER)),
         KeyBinding::new("shift-down", ExtendNext, Some(actions::TOGETHER)),
         KeyBinding::new("home", SelectFirst, Some(actions::TOGETHER)),

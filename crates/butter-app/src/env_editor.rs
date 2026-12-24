@@ -776,13 +776,13 @@ impl EnvEditor {
     fn confirm_delete(name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let name = name.to_owned();
-        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+        ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
             let this = this.clone();
             let name = name.clone();
             alert
                 .title(format!("Delete “{name}”?"))
                 .footer(ui::dialog::buttons(
-                    ui::dialog::ok("Delete environment").danger(),
+                    ui::dialog::ok("Delete environment", focus).danger(),
                     cx,
                 ))
                 .on_ok(move |_, window, cx| {

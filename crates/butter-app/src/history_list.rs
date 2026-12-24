@@ -259,12 +259,12 @@ impl HistoryList {
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
         let name = session.read(cx).collection().name.clone();
-        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+        ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
             let session = session.clone();
             alert
                 .title(format!("Clear the history of “{name}”?"))
                 .footer(ui::dialog::buttons(
-                    ui::dialog::ok("Clear history").danger(),
+                    ui::dialog::ok("Clear history", focus).danger(),
                     cx,
                 ))
                 .on_ok(move |_, _, cx| {

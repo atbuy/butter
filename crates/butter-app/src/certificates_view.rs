@@ -646,7 +646,7 @@ impl Render for CertificatesView {
 fn show_details(title: &str, certificates: &[CertificateInfo], window: &mut Window, cx: &mut App) {
     let title = title.to_owned();
     let certificates = certificates.to_vec();
-    ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+    ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
         let border = cx.theme().border;
         let details = v_flex()
             .gap_3()
@@ -659,7 +659,7 @@ fn show_details(title: &str, certificates: &[CertificateInfo], window: &mut Wind
             .title(title.clone())
             .width(ui::dialog::FORM)
             .description(details)
-            .footer(ui::dialog::close(cx))
+            .footer(ui::dialog::close(focus, cx))
     });
 }
 

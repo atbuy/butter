@@ -109,13 +109,14 @@ pub fn ask(
         })
         .detach();
     let field = question.read(cx).times.clone();
+    let send = cx.focus_handle();
     let title = format!("Send “{name}” several times");
     ui::open_dialog(window, cx, move |dialog, _, cx| {
         let answer = question.clone();
         dialog
             .title(title.clone())
             .child(question.clone())
-            .footer(ui::dialog::buttons(ui::dialog::ok("Send"), cx))
+            .footer(ui::dialog::buttons(ui::dialog::ok("Send", &send), cx))
             // The answer closes it, so a wrong one leaves it open.
             .on_ok(move |_, _, cx| {
                 answer.update(cx, Question::answer);

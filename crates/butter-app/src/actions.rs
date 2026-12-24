@@ -193,6 +193,9 @@ pub const GIT_PANEL: &str = "GitPanel";
 pub const RUNNER: &str = "Runner";
 /// The key context of the results of requests sent together.
 pub const TOGETHER: &str = "Together";
+/// The key context of a button, other than a dialog's action and those that
+/// open a menu.
+pub const BUTTON: &str = "Button";
 /// The key context of two responses compared.
 pub const COMPARE: &str = "Compare";
 

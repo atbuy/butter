@@ -826,13 +826,13 @@ impl Sidebar {
         } else {
             "Delete request"
         };
-        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+        ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
             let this = this.clone();
             let path = path.clone();
             let next = next.clone();
             alert
                 .title(title.clone())
-                .footer(ui::dialog::buttons(ui::dialog::ok(ok).danger(), cx))
+                .footer(ui::dialog::buttons(ui::dialog::ok(ok, focus).danger(), cx))
                 .on_ok(move |_, _, cx| {
                     let path = path.clone();
                     let next = next.clone();

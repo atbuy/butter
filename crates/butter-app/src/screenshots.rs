@@ -1041,7 +1041,7 @@ fn dialogs() {
                         });
                     }
                     "question" => {
-                        ui::open_alert_dialog(window, cx, |alert, _, cx| {
+                        ui::open_alert_dialog(window, cx, |alert, focus, cx| {
                             alert
                                 .title("Run the Python scripts of “Shop API”?")
                                 .description(
@@ -1052,16 +1052,16 @@ fn dialogs() {
                                 .footer(
                                     ui::dialog::footer(cx)
                                         .child(ui::dialog::cancel("Don't run them"))
-                                        .child(ui::dialog::ok("Run Python scripts")),
+                                        .child(ui::dialog::ok("Run Python scripts", focus)),
                                 )
                         });
                     }
                     _ => {
-                        ui::open_alert_dialog(window, cx, |alert, _, cx| {
+                        ui::open_alert_dialog(window, cx, |alert, focus, cx| {
                             alert
                                 .title("Delete “Create order”?")
                                 .footer(ui::dialog::buttons(
-                                    ui::dialog::ok("Delete request").danger(),
+                                    ui::dialog::ok("Delete request", focus).danger(),
                                     cx,
                                 ))
                         });

@@ -48,18 +48,23 @@ pub fn open_dialog(
 }
 
 /// Opens an alert: a question with buttons to answer it, from
-/// [`buttons`].
+/// [`buttons`]. `build` is given the focus handle for its [`ok`] button,
+/// which has the focus at first.
 pub fn open_alert_dialog(
     window: &mut Window,
     cx: &mut App,
-    build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
+    build: impl Fn(AlertDialog, &FocusHandle, &mut App) -> AlertDialog + 'static,
 ) -> DialogId {
-    window.open_alert_dialog(cx, move |alert, window, cx| {
+    let focus = cx.focus_handle();
+    let action = focus.clone();
+    let id = window.open_alert_dialog(cx, move |alert, _, cx| {
         let alert = frame(alert, cx)
             .entrance(DialogEntrance::FadeSlide)
             .width(CONFIRM);
-        build(alert, window, cx)
-    })
+        build(alert, &action, cx)
+    });
+    window.focus(&focus, cx);
+    id
 }
 
 /// The surface: raised, rounded and lifted off the window by its shadow.
@@ -117,14 +122,16 @@ pub fn footer(cx: &App) -> Div {
         .rounded_b(INNER_RADIUS)
 }
 
-/// The button that runs a dialog's action, as Enter does. It names the
-/// action, such as "Delete request"; make it `.danger()` when the action
-/// can't be undone.
-pub fn ok(label: impl Into<SharedString>) -> super::Button {
+/// The button that runs a dialog's action, as Enter does unless another
+/// button has the focus. It names the action, such as "Delete request"; make
+/// it `.danger()` when the action can't be undone.
+pub fn ok(label: impl Into<SharedString>, focus: &FocusHandle) -> super::Button {
     super::button("dialog-ok")
         .debug_selector(|| "dialog-ok".to_owned())
         .primary()
         .label(label)
+        .track_focus(focus)
+        .dialog_action()
         .on_click(|_, window, cx| {
             window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
         })
@@ -145,8 +152,8 @@ pub fn buttons(ok: super::Button, cx: &App) -> Div {
 
 /// A button that closes the dialog it is in, for a dialog that only shows
 /// something.
-pub fn close(cx: &App) -> Div {
-    footer(cx).child(ok("Close"))
+pub fn close(focus: &FocusHandle, cx: &App) -> Div {
+    footer(cx).child(ok("Close", focus))
 }
 
 /// What to do with unsaved edits.
@@ -172,22 +179,25 @@ pub fn ask_to_save(
         window.close_dialog(cx);
         answer(edits, window, cx);
     });
-    let [keep, discard, save] = [(); 3].map(|()| cx.focus_handle());
-    let focus = save.clone();
+    let focus = cx.focus_handle();
+    let save = focus.clone();
     open_dialog(window, cx, move |dialog, _, cx| {
-        let others = [keep.clone(), discard.clone()];
-        let button = |id: &'static str, label: &'static str, focus: &FocusHandle, edits| {
+        let button = |id: &'static str, label: &'static str, edits| {
             let answer = answer.clone();
             super::button(id)
                 .debug_selector(move || id.to_owned())
                 .label(label)
-                .track_focus(focus)
                 .on_click(move |_, window, cx| answer(edits, window, cx))
         };
         let footer = footer(cx)
-            .child(button("cancel", "Cancel", &keep, Edits::Keep))
-            .child(button("discard", "Don't save", &discard, Edits::Discard).danger())
-            .child(button("save", "Save", &save, Edits::Save).primary());
+            .child(button("cancel", "Cancel", Edits::Keep))
+            .child(button("discard", "Don't save", Edits::Discard).danger())
+            .child(
+                button("save", "Save", Edits::Save)
+                    .primary()
+                    .track_focus(&save)
+                    .dialog_action(),
+            );
         let answer = answer.clone();
         dialog
             .title(title.clone())
@@ -195,24 +205,12 @@ pub fn ask_to_save(
             .child("Your edits will be lost if you don't save them.")
             .footer(footer)
             .on_ok(move |_, window, cx| {
-                if !leave_to_focused(&others, window, cx) {
-                    answer(Edits::Save, window, cx);
-                }
+                answer(Edits::Save, window, cx);
                 // The answer has closed it.
                 false
             })
     });
     window.focus(&focus, cx);
-}
-
-/// For a dialog's `on_ok`: whether one of `buttons` has the focus. Enter is
-/// then passed on to it, instead of running the dialog's action.
-pub fn leave_to_focused(buttons: &[FocusHandle], window: &Window, cx: &mut App) -> bool {
-    let focused = buttons.iter().any(|button| button.is_focused(window));
-    if focused {
-        cx.propagate();
-    }
-    focused
 }
 
 #[cfg(test)]
@@ -250,6 +248,7 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::theme::init(cx).unwrap();
+            cx.bind_keys(crate::keymap::fixed_bindings());
         });
         let mut focus = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -265,11 +264,14 @@ mod tests {
         let said = yes.clone();
         cx.update(|window, cx| {
             window.focus(&focus, cx);
-            super::open_alert_dialog(window, cx, move |alert, _, cx| {
+            super::open_alert_dialog(window, cx, move |alert, focus, cx| {
                 let said = said.clone();
                 alert
                     .title("Delete “Create order”?")
-                    .footer(super::buttons(super::ok("Delete request").danger(), cx))
+                    .footer(super::buttons(
+                        super::ok("Delete request", focus).danger(),
+                        cx,
+                    ))
                     .on_ok(move |_, _, _| {
                         said.set(said.get() + 1);
                         true
@@ -321,6 +323,30 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(yes.get(), 0);
         assert!(!open(cx));
+    }
+
+    /// Presses and lets go of Enter, as a button with the focus needs.
+    fn press_enter(cx: &mut VisualTestContext) {
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn enter_presses_the_button_with_the_focus(cx: &mut TestAppContext) {
+        // The action has it at first; Cancel is next to it.
+        for (keys, answered) in [("", 1), ("tab", 0), ("shift-tab", 0), ("tab tab", 1)] {
+            let (_, yes, cx) = ask(cx);
+            cx.simulate_keystrokes(keys);
+            press_enter(cx);
+            assert_eq!(yes.get(), answered, "after {keys:?}");
+            assert!(!open(cx), "after {keys:?}");
+        }
     }
 
     #[gpui::test]

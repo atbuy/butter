@@ -165,10 +165,7 @@ pub fn ask(
         dialog
             .title(title.clone())
             .child(question.clone())
-            .footer(ui::dialog::buttons(
-                ui::dialog::ok("Send both").track_focus(&send),
-                cx,
-            ))
+            .footer(ui::dialog::buttons(ui::dialog::ok("Send both", &send), cx))
             // The answer closes it, so a wrong one leaves it open.
             .on_ok(move |_, _, cx| {
                 answer.update(cx, Question::answer);

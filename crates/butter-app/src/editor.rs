@@ -593,7 +593,7 @@ impl Editor {
                 }
             })
             .collect();
-        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+        ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
             let (this, group, tab) = (this.clone(), group.clone(), tab.clone());
             alert
                 .title(title.clone())
@@ -613,7 +613,7 @@ impl Editor {
                         ),
                 )
                 .width(ui::dialog::FORM)
-                .footer(ui::dialog::buttons(ui::dialog::ok("Send"), cx))
+                .footer(ui::dialog::buttons(ui::dialog::ok("Send", focus), cx))
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| {
                         this.send_together(&group, tab.as_ref(), window, cx);

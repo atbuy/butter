@@ -527,7 +527,7 @@ impl Render for ToastStack {
 
 /// The whole of an error too long for its toast.
 fn show_whole(title: SharedString, detail: SharedString, window: &mut Window, cx: &mut App) {
-    ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+    ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
         let mono = cx.theme().mono_font_family.clone();
         alert
             .title(title.clone())
@@ -539,7 +539,7 @@ fn show_whole(title: SharedString, detail: SharedString, window: &mut Window, cx
                     .whitespace_normal()
                     .child(detail.clone()),
             )
-            .footer(ui::dialog::close(cx))
+            .footer(ui::dialog::close(focus, cx))
     });
 }
 
