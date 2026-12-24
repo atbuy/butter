@@ -60,6 +60,10 @@ impl Harness {
                 SidebarEvent::Run(path) => {
                     this.events.push(format!("run {}", path.display()));
                 }
+                SidebarEvent::SendTogether(paths) => {
+                    let paths: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();
+                    this.events.push(format!("send {}", paths.join(" ")));
+                }
                 SidebarEvent::GitHistory(path) => {
                     this.events.push(format!("git history {}", path.display()));
                 }
@@ -569,4 +573,146 @@ fn git_marks_changed_files_and_the_folders_holding_them(cx: &mut TestAppContext)
         f.events(cx),
         [format!("git history {}", selected.display())]
     );
+}
+
+// Selecting several requests.
+
+impl Fixture {
+    /// The names of the requests selected together, in the tree's order.
+    fn picked(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        let sidebar = self.sidebar(cx);
+        cx.read_entity(&sidebar, |s, _| {
+            s.rows
+                .iter()
+                .filter(|r| s.picked.contains(&r.path))
+                .map(|r| r.name.to_string())
+                .collect()
+        })
+    }
+}
+
+#[gpui::test]
+fn shift_and_the_arrows_select_requests_and_skip_folders(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    // From Log in, over Orders and fulfilment.
+    cx.simulate_keystrokes("home down shift-down");
+    assert_eq!(f.picked(cx), ["Log in", "List orders"]);
+    cx.simulate_keystrokes("shift-down shift-down shift-down");
+    assert_eq!(
+        f.picked(cx),
+        ["Log in", "List orders", "Create order", "Health check"]
+    );
+    // Back up takes them out again, down to the one it started from.
+    cx.simulate_keystrokes("shift-up shift-up");
+    assert_eq!(f.picked(cx), ["Log in", "List orders"]);
+    cx.simulate_keystrokes("shift-up");
+    assert_eq!(f.picked(cx), Vec::<String>::new());
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("auth/login.butter"))
+    );
+    // Going up from below selects upwards; an arrow alone selects one row.
+    cx.simulate_keystrokes("end shift-up");
+    assert_eq!(f.picked(cx), ["Create order", "Health check"]);
+    cx.simulate_keystrokes("up");
+    assert_eq!(f.picked(cx), Vec::<String>::new());
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("orders/list-orders.butter"))
+    );
+    assert_eq!(f.events(cx), Vec::<String>::new(), "nothing was opened");
+}
+
+#[gpui::test]
+fn ctrl_and_shift_clicks_select_requests(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let ctrl = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    cx.simulate_click(row_point(1, 0.5), Modifiers::none());
+    cx.simulate_click(row_point(6, 0.5), ctrl);
+    cx.simulate_click(row_point(4, 0.5), ctrl);
+    assert_eq!(f.picked(cx), ["Log in", "List orders", "Health check"]);
+    // Folders can't be sent, so they aren't added, opened or closed.
+    cx.simulate_click(row_point(2, 0.5), ctrl);
+    assert_eq!(f.picked(cx).len(), 3);
+    assert_eq!(f.rows(cx), START);
+    cx.simulate_click(row_point(1, 0.5), ctrl);
+    assert_eq!(f.picked(cx), ["List orders", "Health check"]);
+    // Taking out all but one leaves that one selected as usual.
+    cx.simulate_click(row_point(6, 0.5), ctrl);
+    assert_eq!(f.picked(cx), Vec::<String>::new());
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("orders/list-orders.butter"))
+    );
+
+    cx.simulate_click(row_point(1, 0.5), Modifiers::none());
+    cx.simulate_click(row_point(5, 0.5), Modifiers::shift());
+    assert_eq!(f.picked(cx), ["Log in", "List orders", "Create order"]);
+    // Another Shift+click starts from the same place.
+    cx.simulate_click(row_point(4, 0.5), Modifiers::shift());
+    assert_eq!(f.picked(cx), ["Log in", "List orders"]);
+    assert_eq!(
+        f.events(cx),
+        [
+            "open auth/login.butter false",
+            "open auth/login.butter false"
+        ],
+        "only plain clicks open"
+    );
+}
+
+#[gpui::test]
+fn requests_selected_together_are_sent_in_the_tree_s_order(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("end shift-up shift-up");
+    // Ctrl+Enter is the window's key; the list alone gets its command.
+    cx.dispatch_action(crate::actions::SendRequest);
+    let sent = "send orders/list-orders.butter orders/create-order.butter health.butter";
+    assert_eq!(f.events(cx), [sent]);
+
+    // The right-click menu sends them too, and keeps them selected.
+    cx.simulate_mouse_down(row_point(5, 0.5), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(row_point(5, 0.5), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(f.picked(cx).len(), 3);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(f.events(cx), [sent, sent]);
+    // On another row, the menu is that row's.
+    cx.simulate_mouse_down(row_point(1, 0.5), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(f.picked(cx), Vec::<String>::new());
+    assert_eq!(
+        f.selected(cx).as_deref(),
+        Some(Path::new("auth/login.butter"))
+    );
+}
+
+#[gpui::test]
+fn keys_for_one_item_do_nothing_with_several_selected(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("end shift-up f2 ctrl-d delete");
+    cx.run_until_parked();
+    assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
+    let sidebar = f.sidebar(cx);
+    assert!(cx.read_entity(&sidebar, |s, _| s.renaming.is_none()));
+    assert_eq!(f.rows(cx), START);
+    assert_eq!(f.picked(cx).len(), 2);
+}
+
+#[gpui::test]
+fn requests_no_longer_shown_are_no_longer_selected(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("end shift-up shift-up shift-up");
+    assert_eq!(f.picked(cx).len(), 4);
+    let sidebar = f.sidebar(cx);
+    // Closing Orders hides two of them.
+    sidebar.update(cx, |s, cx| s.set_expanded(2, false, cx));
+    assert_eq!(f.picked(cx), ["Log in", "Health check"]);
+    // One deleted elsewhere leaves the other selected as usual.
+    fs::remove_file(f.root.join("auth/login.butter")).unwrap();
+    let collection = Arc::new(Collection::open(&f.root).unwrap());
+    sidebar.update_in(cx, |s, window, cx| s.set_collection(collection, window, cx));
+    assert_eq!(f.picked(cx), Vec::<String>::new());
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("health.butter")));
 }

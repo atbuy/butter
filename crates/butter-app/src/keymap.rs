@@ -27,13 +27,14 @@ use serde_json::{Map, Value};
 use crate::actions::{
     self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CommitChanges,
     CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython, CopySelection, DeleteItem, DuplicateItem,
-    EditEnvironments, ExpandOrChild, ExportCollection, FindInText, FindNext, FindPrevious,
-    FocusSidebar, FocusUrl, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection,
-    NewFolder, NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem,
-    ReopenClosedTab, RunCollection, RunFolder, SaveRequest, SelectAllText, SelectFirst, SelectLast,
-    SelectNext, SelectPrevious, SendRequest, ShowAuth, ShowBody, ShowDocs, ShowGitPanel,
-    ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders, ShowScript, ShowTestResults,
-    ShowTests, ShowTimeline, ShowVars, ToggleFolder, ToggleHistory, ToggleSidebar,
+    EditEnvironments, ExpandOrChild, ExportCollection, ExtendNext, ExtendPrevious, FindInText,
+    FindNext, FindPrevious, FocusSidebar, FocusUrl, FormatBody, GitHistory, GoBack, GoForward,
+    ImportFile, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection, OpenSettings,
+    PreviousTab, Quit, RenameItem, ReopenClosedTab, RunCollection, RunFolder, SaveRequest,
+    SelectAllText, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, ShowAuth,
+    ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw,
+    ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
+    ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use gpui_component::input::ShowCompletions;
 
@@ -521,6 +522,8 @@ fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-a", SelectAllText, Some(actions::RESPONSE_TEXT)),
         KeyBinding::new("up", SelectPrevious, Some(actions::SIDEBAR)),
         KeyBinding::new("down", SelectNext, Some(actions::SIDEBAR)),
+        KeyBinding::new("shift-up", ExtendPrevious, Some(actions::SIDEBAR)),
+        KeyBinding::new("shift-down", ExtendNext, Some(actions::SIDEBAR)),
         KeyBinding::new("home", SelectFirst, Some(actions::SIDEBAR)),
         KeyBinding::new("end", SelectLast, Some(actions::SIDEBAR)),
         KeyBinding::new("left", CollapseOrParent, Some(actions::SIDEBAR)),

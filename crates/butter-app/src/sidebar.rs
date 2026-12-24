@@ -30,9 +30,10 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt, h_flex, v_flex};
 
 use crate::actions::{
-    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, ExportFolder, FolderSettings,
-    GitHistory, ImportFile, NewFolder, NewRequest, RenameItem, RevealItem, RunCollection,
-    RunFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious, ToggleFolder,
+    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, ExportFolder, ExtendNext,
+    ExtendPrevious, FolderSettings, GitHistory, ImportFile, NewFolder, NewRequest, RenameItem,
+    RevealItem, RunCollection, RunFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+    SendRequest, ToggleFolder,
 };
 use crate::theme::{self, Colors};
 use crate::ui;
@@ -60,6 +61,8 @@ pub enum SidebarEvent {
     Export(PathBuf),
     /// Open the runner of this folder; empty for the collection.
     Run(PathBuf),
+    /// Send these requests together, in the tree's order.
+    SendTogether(Vec<PathBuf>),
     /// Show the Git history of this request.
     GitHistory(PathBuf),
     /// Copy this request as code.
@@ -129,7 +132,13 @@ pub struct Sidebar {
     expanded: HashSet<PathBuf>,
     /// The folder last opened or closed by hand, so only its caret turns.
     turned: Option<Turn>,
+    /// The row the keys act on.
     selected: Option<PathBuf>,
+    /// The requests selected together: empty, or at least two that are all
+    /// shown. What acts on one item does nothing then.
+    picked: HashSet<PathBuf>,
+    /// Where a selection made with Shift starts.
+    anchor: Option<PathBuf>,
     renaming: Option<Renaming>,
     drop: Option<DropTarget>,
     dragging: Option<PathBuf>,
@@ -163,6 +172,8 @@ impl Sidebar {
             expanded,
             turned: None,
             selected: None,
+            picked: HashSet::new(),
+            anchor: None,
             renaming: None,
             drop: None,
             dragging: None,
@@ -206,7 +217,7 @@ impl Sidebar {
         let pending = std::mem::take(&mut self.pending);
         if let Some(path) = pending.select {
             self.reveal(&path);
-            self.selected = Some(path);
+            self.select_only(path);
         }
         self.rebuild_rows();
         if self
@@ -237,6 +248,15 @@ impl Sidebar {
         let mut rows = Vec::new();
         self.walk(&collection.items, Path::new(""), 0, &problems, &mut rows);
         self.rows = rows;
+        // Requests no longer shown aren't acted on unseen.
+        if !self.picked.is_empty() {
+            let picked = std::mem::take(&mut self.picked);
+            let shown = self
+                .request_rows(0..self.rows.len())
+                .filter(|path| picked.contains(path))
+                .collect();
+            self.pick(shown);
+        }
     }
 
     fn walk(
@@ -314,9 +334,120 @@ impl Sidebar {
         }
     }
 
+    /// The row selected, unless several are.
+    fn only_row(&self) -> Option<usize> {
+        self.selected_row().filter(|_| self.picked.is_empty())
+    }
+
+    fn select_only(&mut self, path: PathBuf) {
+        self.selected = Some(path);
+        self.picked.clear();
+        self.anchor = None;
+    }
+
+    /// The paths of the requests among the rows in `range`.
+    fn request_rows(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = PathBuf> {
+        self.rows[range]
+            .iter()
+            .filter(|r| r.kind == RowKind::Request)
+            .map(|r| r.path.clone())
+    }
+
+    /// Selects `requests` together; one is selected as usual.
+    fn pick(&mut self, requests: HashSet<PathBuf>) {
+        self.picked = requests;
+        if self.picked.len() == 1 {
+            self.selected = self.picked.drain().next();
+        }
+    }
+
+    /// Adds the request in row `ix` to the selection, or takes it out.
+    fn toggle_picked(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.request_rows(ix..ix + 1).next() else {
+            return;
+        };
+        let mut picked = std::mem::take(&mut self.picked);
+        if picked.is_empty()
+            && let Some(selected) = self.selected_row()
+        {
+            picked.extend(self.request_rows(selected..selected + 1));
+        }
+        if !picked.remove(&path) || picked.is_empty() {
+            picked.insert(path.clone());
+        }
+        self.anchor = Some(path.clone());
+        self.selected = Some(path);
+        self.pick(picked);
+        cx.notify();
+    }
+
+    /// Selects the requests from where the selection starts to row `ix`.
+    fn extend_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let start = self
+            .anchor
+            .as_deref()
+            .and_then(|p| self.row_of(p))
+            .or_else(|| self.selected_row())
+            .unwrap_or(ix);
+        let requests: Vec<PathBuf> = self
+            .request_rows(start.min(ix)..start.max(ix) + 1)
+            .collect();
+        let end = if ix < start {
+            requests.first()
+        } else {
+            requests.last()
+        };
+        let Some(end) = end.cloned() else {
+            return;
+        };
+        self.anchor = Some(self.rows[start].path.clone());
+        self.selected = Some(end);
+        self.pick(requests.into_iter().collect());
+        if let Some(ix) = self.selected_row() {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn on_extend_previous(&mut self, _: &ExtendPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected_row() else {
+            self.select_row(0, cx);
+            return;
+        };
+        let above = self.request_rows(0..ix).next_back();
+        if let Some(ix) = above.and_then(|p| self.row_of(&p)) {
+            self.extend_to(ix, cx);
+        }
+    }
+
+    fn on_extend_next(&mut self, _: &ExtendNext, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected_row() else {
+            self.select_row(0, cx);
+            return;
+        };
+        let below = self.request_rows(ix + 1..self.rows.len()).next();
+        if let Some(ix) = below.and_then(|p| self.row_of(&p)) {
+            self.extend_to(ix, cx);
+        }
+    }
+
+    /// Sends the requests selected together. With one selected, the request
+    /// shown is sent, as everywhere else in the window.
+    fn on_send(&mut self, _: &SendRequest, _: &mut Window, cx: &mut Context<Self>) {
+        if self.picked.is_empty() {
+            cx.propagate();
+            return;
+        }
+        let paths = self
+            .request_rows(0..self.rows.len())
+            .filter(|path| self.picked.contains(path))
+            .collect();
+        cx.emit(SidebarEvent::SendTogether(paths));
+    }
+
     fn select_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.get(ix) {
-            self.selected = Some(row.path.clone());
+        if let Some(path) = self.rows.get(ix).map(|r| r.path.clone()) {
+            self.select_only(path);
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
             cx.notify();
         }
@@ -421,14 +552,72 @@ impl Sidebar {
         if self.selected.as_deref() == Some(path) {
             return;
         }
+        // Showing one of the requests selected together keeps them selected.
+        if self.picked.contains(path) {
+            self.selected = Some(path.to_owned());
+            cx.notify();
+            return;
+        }
         self.reveal(path);
         self.rebuild_rows();
         if let Some(ix) = self.row_of(path) {
             self.select_row(ix, cx);
         } else {
-            self.selected = Some(path.to_owned());
+            self.select_only(path.to_owned());
             cx.notify();
         }
+    }
+
+    // ----- Clicks -----
+
+    /// Ctrl adds a request to the selection, Shift selects up to it. A plain
+    /// click selects one row, and opens the request or opens or closes the
+    /// folder.
+    fn clicked(
+        &mut self,
+        ix: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let Some(row) = self.rows.get(ix) else {
+            return;
+        };
+        let (path, kind, open) = (row.path.clone(), row.kind, row.expanded);
+        let modifiers = event.modifiers();
+        if modifiers.shift {
+            self.extend_to(ix, cx);
+            return;
+        }
+        if modifiers.secondary(cx) {
+            self.toggle_picked(ix, cx);
+            return;
+        }
+        self.select_only(path.clone());
+        match kind {
+            RowKind::Folder if event.click_count() == 1 => self.set_expanded(ix, !open, cx),
+            RowKind::Request => cx.emit(SidebarEvent::Open {
+                path,
+                keep: event.click_count() > 1,
+            }),
+            RowKind::Folder | RowKind::Broken => {}
+        }
+        cx.notify();
+    }
+
+    /// The menu acts on the row clicked, or on all selected with it.
+    fn right_clicked(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.rows.get(ix).map(|r| r.path.clone()) else {
+            return;
+        };
+        if self.picked.contains(&path) {
+            self.selected = Some(path);
+        } else {
+            self.select_only(path);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     // ----- Edits -----
@@ -506,7 +695,7 @@ impl Sidebar {
     }
 
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.selected_row().map(|ix| &self.rows[ix]) else {
+        let Some(row) = self.only_row().map(|ix| &self.rows[ix]) else {
             return;
         };
         if row.kind == RowKind::Broken {
@@ -579,7 +768,7 @@ impl Sidebar {
     }
 
     fn on_delete(&mut self, _: &DeleteItem, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.selected_row() else {
+        let Some(ix) = self.only_row() else {
             return;
         };
         let row = &self.rows[ix];
@@ -645,7 +834,7 @@ impl Sidebar {
     }
 
     fn on_git_history(&mut self, _: &GitHistory, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.selected_row()
+        if let Some(ix) = self.only_row()
             && self.rows[ix].kind == RowKind::Request
         {
             cx.emit(SidebarEvent::GitHistory(self.rows[ix].path.clone()));
@@ -678,7 +867,7 @@ impl Sidebar {
 
     /// Copies the selected request as code, if a request is selected.
     fn copy_as(&mut self, language: butter_core::snippet::Language, cx: &mut Context<Self>) {
-        let Some(ix) = self.selected_row() else {
+        let Some(ix) = self.only_row() else {
             return;
         };
         let row = &self.rows[ix];
@@ -691,14 +880,16 @@ impl Sidebar {
     }
 
     fn on_reveal(&mut self, _: &RevealItem, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = &self.selected {
+        if let Some(path) = &self.selected
+            && self.picked.is_empty()
+        {
             cx.reveal_path(&self.collection.root.join(path));
         }
     }
 
     /// The selected path, if it can be renamed, moved or copied.
     fn editable_selection(&self) -> Option<PathBuf> {
-        let ix = self.selected_row()?;
+        let ix = self.only_row()?;
         let row = &self.rows[ix];
         (row.kind != RowKind::Broken).then(|| row.path.clone())
     }
@@ -869,7 +1060,9 @@ impl Sidebar {
         let label = self.render_label(row, secondary, cx);
         let theme = cx.theme();
         let colors = theme::colors(cx);
-        let selected = self.selected.as_ref() == Some(&row.path);
+        let current = self.selected.as_ref() == Some(&row.path);
+        let picked = self.picked.contains(&row.path);
+        let selected = picked || (current && self.picked.is_empty());
         let drop = if cx.has_active_drag() {
             self.drop
         } else {
@@ -888,9 +1081,7 @@ impl Sidebar {
         let git_state = self.git_state(row);
         let git_mark = git_state.map(|state| git_mark(ix, row.kind, state, theme.warning, colors));
 
-        let path = row.path.clone();
-        let kind = row.kind;
-        let element = tree_item(div().id(("row", ix)), row, selected, git_state)
+        let element = tree_item(div().id(("row", ix)), row, selected, current, git_state)
             .h(px(ROW_HEIGHT))
             .px(px(6.0))
             .relative()
@@ -934,27 +1125,11 @@ impl Sidebar {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    this.selected = Some(path.clone());
-                    window.focus(&this.focus, cx);
-                    cx.notify();
+                    this.right_clicked(ix, window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                window.focus(&this.focus, cx);
-                this.selected = this.rows.get(ix).map(|r| r.path.clone());
-                if kind == RowKind::Folder && event.click_count() == 1 {
-                    let open = !this.rows[ix].expanded;
-                    this.set_expanded(ix, open, cx);
-                }
-                if kind == RowKind::Request
-                    && let Some(row) = this.rows.get(ix)
-                {
-                    cx.emit(SidebarEvent::Open {
-                        path: row.path.clone(),
-                        keep: event.click_count() > 1,
-                    });
-                }
-                cx.notify();
+                this.clicked(ix, event, window, cx);
             }));
 
         let element = self.draggable(element, row, cx);
@@ -962,8 +1137,16 @@ impl Sidebar {
         let focus = self.focus.clone();
         let row_kind = row.kind;
         let in_git = self.git.is_some();
+        let together = if picked { self.picked.len() } else { 0 };
         element
             .context_menu(move |menu, window, cx| {
+                if together > 0 {
+                    return menu.action_context(focus.clone()).item(
+                        PopupMenuItem::new(format!("Send {together} requests"))
+                            .icon(Icon::empty().path("icons/play.svg"))
+                            .action(Box::new(SendRequest)),
+                    );
+                }
                 row_menu(menu, &focus, row_kind, in_git, window, cx)
             })
             .into_any_element()
@@ -1154,6 +1337,8 @@ fn keep_tree_keys_out(field: Div) -> Div {
     field
         .on_action(|_: &SelectPrevious, _, _| {})
         .on_action(|_: &SelectNext, _, _| {})
+        .on_action(|_: &ExtendPrevious, _, _| {})
+        .on_action(|_: &ExtendNext, _, _| {})
         .on_action(|_: &SelectFirst, _, _| {})
         .on_action(|_: &SelectLast, _, _| {})
         .on_action(|_: &CollapseOrParent, _, _| {})
@@ -1166,12 +1351,13 @@ fn keep_tree_keys_out(field: Div) -> Div {
 
 /// A row as screen readers know it: an item of the tree, named, with its
 /// level, whether it is open and selected, and after its name a request's
-/// method or what is wrong with its file. The selected row is the one read
-/// while the tree has the focus.
+/// method or what is wrong with its file. The current row, the one the keys
+/// act on, is the one read while the tree has the focus.
 fn tree_item(
     element: Stateful<Div>,
     row: &Row,
     selected: bool,
+    current: bool,
     git_state: Option<git::FileState>,
 ) -> Stateful<Div> {
     let description: Option<SharedString> = match (row.kind, row.method) {
@@ -1194,7 +1380,7 @@ fn tree_item(
         .aria_label(row.name.clone())
         .aria_level(row.depth + 1)
         .aria_selected(selected)
-        .when(selected, StatefulInteractiveElement::aria_active_descendant)
+        .when(current, StatefulInteractiveElement::aria_active_descendant)
         .when(row.kind == RowKind::Folder, |d| {
             d.aria_expanded(row.expanded)
         })
@@ -1563,6 +1749,9 @@ impl Render for Sidebar {
             .key_context(actions::SIDEBAR)
             .on_action(cx.listener(Self::on_select_previous))
             .on_action(cx.listener(Self::on_select_next))
+            .on_action(cx.listener(Self::on_extend_previous))
+            .on_action(cx.listener(Self::on_extend_next))
+            .on_action(cx.listener(Self::on_send))
             .on_action(cx.listener(Self::on_select_first))
             .on_action(cx.listener(Self::on_select_last))
             .on_action(cx.listener(Self::on_collapse_or_parent))

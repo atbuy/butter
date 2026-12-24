@@ -60,6 +60,10 @@ actions!(
         SelectPrevious,
         /// Select the row below.
         SelectNext,
+        /// Select the request above too.
+        ExtendPrevious,
+        /// Select the request below too.
+        ExtendNext,
         /// Select the first row.
         SelectFirst,
         /// Select the last row.

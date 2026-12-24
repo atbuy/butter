@@ -29,6 +29,7 @@ use gpui_component::menu::PopupMenuItem;
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
+use tokio::task::JoinHandle;
 
 use crate::actions::{self, LeaveEditor, RevertEditor, SendRequest};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
@@ -224,6 +225,26 @@ pub struct RequestView {
 }
 
 impl EventEmitter<RequestViewEvent> for RequestView {}
+
+/// A send under way: what the history keeps of it, which is the request as
+/// it was when it started, edits and all, and how to stop it.
+struct Started {
+    path: PathBuf,
+    request: Request,
+    environment: Option<String>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Started {
+    fn of(job: &engine::Job) -> Self {
+        Self {
+            path: job.path.clone(),
+            request: job.request.clone(),
+            environment: job.environment.clone(),
+            stop: Arc::clone(&job.cancel),
+        }
+    }
+}
 
 impl RequestView {
     #[allow(
@@ -572,15 +593,40 @@ impl RequestView {
         if self.sending.is_some() {
             return;
         }
-        let job = self.session.read(cx).job(&self.path, self.draft.clone());
-        // What the history keeps: the request as it is now, edits and all.
-        let kept = (
-            self.path.clone(),
-            self.draft.clone(),
-            job.environment.clone(),
-        );
-        let stop = Arc::clone(&job.cancel);
-        let handle = engine::send(job);
+        let job = self.job(cx);
+        let started = Started::of(&job);
+        self.follow(engine::send(job), started, cx);
+    }
+
+    /// Sends the requests of `views` as edited, saved or not, without
+    /// asking: together, once all are prepared. Those being sent already are
+    /// left to it.
+    pub fn send_together(views: &[Entity<Self>], cx: &mut App) {
+        let views: Vec<_> = views
+            .iter()
+            .filter(|view| !view.read(cx).is_sending())
+            .collect();
+        let jobs: Vec<_> = views.iter().map(|view| view.read(cx).job(cx)).collect();
+        let started: Vec<_> = jobs.iter().map(Started::of).collect();
+        let handles = engine::send_together(jobs);
+        for ((view, handle), started) in views.into_iter().zip(handles).zip(started) {
+            view.update(cx, |view, cx| view.follow(handle, started, cx));
+        }
+    }
+
+    /// What sending the request as it is now needs.
+    fn job(&self, cx: &App) -> engine::Job {
+        self.session.read(cx).job(&self.path, self.draft.clone())
+    }
+
+    /// Shows a send that just started, and its response when it comes.
+    fn follow(&mut self, handle: JoinHandle<Sent>, started: Started, cx: &mut Context<Self>) {
+        let Started {
+            path,
+            request,
+            environment,
+            stop,
+        } = started;
         let abort = handle.abort_handle();
         self.response.update(cx, ResponsePanel::set_sending);
         let task = cx.spawn(async move |this, cx| {
@@ -593,7 +639,6 @@ impl RequestView {
                     Err(err) => Sent::not_prepared(format!("Sending stopped unexpectedly: {err}")),
                 };
                 let sent = Arc::new(sent);
-                let (path, request, environment) = kept;
                 this.session.update(cx, |s, cx| {
                     s.remember(&sent.report, cx);
                     s.record(path, request, environment, Arc::clone(&sent), cx);
@@ -631,7 +676,7 @@ impl RequestView {
         }
     }
 
-    #[cfg(test)]
+    /// Whether the request is on its way.
     pub fn is_sending(&self) -> bool {
         self.sending.is_some()
     }

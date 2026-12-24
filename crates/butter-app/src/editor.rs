@@ -15,18 +15,20 @@ use std::sync::Arc;
 
 use butter_core::collection::{Collection, Node};
 use butter_core::git::Repo;
-use butter_core::model::Request;
+use butter_core::model::{Method, Request};
 use butter_core::sending::{Owner, Spot};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, MouseButton, MouseUpEvent, ParentElement as _, Render, ScrollHandle,
+    IntoElement, MouseButton, MouseUpEvent, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::menu::ContextMenuExt as _;
-use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex};
+use gpui_component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 
 use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
 use crate::git_panel::{self, GitPanel, GitPanelEvent};
@@ -41,7 +43,7 @@ use crate::settings_view::{
 use crate::sidebar::method_label;
 use crate::theme;
 use crate::ui;
-use crate::var_scope::CollectionVars;
+use crate::var_scope::{CollectionVars, VarScope};
 
 pub const TAB_BAR_HEIGHT: f32 = 36.0;
 /// How many closed tabs Ctrl+Shift+T can bring back.
@@ -135,6 +137,10 @@ impl TabView {
                 false
             }
         }
+    }
+
+    pub fn is_sending(&self, cx: &App) -> bool {
+        matches!(self, TabView::Request(view) if view.read(cx).is_sending())
     }
 
     pub fn save(&self, cx: &mut App) -> Task<bool> {
@@ -404,18 +410,9 @@ impl Editor {
             });
             (TabView::Settings(view), subscription)
         } else {
-            let Some(Node::Request(entry)) = self.collection.find(path) else {
+            let Some((view, subscription)) = self.new_request_view(path, window, cx) else {
                 return;
             };
-            let request = entry.request.clone();
-            let read_only = entry.read_only.clone();
-            let view = cx.new(|cx| {
-                let mut view =
-                    RequestView::new(vars, session, path.to_owned(), request, window, cx);
-                view.set_read_only(read_only, cx);
-                view
-            });
-            let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
             (TabView::Request(view), subscription)
         };
         let tab = OpenTab {
@@ -440,6 +437,146 @@ impl Editor {
             ix
         };
         self.activate(ix, true, cx);
+    }
+
+    /// A view of the request at `path`, for a tab of its own.
+    fn new_request_view(
+        &self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<RequestView>, Subscription)> {
+        let Some(Node::Request(entry)) = self.collection.find(path) else {
+            return None;
+        };
+        let (request, read_only) = (entry.request.clone(), entry.read_only.clone());
+        let (vars, session) = (Arc::clone(&self.vars), self.session.clone());
+        let view = cx.new(|cx| {
+            let mut view = RequestView::new(vars, session, path.to_owned(), request, window, cx);
+            view.set_read_only(read_only, cx);
+            view
+        });
+        let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
+        Some((view, subscription))
+    }
+
+    // ----- Sending together -----
+
+    /// Sends the requests at `paths` together, first asking when the chosen
+    /// environment wants that or they have Python scripts not allowed yet:
+    /// one question for all of them.
+    pub fn request_send_together(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let requests: Vec<(PathBuf, Request)> = paths
+            .into_iter()
+            .filter_map(|path| Some((path.clone(), self.request_as_edited(&path, cx)?)))
+            .collect();
+        let paths: Vec<PathBuf> = requests.iter().map(|(path, _)| path.clone()).collect();
+        let this = cx.entity().downgrade();
+        let session = self.session.read(cx);
+        if requests
+            .iter()
+            .any(|(path, request)| session.asks_about_python(path, request))
+        {
+            crate::python_prompt::ask(&self.session, window, cx, move |window, cx| {
+                this.update(cx, |this, cx| {
+                    this.request_send_together(paths.clone(), window, cx);
+                })
+                .ok();
+            });
+            return;
+        }
+        let Some(environment) = session.environment().filter(|e| session.confirms(e)) else {
+            self.send_together(&paths, window, cx);
+            return;
+        };
+        let title = format!(
+            "Send {} with {environment}?",
+            crate::workspace::plural(requests.len(), "request", "requests")
+        );
+        let targets: Vec<SharedString> = requests
+            .iter()
+            .map(|(path, request)| {
+                let scope = VarScope::new(
+                    Arc::clone(&self.vars),
+                    path,
+                    request,
+                    Some(environment),
+                    session.captured(),
+                );
+                let method = request.method.map_or("GET", Method::as_str);
+                format!("{method} {}", scope.preview(&request.url)).into()
+            })
+            .collect();
+        ui::open_alert_dialog(window, cx, move |alert, _, cx| {
+            let (this, paths) = (this.clone(), paths.clone());
+            alert
+                .title(title.clone())
+                .description(
+                    v_flex()
+                        .id("send-targets")
+                        .max_h(px(200.0))
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(12.5))
+                        .text_color(theme::colors(cx).text_secondary)
+                        .children(
+                            targets
+                                .iter()
+                                .map(|target| div().flex_none().truncate().child(target.clone())),
+                        ),
+                )
+                .width(ui::dialog::FORM)
+                .footer(ui::dialog::buttons(ui::dialog::ok("Send"), cx))
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| this.send_together(&paths, window, cx))
+                        .ok();
+                    true
+                })
+        });
+    }
+
+    /// The request at `path` with its unsaved edits, when it is open.
+    fn request_as_edited(&self, path: &Path, cx: &App) -> Option<Request> {
+        if let Some(view) = self.request_view(path, cx) {
+            return Some(view.read(cx).draft().clone());
+        }
+        match self.collection.find(path) {
+            Some(Node::Request(entry)) => Some(entry.request.clone()),
+            _ => None,
+        }
+    }
+
+    /// Sends the requests at `paths` together, each in its tab, which opens
+    /// when it isn't yet. The tab shown stays when it is one of them.
+    fn send_together(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let mut views = Vec::new();
+        for path in paths {
+            if let Some(ix) = self.position(path, cx) {
+                self.tabs[ix].preview = false;
+            } else if let Some((view, subscription)) = self.new_request_view(path, window, cx) {
+                self.tabs.push(OpenTab {
+                    view: TabView::Request(view),
+                    preview: false,
+                    _subscription: subscription,
+                });
+            }
+            views.extend(self.request_view(path, cx).cloned());
+        }
+        RequestView::send_together(&views, cx);
+        let shown = self.active_path(cx).filter(|path| paths.contains(path));
+        if let Some(ix) = shown
+            .as_ref()
+            .or(paths.first())
+            .and_then(|path| self.position(path, cx))
+        {
+            self.activate(ix, true, cx);
+        }
     }
 
     /// Shows a request sent earlier. One tab shows the history: opening
@@ -720,14 +857,15 @@ impl Editor {
         self.active_tab().and_then(|t| t.tree_path(cx))
     }
 
-    /// Without tabs, only the request shown and those with unsaved edits
-    /// stay open.
+    /// Without tabs, only the request shown, those with unsaved edits and
+    /// those being sent stay open.
     fn drop_hidden_clean(&mut self, cx: &App) {
         let Some(active) = self.active else {
             return;
         };
         let shown = self.tabs[active].view.clone();
-        self.tabs.retain(|t| t.view == shown || t.view.is_dirty(cx));
+        self.tabs
+            .retain(|t| t.view == shown || t.view.is_dirty(cx) || t.view.is_sending(cx));
         self.active = self.tabs.iter().position(|t| t.view == shown);
     }
 

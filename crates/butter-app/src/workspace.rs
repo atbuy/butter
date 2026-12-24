@@ -607,6 +607,11 @@ impl Workspace {
                     editor.open_runner(path, window, cx);
                 });
             }
+            SidebarEvent::SendTogether(paths) => {
+                self.with_editor(cx, |editor, cx| {
+                    editor.request_send_together(paths.clone(), window, cx);
+                });
+            }
             SidebarEvent::GitHistory(path) => self.git_history(Some(path.clone()), window, cx),
             SidebarEvent::CopyAs { path, language } => {
                 self.copy_as(*language, Some(path.clone()), window, cx);
