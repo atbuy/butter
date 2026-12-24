@@ -50,6 +50,49 @@ pub fn query_from_url(existing: &[KeyValue], url: &str) -> Vec<KeyValue> {
     out
 }
 
+/// The query list to show for a request as its file has it. A file may write
+/// parameters only in the URL; those are listed too, since the URL is what is
+/// sent and is rewritten from the list. Enabled parameters missing from the
+/// URL keep their places, so none the file lists is lost.
+pub fn query_as_sent(listed: &[KeyValue], url: &str) -> Vec<KeyValue> {
+    let mut in_url: Vec<String> = query_pairs(url).into_iter().map(|(name, _)| name).collect();
+    // Only what the URL holds takes part in the merge; the rest stays put,
+    // passed off as disabled.
+    let missing: Vec<bool> = listed
+        .iter()
+        .map(|pair| {
+            if !pair.enabled {
+                return false;
+            }
+            match in_url.iter().position(|name| *name == pair.name) {
+                Some(ix) => {
+                    in_url.remove(ix);
+                    false
+                }
+                None => true,
+            }
+        })
+        .collect();
+    let held: Vec<KeyValue> = listed
+        .iter()
+        .zip(&missing)
+        .map(|(pair, missing)| KeyValue {
+            enabled: pair.enabled && !missing,
+            ..pair.clone()
+        })
+        .collect();
+    let mut out = query_from_url(&held, url);
+    let kept = listed
+        .iter()
+        .zip(&missing)
+        .filter(|(pair, missing)| !pair.enabled || **missing)
+        .map(|(pair, _)| pair.enabled);
+    for (pair, enabled) in out.iter_mut().filter(|p| !p.enabled).zip(kept) {
+        pair.enabled = enabled;
+    }
+    out
+}
+
 /// `url` with its query string rewritten from the enabled parameters. The
 /// rest of the URL, the fragment included, is kept. Parameters with neither
 /// a name nor a value are left out.
@@ -170,6 +213,41 @@ mod tests {
             [kv("a", "1", true), kv("off", "x", false)]
         );
         assert_eq!(query_from_url(&existing, "/x"), [kv("off", "x", false)]);
+    }
+
+    #[test]
+    fn params_written_only_in_the_url_are_listed() {
+        assert_eq!(
+            query_as_sent(&[], "/x?a=1&debug"),
+            [kv("a", "1", true), kv("debug", "", true)]
+        );
+        // In the URL's order, with its values; disabled ones stay in place.
+        let listed = [kv("off", "x", false), kv("b", "old", true)];
+        assert_eq!(
+            query_as_sent(&listed, "/x?a=1&b=2"),
+            [
+                kv("off", "x", false),
+                kv("a", "1", true),
+                kv("b", "2", true)
+            ]
+        );
+    }
+
+    #[test]
+    fn listed_params_missing_from_the_url_are_kept() {
+        let listed = [
+            kv("only", "listed", true),
+            kv("off", "x", false),
+            kv("a", "1", true),
+            kv("a", "2", true),
+        ];
+        assert_eq!(query_as_sent(&listed, "/x"), listed);
+        assert_eq!(query_as_sent(&listed, "/x?a=1"), listed);
+        let shown = query_as_sent(&listed, "/x?a=1&b=2");
+        assert_eq!(shown[..4], listed);
+        assert_eq!(shown[4], kv("b", "2", true));
+        // Reading the result again changes nothing.
+        assert_eq!(query_as_sent(&shown, "/x?a=1&b=2"), shown);
     }
 
     #[test]

@@ -13,7 +13,9 @@ use butter_core::collection::{RequestFile, parse_tags};
 use butter_core::import;
 use butter_core::model::{Auth, Body, KeyValue, Method, Request};
 use butter_core::sending::{self, Owner, Part, Spot};
-use butter_core::url_params::{path_params_from_url, query_from_url, url_with_query};
+use butter_core::url_params::{
+    path_params_from_url, query_as_sent, query_from_url, query_pairs, url_with_query,
+};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -236,6 +238,7 @@ impl RequestView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let request = with_url_query(request);
         let root = collection_vars.root().to_path_buf();
         let scope = cx.new(|cx| {
             let session = session.read(cx);
@@ -823,15 +826,16 @@ impl RequestView {
         self.missing = false;
         // A rename in the sidebar changes the name on disk; it is not an edit.
         self.draft.name.clone_from(&request.name);
-        if same_content(request, &self.saved) {
+        let request = with_url_query(request.clone());
+        if same_content(&request, &self.saved) {
             self.saved.name.clone_from(&request.name);
             cx.notify();
             return;
         }
         if self.is_dirty() {
-            self.conflict = Some(request.clone());
+            self.conflict = Some(request);
         } else {
-            self.replace(request.clone(), window, cx);
+            self.replace(request, window, cx);
         }
         cx.emit(RequestViewEvent::Changed);
         cx.notify();
@@ -861,7 +865,7 @@ impl RequestView {
         } else {
             butter_core::model::RequestKind::Http
         };
-        self.draft = Request {
+        self.draft = with_url_query(Request {
             name: current.name.clone(),
             seq: current.seq,
             kind,
@@ -870,7 +874,7 @@ impl RequestView {
             tests: current.tests.clone(),
             python: current.python.clone(),
             ..request
-        };
+        });
         self.show_draft(window, cx);
         cx.emit(RequestViewEvent::Changed);
         cx.notify();
@@ -1135,10 +1139,11 @@ impl RequestView {
         let file = self.root.join(&self.path);
         let request = self.draft.clone();
         cx.spawn(async move |this, cx| {
-            let to_write = request.clone();
+            let mut to_write = request.clone();
             let result = cx
                 .background_spawn(async move {
                     let mut file = RequestFile::open(&file)?;
+                    keep_written_query(&mut to_write, file.request());
                     file.set_request(&to_write);
                     file.save()
                 })
@@ -1379,6 +1384,23 @@ impl RequestView {
                 .child(self.docs.clone())
                 .into_any_element(),
         }
+    }
+}
+
+/// `request` with the parameters its file writes only in the URL in its query
+/// list too, for the Params table to show.
+fn with_url_query(mut request: Request) -> Request {
+    request.query = query_as_sent(&request.query, &request.url);
+    request
+}
+
+/// Leaves the file's own query list as it is when the query wasn't edited:
+/// listing the URL's parameters is for showing them, not a change to write.
+fn keep_written_query(to_write: &mut Request, file: Request) {
+    if query_pairs(&to_write.url) == query_pairs(&file.url)
+        && to_write.query == query_as_sent(&file.query, &file.url)
+    {
+        to_write.query = file.query;
     }
 }
 

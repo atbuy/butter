@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::Collection;
-use butter_core::model::KeyValue;
+use butter_core::model::{KeyValue, Method};
 use gpui::{
     AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
     Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
@@ -423,6 +423,67 @@ fn typing_in_the_params_updates_the_url(cx: &mut TestAppContext) {
     f.type_in_table(0, 2, true, "2", cx);
     assert_eq!(f.url_field(cx), "{{baseUrl}}/orders?status=opened&page=2");
     assert_eq!(f.draft(cx).url, f.url_field(cx));
+}
+
+/// Writes Health check with a query only in its URL, and shows it.
+fn show_health_with_query(f: &Fixture, cx: &mut VisualTestContext) -> String {
+    let text = f
+        .read(HEALTH)
+        .replace("/health\"", "/health?include=db&since=1&dryRun\"");
+    fs::write(f.root.join(HEALTH), &text).unwrap();
+    f.reload(cx);
+    f.show(HEALTH, true, cx);
+    text
+}
+
+#[gpui::test]
+fn adding_a_param_keeps_the_query_written_in_the_url(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    let file = show_health_with_query(&f, cx);
+    let names: Vec<_> = f.draft(cx).query.into_iter().map(|p| p.name).collect();
+    assert_eq!(names, ["include", "since", "dryRun"]);
+    assert_eq!(f.dirty(cx), 0, "showing them is not an edit");
+    f.type_in_table(0, 3, false, "page", cx);
+    f.type_in_table(0, 3, true, "2", cx);
+    assert_eq!(
+        f.url_field(cx),
+        "{{baseUrl}}/health?include=db&since=1&dryRun&page=2"
+    );
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    assert_ne!(f.read(HEALTH), file);
+    f.reload(cx);
+    assert_eq!(f.dirty(cx), 0);
+    assert_eq!(f.draft(cx).query.len(), 4);
+}
+
+#[gpui::test]
+fn saving_another_edit_adds_no_params_to_the_file(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    let file = show_health_with_query(&f, cx);
+    f.with_editor(cx, |e, _, cx| {
+        let view = e.active_view().unwrap().clone();
+        view.update(cx, |v, cx| v.set_method(Method::Head, cx));
+    });
+    assert_eq!(f.dirty(cx), 1);
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    assert_eq!(f.read(HEALTH), file.replace("\"GET\"", "\"HEAD\""));
+    f.reload(cx);
+    assert_eq!(f.dirty(cx), 0);
+    assert_eq!(f.draft(cx).query.len(), 3);
+}
+
+#[gpui::test]
+fn a_query_changed_on_disk_shows_in_the_params(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    let file = show_health_with_query(&f, cx);
+    fs::write(f.root.join(HEALTH), file.replace("since=1", "since=2&to=3")).unwrap();
+    f.reload(cx);
+    assert_eq!(f.dirty(cx), 0);
+    let query = f.draft(cx).query;
+    assert_eq!(
+        query[1..3],
+        [KeyValue::new("since", "2"), KeyValue::new("to", "3")]
+    );
 }
 
 #[gpui::test]
