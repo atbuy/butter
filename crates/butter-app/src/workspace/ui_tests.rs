@@ -1696,3 +1696,60 @@ fn a_send_without_an_environment_offers_to_choose_one(cx: &mut TestAppContext) {
     assert_eq!(server.requests.lock().unwrap().len(), 1);
     assert!(cx.debug_bounds("choose-environment").is_none());
 }
+
+#[gpui::test]
+fn a_menu_closes_when_the_focus_leaves_it(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    let open = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        !labels(&a11y_tree(cx), "MenuItem").is_empty()
+    };
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter ctrl-e");
+    assert!(open(cx));
+    // Another window in front leaves it open.
+    cx.deactivate_window();
+    assert!(open(cx));
+    cx.update(|window, _| window.activate_window());
+    assert!(open(cx));
+    cx.simulate_keystrokes("ctrl-l");
+    assert!(!open(cx));
+    // The focus stays where the shortcut put it.
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("http://typed.test");
+    let view = shown(&w, cx).unwrap();
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.url().to_owned()),
+        "http://typed.test"
+    );
+
+    // Escape and the shortcut still close it.
+    for close in ["escape", "ctrl-e"] {
+        cx.simulate_keystrokes("ctrl-e");
+        assert!(open(cx), "{close}");
+        cx.simulate_keystrokes(close);
+        assert!(!open(cx), "{close}");
+    }
+}
+
+#[gpui::test]
+fn enter_without_a_name_keeps_the_new_collection_dialog(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (_, cx) = window(Some(f.root.clone()), cx);
+    let shows = |text: &str, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        a11y_tree(cx).to_string().contains(text)
+    };
+    cx.dispatch_action(crate::actions::NewCollection);
+    assert!(shows("New collection", cx));
+    cx.simulate_keystrokes("enter");
+    // The form's own tests check the message it shows.
+    assert!(shows("New collection", cx));
+    // With a name, Enter makes it, next to the one open, and opens it.
+    cx.simulate_input("Second Shop");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(f.dir.path().join("second-shop/collection.butter").is_file());
+    assert_eq!(title(cx), "Second Shop — Butter");
+}

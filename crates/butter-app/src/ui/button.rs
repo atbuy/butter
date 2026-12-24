@@ -286,9 +286,27 @@ pub const MENU_GAP: f32 = 6.0;
 /// The menu a button has open, kept between frames.
 #[derive(Default)]
 struct OpenMenu {
-    menu: Option<(Entity<PopupMenu>, Subscription)>,
+    menu: Option<(Entity<PopupMenu>, [Subscription; 2])>,
     /// Counts the opens, so each one plays its entrance afresh.
     opened: u64,
+}
+
+/// Closes `menu` when the focus leaves it, as a shortcut can make it do: an
+/// open menu without the focus can't be closed with Escape. Keep the
+/// subscription while the menu is open.
+pub fn close_when_left(
+    menu: &Entity<PopupMenu>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Subscription {
+    let focus = menu.focus_handle(cx);
+    let menu = menu.downgrade();
+    window.on_focus_out(&focus.clone(), cx, move |_, window, cx| {
+        // The window losing the focus keeps the menu's own.
+        if !focus.contains_focused(window, cx) {
+            menu.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+        }
+    })
 }
 
 /// `base` as the trigger of a popover holding the menu `build` makes, opened
@@ -329,8 +347,9 @@ fn menu_popover(mut base: Base, build: MenuBuilder, window: &mut Window, cx: &mu
                     })
                     .ok();
             });
+            let left = close_when_left(&menu, window, cx);
             state.update(cx, |state, cx| {
-                state.menu = Some((menu, subscription));
+                state.menu = Some((menu, [subscription, left]));
                 state.opened += 1;
                 cx.notify();
             });

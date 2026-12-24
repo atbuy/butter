@@ -20,7 +20,7 @@ use crate::ui;
 pub struct EnvSwitcher {
     session: Entity<Session>,
     /// The open menu.
-    menu: Option<(Entity<PopupMenu>, Subscription)>,
+    menu: Option<(Entity<PopupMenu>, [Subscription; 2])>,
     _subscription: Subscription,
 }
 
@@ -83,7 +83,8 @@ impl EnvSwitcher {
         });
         // The popover moves the focus to the menu as it opens.
         let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| this.close(cx));
-        self.menu = Some((menu, subscription));
+        let left = ui::close_when_left(&menu, window, cx);
+        self.menu = Some((menu, [subscription, left]));
         cx.notify();
     }
 

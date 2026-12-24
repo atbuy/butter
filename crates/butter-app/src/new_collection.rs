@@ -250,25 +250,33 @@ pub fn open_dialog(
     let focus = form.focus_handle(cx);
     ui::open_dialog(window, cx, move |dialog, _, cx| {
         let busy = form.read(cx).busy;
-        let create = form.clone();
-        dialog.title("New collection").child(form.clone()).footer(
-            ui::dialog::footer(cx)
-                .child(
-                    ui::button("cancel")
-                        .label("Cancel")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                )
-                .child(
-                    ui::button("create")
-                        .primary()
-                        .label("Create collection")
-                        .loading(busy)
-                        .inactive(busy)
-                        .on_click(move |_, _, cx| {
-                            create.update(cx, NewCollection::create);
-                        }),
-                ),
-        )
+        let (create, enter) = (form.clone(), form.clone());
+        dialog
+            .title("New collection")
+            .child(form.clone())
+            // Making it closes the dialog, so a problem leaves it open.
+            .on_ok(move |_, _, cx| {
+                enter.update(cx, NewCollection::create);
+                false
+            })
+            .footer(
+                ui::dialog::footer(cx)
+                    .child(
+                        ui::button("cancel")
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        ui::button("create")
+                            .primary()
+                            .label("Create collection")
+                            .loading(busy)
+                            .inactive(busy)
+                            .on_click(move |_, _, cx| {
+                                create.update(cx, NewCollection::create);
+                            }),
+                    ),
+            )
     });
     window.focus(&focus, cx);
 }

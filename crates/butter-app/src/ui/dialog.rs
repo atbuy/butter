@@ -27,7 +27,9 @@ const RADIUS: Pixels = px(12.0);
 /// The corner radius of content that fills the surface to its border.
 pub const INNER_RADIUS: Pixels = px(11.0);
 
-/// Opens a dialog that `build` fills in.
+/// Opens a dialog that `build` fills in. Enter leaves it open unless `build`
+/// says what it does with `on_ok`: closing without a word would look as if
+/// the dialog's action had run.
 pub fn open_dialog(
     window: &mut Window,
     cx: &mut App,
@@ -37,6 +39,7 @@ pub fn open_dialog(
         let dialog = frame(dialog, cx)
             .entrance(DialogEntrance::FadeSlide)
             .close_button(false)
+            .on_ok(|_, _, _| false)
             .w(FORM);
         build(dialog, window, cx)
     })
