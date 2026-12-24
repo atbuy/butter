@@ -25,16 +25,18 @@ use gpui::{
 use serde_json::{Map, Value};
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CommitChanges,
-    CompareEnvironments, CompareWithLast, CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython,
-    CopySelection, DeleteItem, DuplicateItem, EditEnvironments, ExpandOrChild, ExportCollection,
+    self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent,
+    CollectionSettings, CommitChanges, CompareEnvironments, CompareWithLast, ConvertCollection,
+    CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython, CopySelection, CycleAppearance,
+    DeleteItem, DuplicateItem, EditEnvironments, ExpandOrChild, ExportCollection, ExportFolder,
     ExtendNext, ExtendPrevious, FindInText, FindNext, FindPrevious, FocusSidebar, FocusUrl,
-    FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest,
-    NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem, ReopenClosedTab,
-    RunCollection, RunFolder, SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext,
-    SelectPrevious, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs, ShowGitPanel,
-    ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders, ShowScript, ShowTestResults,
-    ShowTests, ShowTimeline, ShowVars, ToggleFolder, ToggleHistory, ToggleSidebar,
+    FolderSettings, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection,
+    NewFolder, NewRequest, NextTab, OpenCollection, OpenPalette, OpenSettings, PreviousTab, Quit,
+    RenameItem, ReopenClosedTab, RevealItem, RunCollection, RunFolder, SaveRequest, SelectAllText,
+    SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, SendSeveral, ShowAuth,
+    ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw,
+    ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
+    ToggleCopySecrets, ToggleCopyVariables, ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use gpui_component::input::ShowCompletions;
 
@@ -50,6 +52,8 @@ pub enum Scope {
     Window,
     /// In the main window and in the Environments dialog.
     WindowAndDialogs,
+    /// In the main window and in the command palette.
+    WindowAndPalette,
     /// While the collection tree has focus.
     Tree,
     /// While the body editor has focus.
@@ -68,6 +72,7 @@ impl Scope {
             Scope::App => &[None],
             Scope::Window => &[Some(actions::WORKSPACE)],
             Scope::WindowAndDialogs => &[Some(actions::WORKSPACE), Some(actions::ENVIRONMENTS)],
+            Scope::WindowAndPalette => &[Some(actions::WORKSPACE), Some(actions::PALETTE)],
             Scope::Tree => &[Some(actions::SIDEBAR)],
             Scope::Body => &[Some(crate::body_editor::CONTEXT)],
             Scope::CodeEditor => &[Some("Input")],
@@ -124,6 +129,12 @@ pub struct Command {
     action: fn() -> Box<dyn Action>,
 }
 
+impl Command {
+    pub fn action(&self) -> Box<dyn Action> {
+        (self.action)()
+    }
+}
+
 macro_rules! command {
     ($id:literal, $label:literal, $group:ident, $scope:ident, $action:expr, [$($key:literal),*]) => {
         Command {
@@ -139,6 +150,14 @@ macro_rules! command {
 
 /// Every command that has shortcuts, in the order they are listed.
 pub const COMMANDS: &[Command] = &[
+    command!(
+        "commandPalette",
+        "Search requests and commands",
+        General,
+        WindowAndPalette,
+        OpenPalette,
+        ["ctrl-p"]
+    ),
     command!(
         "openSettings",
         "Open settings",
@@ -211,12 +230,36 @@ pub const COMMANDS: &[Command] = &[
         ExportCollection,
         []
     ),
+    command!(
+        "convertCollection",
+        "Convert the collection",
+        General,
+        Window,
+        ConvertCollection,
+        []
+    ),
+    command!(
+        "collectionSettings",
+        "Collection settings",
+        General,
+        Window,
+        CollectionSettings,
+        []
+    ),
+    command!(
+        "cycleAppearance",
+        "Switch between system, light and dark",
+        General,
+        Window,
+        CycleAppearance,
+        []
+    ),
     command!("quit", "Quit", General, App, Quit, ["ctrl-q"]),
     command!(
         "sendRequest",
         "Send request",
         Requests,
-        Window,
+        WindowAndPalette,
         SendRequest,
         ["ctrl-enter"]
     ),
@@ -246,7 +289,7 @@ pub const COMMANDS: &[Command] = &[
     ),
     command!(
         "runFolder",
-        "Run the selected folder",
+        "Run folder",
         Requests,
         Tree,
         RunFolder,
@@ -390,7 +433,7 @@ pub const COMMANDS: &[Command] = &[
     ),
     command!(
         "gitHistory",
-        "Show the request's Git history",
+        "Git history",
         Requests,
         Window,
         GitHistory,
@@ -426,6 +469,22 @@ pub const COMMANDS: &[Command] = &[
         Requests,
         Window,
         CopyAsPython,
+        []
+    ),
+    command!(
+        "copyVariables",
+        "Fill in variables when copying",
+        Requests,
+        Window,
+        ToggleCopyVariables,
+        []
+    ),
+    command!(
+        "copySecrets",
+        "Include secrets in the next copy",
+        Requests,
+        Window,
+        ToggleCopySecrets,
         []
     ),
     command!("closeTab", "Close tab", Tabs, Window, CloseTab, ["ctrl-w"]),
@@ -472,6 +531,30 @@ pub const COMMANDS: &[Command] = &[
         ["ctrl-d"]
     ),
     command!("deleteItem", "Delete", Tree, Tree, DeleteItem, ["delete"]),
+    command!(
+        "folderSettings",
+        "Folder settings",
+        Tree,
+        Tree,
+        FolderSettings,
+        []
+    ),
+    command!(
+        "exportFolder",
+        "Export folder",
+        Tree,
+        Tree,
+        ExportFolder,
+        []
+    ),
+    command!(
+        "revealItem",
+        "Show in file manager",
+        Tree,
+        Tree,
+        RevealItem,
+        []
+    ),
     command!(
         "findInText",
         "Find in the response",
@@ -577,6 +660,15 @@ pub(crate) fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("home", SelectFirst, Some(actions::COMPARE)),
         KeyBinding::new("end", SelectLast, Some(actions::COMPARE)),
     ]
+}
+
+/// The first key `command` has now, to show beside it.
+pub fn shown_key(command: &Command, cx: &App) -> Option<Keystroke> {
+    let first = match cx.try_global::<UserKeys>() {
+        Some(keys) => keys.keys(command).into_iter().next(),
+        None => command.defaults.first().map(|k| (*k).to_owned()),
+    };
+    keystroke(&first?)
 }
 
 pub fn command(id: &str) -> Option<&'static Command> {

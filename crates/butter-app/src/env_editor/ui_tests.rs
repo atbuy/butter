@@ -357,8 +357,8 @@ fn a_picked_color_is_written_at_once_and_nothing_else_is(cx: &mut TestAppContext
         red.replace("\"ada\"", "\"ada-ops\"")
     );
     assert!(!f.dirty(cx));
-    // The picker stays open to try another; "No colour" takes the line out.
-    click("env-color-No colour", cx);
+    // The picker stays open to try another; "No color" takes the line out.
+    click("env-color-No color", cx);
     assert_eq!(
         f.read("environments/Staging.butter"),
         before.replace("\"ada\"", "\"ada-ops\"")
@@ -434,7 +434,7 @@ fn a_color_can_be_typed_or_dragged(cx: &mut TestAppContext) {
 fn the_picker_works_with_the_keys_and_escape_closes_only_it(cx: &mut TestAppContext) {
     let (f, cx) = open(cx);
     click("env-color", cx);
-    // No colour, then Red.
+    // No color, then Red.
     cx.simulate_keystrokes("tab tab enter");
     cx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("enter").unwrap(),

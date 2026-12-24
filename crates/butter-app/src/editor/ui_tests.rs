@@ -1732,7 +1732,7 @@ fn a_slow_request_can_be_cancelled(cx: &mut TestAppContext) {
     assert!(cx.read_entity(&view, |v, _| v.shows_sending_bar()));
     view.update_in(cx, |v, _, cx| v.cancel(cx));
     cx.run_until_parked();
-    assert_eq!(f.summary(cx), "Cancelled");
+    assert_eq!(f.summary(cx), "Canceled");
     assert!(!cx.read_entity(&view, |v, _| v.is_sending()));
     assert!(!cx.read_entity(&view, |v, _| v.shows_sending_bar()));
 }

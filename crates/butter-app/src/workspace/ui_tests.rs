@@ -21,6 +21,7 @@ use crate::sidebar::ui_tests::copy_dir;
 use crate::together_view::TogetherView;
 
 mod compare;
+mod palette;
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -800,12 +801,12 @@ fn every_control_has_a_name(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-shift-e");
     cx.run_until_parked();
     missing.extend(unnamed("environments", &a11y_tree(cx)));
-    let color = cx.debug_bounds("env-color").expect("no colour button");
+    let color = cx.debug_bounds("env-color").expect("no color button");
     cx.simulate_click(color.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     let picker = a11y_tree(cx);
     assert!(labels(&picker, "RadioButton").contains(&"Red".to_owned()));
-    missing.extend(unnamed("colour picker", &picker));
+    missing.extend(unnamed("color picker", &picker));
     cx.simulate_keystrokes("escape");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -1339,14 +1340,14 @@ fn one_or_all_of_those_on_their_way_can_be_cancelled(cx: &mut TestAppContext) {
         [
             "List orders: Sending",
             "Create order: 200 OK",
-            "Health check: Cancelled"
+            "Health check: Canceled"
         ]
     );
     click("cancel-all", cx);
-    assert_eq!(finished(&w, cx)[0], "List orders: Cancelled");
+    assert_eq!(finished(&w, cx)[0], "List orders: Canceled");
     assert_eq!(received(&server).len(), 3);
     let summary = cx.read_entity(&view, |v, _| v.summary_text());
-    assert_eq!(summary[0], "2 cancelled");
+    assert_eq!(summary[0], "2 canceled");
     // Only the one that was answered is kept.
     wait_for_history(&w, 1, cx);
     assert_eq!(history_len(&w, cx), 1);

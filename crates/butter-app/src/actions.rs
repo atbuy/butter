@@ -1,12 +1,14 @@
 //! The app's commands and their default keys. Every command is an action, so
-//! the same thing can be bound to a key, a button or (later) the command
-//! palette, and keys can be remapped in one place.
+//! the same thing can be bound to a key, a button or the command palette, and
+//! keys can be remapped in one place.
 
 use gpui::{App, actions};
 
 actions!(
     butter,
     [
+        /// Search the requests and commands.
+        OpenPalette,
         /// Pick a collection folder to open.
         OpenCollection,
         /// Make a new collection and open it.
@@ -177,6 +179,8 @@ actions!(
 
 /// The key context of the main window's contents.
 pub const WORKSPACE: &str = "Workspace";
+/// The key context of the command palette.
+pub const PALETTE: &str = "Palette";
 /// The key context of the collection tree, inside the workspace.
 pub const SIDEBAR: &str = "Sidebar";
 /// The key context of the Environments dialog.

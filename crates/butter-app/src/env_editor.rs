@@ -440,7 +440,7 @@ impl EnvEditor {
                     .and_then(|e| e.color.clone());
                 self.drafts[ix].saved.color.clone_from(&old);
                 self.drafts[ix].edited.color = old;
-                self.error = Some(format!("Couldn't save the colour of {name}: {err}").into());
+                self.error = Some(format!("Couldn't save the color of {name}: {err}").into());
             }
         }
         cx.notify();
@@ -1099,8 +1099,8 @@ impl EnvEditor {
                     .w(px(28.0))
                     .ml(px(-6.0))
                     .px_0()
-                    .accessibility_label("Colour")
-                    .tooltip("Colour")
+                    .accessibility_label("Color")
+                    .tooltip("Color")
                     .child(
                         env_color::marker(env_color::of(&draft.edited), cx)
                             .size(px(18.0))

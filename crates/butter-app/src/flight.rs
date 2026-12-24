@@ -237,7 +237,7 @@ impl Flight {
         match &self.state {
             State::Going if self.moments.left().is_none() => "Preparing".to_owned(),
             State::Going => "Sending".to_owned(),
-            State::Cancelled { .. } => "Cancelled".to_owned(),
+            State::Cancelled { .. } => "Canceled".to_owned(),
             State::Done(sent) => match &sent.outcome {
                 Outcome::Response(exchange) => {
                     let r = exchange.response();

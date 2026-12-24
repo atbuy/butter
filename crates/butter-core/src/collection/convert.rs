@@ -673,7 +673,7 @@ impl Planner<'_> {
             let back = read_environment(self.to, &text, &environment.name);
             if back.as_ref() != Some(environment) {
                 match back {
-                    Some(_) => self.lost_fields(&["variables or colour"], &at),
+                    Some(_) => self.lost_fields(&["variables or color"], &at),
                     None => self.unreadable(&at),
                 }
             }

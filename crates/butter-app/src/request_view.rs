@@ -951,6 +951,22 @@ impl RequestView {
     }
 
     /// Puts the caret in the URL, with the URL selected to type over.
+    /// The last send since the request was opened.
+    pub fn latest(&self) -> Option<&Earlier> {
+        self.latest.as_ref()
+    }
+
+    /// Whether the body can be reformatted.
+    pub fn can_format_body(&self, cx: &App) -> bool {
+        self.body.read(cx).can_format()
+    }
+
+    /// Shows the body and reformats it.
+    pub fn format_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_section(Section::Body, cx);
+        self.body.update(cx, |body, cx| body.format(window, cx));
+    }
+
     pub fn focus_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.url.focus_handle(cx);
         window.focus(&focus, cx);

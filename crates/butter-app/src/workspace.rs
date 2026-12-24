@@ -13,8 +13,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::{
@@ -37,6 +37,7 @@ use crate::env_editor::{EnvEditor, EnvEditorEvent};
 use crate::env_switcher::EnvSwitcher;
 use crate::flight::Target;
 use crate::history_list::{HistoryList, HistoryListEvent};
+use crate::palette::Palette;
 use crate::paths::display_path;
 use crate::recent::Recent;
 use crate::request_view::{RequestView, Section as RequestSection};
@@ -49,6 +50,8 @@ use crate::theme;
 use crate::together_view::TogetherView;
 use crate::ui::{self, Inactive as _};
 use crate::vim_mode;
+
+mod commands;
 
 const HEADER_HEIGHT: f32 = 46.0;
 const STATUS_HEIGHT: f32 = 28.0;
@@ -113,6 +116,8 @@ pub struct Workspace {
     open_generation: u64,
     /// The Settings dialog, while open.
     settings_dialog: Option<(Entity<SettingsDialog>, Subscription)>,
+    /// The command palette opened last. Weak, so its lists go when it closes.
+    palette: Option<(WeakEntity<Palette>, Subscription)>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -154,6 +159,7 @@ impl Workspace {
             sidebar_open: true,
             open_generation: 0,
             settings_dialog: None,
+            palette: None,
             focus,
             _subscriptions: vec![follow_desktop, focus_lost, vim_mode::observe(cx)],
         };
@@ -168,13 +174,16 @@ impl Workspace {
     /// something in it. The focus goes to the closest thing around it that is
     /// still there, or else to the tab shown.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // What was outside the workspace, a dialog, gives the focus back
-        // itself.
-        let Some(around) = window
+        let around = window
             .focus_lost_restore_target(cx)
-            .filter(|around| self.focus.contains(around, window))
-        else {
-            return;
+            .filter(|around| self.focus.contains(around, window));
+        let around = match around {
+            Some(around) => around,
+            // It was in a dialog that is still there.
+            None if window.has_active_dialog(cx) => return,
+            // A dialog gave the focus back to something gone since, such as
+            // the sidebar that a command in the palette hid.
+            None => self.focus.clone(),
         };
         let shown = match &self.screen {
             Screen::Collection(open) => open
@@ -2078,6 +2087,7 @@ impl Render for Workspace {
         div()
             .key_context(actions::WORKSPACE)
             .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_open))
             .on_action(cx.listener(Self::on_new_collection))
             .on_action(cx.listener(Self::on_import))

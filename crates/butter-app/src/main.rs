@@ -33,6 +33,7 @@ mod kv_table;
 mod language_server;
 mod motion;
 mod new_collection;
+mod palette;
 mod paths;
 mod proxy_view;
 mod python_prompt;

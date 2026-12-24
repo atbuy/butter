@@ -110,11 +110,12 @@ Import OpenAPI and Swagger descriptions, cURL commands, HAR files and collection
 ## Also included
 
 - **Authentication:** Basic, Bearer, API key, Digest, OAuth 2.0, AWS Signature v4, NTLM and client certificates
-- **Environments:** variables at every level, and a colour for each environment so you see where a request will go
+- **Environments:** variables at every level, and a color for each environment so you see where a request will go
 - **Sending together:** select requests in the sidebar and send them at once, with their timings side by side
 - **Comparing responses:** what differs between two requests, two environments or two sends, ignoring the fields you choose
 - **Responses:** formatted and raw views, redirects, and DNS, connect, TLS and wait times
 - **History:** past requests and responses, searchable and kept on your computer
+- **Command palette:** `Ctrl+P` finds any request and runs any command
 - **Keyboard:** shortcuts you can change, and Vim keys in the editors
 - **Themes:** four, each in light and dark, or your own
 

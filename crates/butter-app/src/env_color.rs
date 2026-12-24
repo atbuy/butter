@@ -30,10 +30,10 @@ const PRESETS: [(&str, &str); 9] = [
     ("Indigo", "#5B5FC7"),
     ("Purple", "#8D44B2"),
     ("Pink", "#B83D7F"),
-    ("Grey", "#7A7670"),
+    ("Gray", "#7A7670"),
 ];
 
-/// Swatches in a row of the picker, "No colour" included.
+/// Swatches in a row of the picker, "No color" included.
 const COLUMNS: usize = 5;
 const SWATCH_WIDTH: f32 = 38.0;
 const SWATCH_HEIGHT: f32 = 32.0;
@@ -235,7 +235,7 @@ impl ColorPicker {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let name = preset.map_or("No colour", |(name, _)| name);
+        let name = preset.map_or("No color", |(name, _)| name);
         let value = preset.map(|(_, value)| value);
         let selected = match (value, &self.color) {
             (Some(value), Some(color)) => color.eq_ignore_ascii_case(value),
@@ -349,7 +349,7 @@ impl Render for ColorPicker {
                 h_flex()
                     .id("env-colors")
                     .role(Role::RadioGroup)
-                    .aria_label("Colour")
+                    .aria_label("Color")
                     .flex_wrap()
                     .gap(px(SWATCH_GAP))
                     .children(swatches),

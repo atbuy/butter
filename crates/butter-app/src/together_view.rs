@@ -500,7 +500,7 @@ impl TogetherView {
             parts.push((format!("{not_sent} not sent"), true));
         }
         if cancelled > 0 {
-            parts.push((format!("{cancelled} cancelled"), false));
+            parts.push((format!("{cancelled} canceled"), false));
         }
         if going > 0 {
             parts.push((format!("{} of {total} finished", total - going), false));

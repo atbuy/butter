@@ -128,6 +128,19 @@ struct Renaming {
 struct Pending {
     select: Option<PathBuf>,
     rename: bool,
+    /// Show the selected request in a tab.
+    open: bool,
+}
+
+/// What the tree's commands act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Request(PathBuf),
+    Folder(PathBuf),
+    /// A request file that can't be read.
+    Broken(PathBuf),
+    /// Requests selected together, in the tree's order.
+    Several(Vec<PathBuf>),
 }
 
 pub struct Sidebar {
@@ -240,6 +253,12 @@ impl Sidebar {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
             if pending.rename {
                 self.start_rename(window, cx);
+            }
+            if pending.open {
+                cx.emit(SidebarEvent::Open {
+                    path: self.rows[ix].path.clone(),
+                    keep: true,
+                });
             }
         }
         cx.notify();
@@ -712,13 +731,56 @@ impl Sidebar {
                 this.pending = Pending {
                     select: Some(path),
                     rename: true,
+                    open: false,
                 };
             },
             cx,
         );
     }
 
-    fn on_rename(&mut self, _: &RenameItem, window: &mut Window, cx: &mut Context<Self>) {
+    /// Adds a request called `name` and shows it.
+    pub fn new_request_named(&mut self, name: String, cx: &mut Context<Self>) {
+        let dir = self.target_dir();
+        if !dir.as_os_str().is_empty() {
+            self.expanded.insert(dir.clone());
+        }
+        self.run_edit(
+            move |c| c.create_request(&dir, &name),
+            |this, path| {
+                this.pending = Pending {
+                    select: Some(path),
+                    rename: false,
+                    open: true,
+                };
+            },
+            cx,
+        );
+    }
+
+    /// What is selected.
+    pub fn target(&self) -> Option<Target> {
+        if !self.picked.is_empty() {
+            let paths = self
+                .request_rows(0..self.rows.len())
+                .filter(|path| self.picked.contains(path))
+                .collect();
+            return Some(Target::Several(paths));
+        }
+        let row = &self.rows[self.selected_row()?];
+        let path = row.path.clone();
+        Some(match row.kind {
+            RowKind::Request => Target::Request(path),
+            RowKind::Folder => Target::Folder(path),
+            RowKind::Broken => Target::Broken(path),
+        })
+    }
+
+    pub(crate) fn on_rename(
+        &mut self,
+        _: &RenameItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.start_rename(window, cx);
     }
 
@@ -784,7 +846,12 @@ impl Sidebar {
         }
     }
 
-    fn on_duplicate(&mut self, _: &DuplicateItem, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_duplicate(
+        &mut self,
+        _: &DuplicateItem,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(path) = self.editable_selection() else {
             return;
         };
@@ -795,7 +862,12 @@ impl Sidebar {
         );
     }
 
-    fn on_delete(&mut self, _: &DeleteItem, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_delete(
+        &mut self,
+        _: &DeleteItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ix) = self.only_row() else {
             return;
         };
@@ -853,7 +925,12 @@ impl Sidebar {
         });
     }
 
-    fn on_folder_settings(&mut self, _: &FolderSettings, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_folder_settings(
+        &mut self,
+        _: &FolderSettings,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ix) = self.selected_row()
             && self.rows[ix].kind == RowKind::Folder
         {
@@ -869,7 +946,12 @@ impl Sidebar {
         }
     }
 
-    fn on_export_folder(&mut self, _: &ExportFolder, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_export_folder(
+        &mut self,
+        _: &ExportFolder,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ix) = self.selected_row()
             && self.rows[ix].kind == RowKind::Folder
         {
@@ -879,7 +961,7 @@ impl Sidebar {
 
     /// Opens the runner of the selected folder, or of the folder the
     /// selected request is in.
-    fn on_run_folder(&mut self, _: &RunFolder, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_run_folder(&mut self, _: &RunFolder, _: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.selected_row() else {
             cx.emit(SidebarEvent::Run(PathBuf::new()));
             return;
@@ -907,7 +989,7 @@ impl Sidebar {
         }
     }
 
-    fn on_reveal(&mut self, _: &RevealItem, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_reveal(&mut self, _: &RevealItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = &self.selected
             && self.picked.is_empty()
         {

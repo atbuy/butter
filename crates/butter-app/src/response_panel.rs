@@ -289,6 +289,22 @@ impl ResponsePanel {
         }
     }
 
+    /// Whether the response can be compared with the one of the send before.
+    pub fn can_compare_with_last(&self) -> bool {
+        self.has_last && self.exchange().is_some()
+    }
+
+    pub fn can_find(&self) -> bool {
+        self.doc_view().is_some()
+    }
+
+    /// Opens the search of the text shown.
+    pub fn open_find(&self, window: &mut Window, cx: &mut App) {
+        if let Some(view) = self.doc_view() {
+            view.update(cx, |view, cx| view.open_find(&FindInText, window, cx));
+        }
+    }
+
     /// The text view on the current tab.
     fn doc_view(&self) -> Option<Entity<DocView>> {
         let shown = self.shown()?;
@@ -495,7 +511,7 @@ impl ResponsePanel {
         match &self.state {
             State::Idle => String::new(),
             State::Sending { .. } => "Sending".to_owned(),
-            State::Cancelled { .. } => "Cancelled".to_owned(),
+            State::Cancelled { .. } => "Canceled".to_owned(),
             State::Sent(shown) => match &shown.sent.outcome {
                 Outcome::Response(exchange) => {
                     let r = exchange.response();
@@ -1763,7 +1779,7 @@ impl Render for ResponsePanel {
                         .items_center()
                         .justify_center()
                         .text_color(colors.text_secondary)
-                        .child(format!("Cancelled after {}", format_duration(*after))),
+                        .child(format!("Canceled after {}", format_duration(*after))),
                 );
             }
             State::Sent(shown) => shown,

@@ -66,10 +66,10 @@ pub const ALL: &[Dynamic] = &[
     dynamic!("$randomPassword", "15 random letters and digits", || {
         alphanumeric(15)
     }),
-    dynamic!("$randomHexColor", "A colour such as #3fa2c4", || {
+    dynamic!("$randomHexColor", "A color such as #3fa2c4", || {
         format!("#{}", hex(3))
     }),
-    dynamic!("$randomColor", "A colour name", || pick(COLORS).to_owned()),
+    dynamic!("$randomColor", "A color name", || pick(COLORS).to_owned()),
     dynamic!("$randomIP", "An IPv4 address", || {
         let mut b = [0u8; 4];
         random_bytes(&mut b);

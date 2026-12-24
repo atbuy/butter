@@ -865,6 +865,15 @@ pub fn format_duration(d: Duration) -> String {
     }
 }
 
+/// The usual words for a status, such as `Not Found`; empty for one that has
+/// none.
+pub fn status_reason(status: u16) -> &'static str {
+    http::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|s| s.canonical_reason())
+        .unwrap_or_default()
+}
+
 /// Such as `310 B`, `1.2 kB` or `3.4 MB`.
 pub fn format_size(bytes: usize) -> String {
     #[allow(clippy::cast_precision_loss)]

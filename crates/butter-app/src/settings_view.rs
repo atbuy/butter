@@ -815,6 +815,11 @@ impl SettingsView {
         }
     }
 
+    /// Whether the view has a section with this label.
+    pub fn has_section(&self, label: &str) -> bool {
+        self.sections().iter().any(|s| s.label() == label)
+    }
+
     fn sections(&self) -> &'static [Section] {
         if self.python.is_some() {
             &Section::ALL

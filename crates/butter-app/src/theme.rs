@@ -81,9 +81,9 @@ impl Colors {
         let get = |key: &str| -> Result<Hsla> {
             let hex = map
                 .get(key)
-                .ok_or_else(|| anyhow!("missing colour \"{key}\""))?;
+                .ok_or_else(|| anyhow!("missing color \"{key}\""))?;
             let rgba = Rgba::try_from(hex.as_str())
-                .map_err(|_| anyhow!("\"{key}\": {hex} is not a colour"))?;
+                .map_err(|_| anyhow!("\"{key}\": {hex} is not a color"))?;
             Ok(rgba.into())
         };
         Ok(Self {
@@ -230,9 +230,9 @@ fn preview_of(raw: &Value, colors: &Colors) -> Result<Preview> {
         }
         let hex = at
             .as_str()
-            .ok_or_else(|| anyhow!("missing colour \"{}\"", path.join(".")))?;
+            .ok_or_else(|| anyhow!("missing color \"{}\"", path.join(".")))?;
         let rgba = Rgba::try_from(hex)
-            .map_err(|_| anyhow!("\"{}\": {hex} is not a colour", path.join(".")))?;
+            .map_err(|_| anyhow!("\"{}\": {hex} is not a color", path.join(".")))?;
         Ok(rgba.into())
     };
     Ok(Preview {

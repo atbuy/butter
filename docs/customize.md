@@ -4,7 +4,7 @@
 
 Butter comes with four themes, Butter, Slate, Sage and Plum, each in light and dark. Choose one in Settings (`Ctrl+,`).
 
-To add your own, put a JSON file in `~/.config/butter/themes`. It needs only the colours you want to change; the rest come from the Butter theme. The [built-in themes](../crates/butter-app/assets/themes) show every colour's name.
+To add your own, put a JSON file in `~/.config/butter/themes`. It needs only the colors you want to change; the rest come from the Butter theme. The [built-in themes](../crates/butter-app/assets/themes) show every color's name.
 
 ## Shortcuts
 
@@ -12,6 +12,7 @@ Change any shortcut in Settings by pressing the new keys. These are some of the 
 
 | Keys               | What they do                        |
 |--------------------|-------------------------------------|
+| `Ctrl+P`           | Search requests and commands        |
 | `Ctrl+Enter`       | Send the request                    |
 | `Ctrl+S`           | Save                                |
 | `Ctrl+N`           | New request                         |

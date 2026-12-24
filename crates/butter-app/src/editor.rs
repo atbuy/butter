@@ -399,6 +399,35 @@ impl Editor {
         }
     }
 
+    /// The requests seen lately, the last one first, without the one shown.
+    pub fn seen_requests(&self, cx: &App) -> Vec<PathBuf> {
+        let shown = self.active_request(cx);
+        let mut seen: Vec<PathBuf> = Vec::new();
+        let open = self.tabs.iter().rev().map(|t| t.view.path(cx));
+        for path in self.back.iter().rev().cloned().chain(open) {
+            if Some(&path) != shown.as_ref()
+                && !seen.contains(&path)
+                && matches!(self.collection.find(&path), Some(Node::Request(_)))
+            {
+                seen.push(path);
+            }
+        }
+        seen
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// Whether Back, Forward and Reopen closed tab have somewhere to go.
+    pub fn can_travel(&self) -> (bool, bool, bool) {
+        (
+            !self.back.is_empty(),
+            !self.forward.is_empty(),
+            !self.closed.is_empty(),
+        )
+    }
+
     /// The settings shown, if settings are.
     pub fn active_settings(&self) -> Option<&Entity<SettingsView>> {
         match self.active_tab()? {
@@ -700,7 +729,7 @@ impl Editor {
     }
 
     /// The request at `path` with its unsaved edits, when it is open.
-    fn request_as_edited(&self, path: &Path, cx: &App) -> Option<Request> {
+    pub fn request_as_edited(&self, path: &Path, cx: &App) -> Option<Request> {
         if let Some(view) = self.request_view(path, cx) {
             return Some(view.read(cx).draft().clone());
         }
@@ -1084,7 +1113,7 @@ impl Editor {
     }
 
     /// What the tree should select for the tab shown.
-    fn shown_in_tree(&self, cx: &App) -> Option<PathBuf> {
+    pub fn shown_in_tree(&self, cx: &App) -> Option<PathBuf> {
         self.active_tab().and_then(|t| t.tree_path(cx))
     }
 

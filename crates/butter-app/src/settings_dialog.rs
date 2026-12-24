@@ -533,7 +533,7 @@ impl SettingsDialog {
                 field("Environment").child(
                     ui::switch("environment-line")
                         .checked(self.environment_line)
-                        .label("Show the environment's colour under the header")
+                        .label("Show the environment's color under the header")
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
                             this.change(Change::EnvironmentLine(*on), cx);
                         })),

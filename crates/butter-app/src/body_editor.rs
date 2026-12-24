@@ -405,6 +405,14 @@ impl BodyEditor {
     }
 
     /// Reformats a JSON body. Problems show beside the button.
+    /// Whether there is JSON to reformat.
+    pub fn can_format(&self) -> bool {
+        matches!(
+            (&self.content, Kind::of(&self.body)),
+            (Content::Code(_), Some(Kind::Json)) | (Content::GraphQl { .. }, _)
+        )
+    }
+
     pub fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = match &self.content {
             Content::Code(editor) if editor.read(cx).is_json() => editor.clone(),
@@ -447,10 +455,7 @@ impl BodyEditor {
         let current = Kind::of(&self.body);
         let label = current.map_or("Other", Kind::label);
         let this = cx.entity().downgrade();
-        let can_format = matches!(
-            (&self.content, current),
-            (Content::Code(_), Some(Kind::Json)) | (Content::GraphQl { .. }, _)
-        );
+        let can_format = self.can_format();
         h_flex()
             .gap_2()
             .child(
