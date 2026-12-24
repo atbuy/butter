@@ -23,10 +23,7 @@ pub(super) fn pairs(doc: &Document, block: &str) -> Vec<KeyValue> {
                     name: e.key().to_owned(),
                     value: e.value().to_owned(),
                     enabled: e.is_enabled(),
-                    about: About {
-                        description: e.description().to_owned(),
-                        ..About::default()
-                    },
+                    about: About::from_text(e.description()),
                 })
                 .collect()
         })
@@ -184,6 +181,7 @@ fn form_part(pair: KeyValue) -> FormPart {
         value,
         content_type,
         enabled: pair.enabled,
+        about: pair.about,
     }
 }
 

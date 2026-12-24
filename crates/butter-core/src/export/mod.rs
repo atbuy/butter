@@ -34,6 +34,7 @@
 
 mod collection_v2;
 mod openapi;
+mod schema;
 mod workspace;
 
 use std::fmt;

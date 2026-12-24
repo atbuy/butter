@@ -4,9 +4,11 @@ use std::fs;
 use std::path::Path;
 
 use butter_core::bru::Document;
-use butter_core::collection::{Collection, Format, RequestFile};
-use butter_core::model::{About, KeyValue, Request};
+use butter_core::collection::{Collection, Format, ImportSettings, RequestFile};
+use butter_core::model::{About, Body, KeyValue, Request};
+use butter_core::secrets::MemoryStore;
 use butter_core::url_params::query_from_url;
+use butter_core::{export, import};
 
 fn about(description: &str) -> About {
     About {
@@ -200,7 +202,7 @@ fn converting_loses_no_description() {
         };
         rf.set_request(&request);
         rf.save().unwrap();
-        let store = butter_core::secrets::MemoryStore::new();
+        let store = MemoryStore::new();
         let conversion = Collection::open(&root).unwrap().convert(to, None).unwrap();
         assert!(
             conversion.report.notes().is_empty(),
@@ -241,4 +243,289 @@ fn editing_the_url_keeps_descriptions() {
     let now = query_from_url(&existing, "x?new=1&q=a&limit=5");
     assert_eq!(now[0].about, About::default());
     assert_eq!(now[1].about, q.about);
+}
+
+// ----- OpenAPI -----
+
+const API: &str = r#"openapi: 3.1.0
+info: { title: Shop, version: '1' }
+servers: [{ url: 'http://localhost:9/v1', description: local }]
+paths:
+  /products/{id}:
+    get:
+      tags: [products]
+      summary: Get product
+      parameters:
+        - { name: id, in: path, required: true, description: The product., schema: { type: integer }, example: 7 }
+        - name: sort
+          in: query
+          description: What comes first
+          schema: { anyOf: [{ $ref: '#/components/schemas/Sort' }, { type: 'null' }] }
+        - { name: tags, in: query, schema: { type: array, items: { type: string } }, example: [a, b] }
+        - { name: X-Trace, in: header, description: "Note: shown in the logs.", schema: { type: string, format: uuid } }
+  /orders:
+    post:
+      tags: [orders]
+      summary: Create order
+      description: Takes the stock right away.
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Order' }
+  /photos:
+    post:
+      tags: [products]
+      summary: Add photo
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: { type: string, format: binary, description: PNG or JPEG. }
+                caption: { type: string, description: Shown below it. }
+components:
+  schemas:
+    Sort: { type: string, enum: [price, name] }
+    Order:
+      type: object
+      required: [lines]
+      properties:
+        id: { type: integer, readOnly: true }
+        lines:
+          type: array
+          description: What to order.
+          items:
+            type: object
+            required: [sku]
+            properties:
+              sku: { type: string, description: 'The product, as `a|b`.' }
+              quantity: { type: integer, description: "How many.\nAt least 1." }
+        note: { type: [string, 'null'] }
+        parent: { $ref: '#/components/schemas/Order' }
+"#;
+
+fn read(text: &str) -> import::Import {
+    import::read(text, &import::Options::default()).unwrap()
+}
+
+fn find<'a>(requests: impl IntoIterator<Item = &'a Request>, name: &str) -> Request {
+    let request = requests.into_iter().find(|r| r.name == name);
+    Request {
+        seq: None,
+        ..request.unwrap().clone()
+    }
+}
+
+fn full(description: &str, kind: &str, required: bool) -> About {
+    About {
+        description: description.to_owned(),
+        kind: kind.to_owned(),
+        required,
+    }
+}
+
+const ORDER_DOCS: &str = "Takes the stock right away.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `lines` | array of object, required | What to order. |
+| `lines[].sku` | string, required | The product, as `a\\|b`. |
+| `lines[].quantity` | integer | How many. At least 1. |
+| `note` | string |  |
+| `parent` | object |  |
+";
+
+#[test]
+fn an_api_description_says_what_parameters_and_fields_are_for() {
+    let import = read(API);
+    let get = find(import.requests(), "Get product");
+    assert_eq!(
+        get.path_params[0].about,
+        full("The product.", "integer", true)
+    );
+    let query: Vec<&About> = get.query.iter().map(|p| &p.about).collect();
+    assert_eq!(
+        query,
+        [
+            &full("What comes first. One of `price`, `name`.", "string", false),
+            &full("", "array of string", false),
+        ]
+    );
+    assert_eq!(
+        get.headers[0].about,
+        full("Note: shown in the logs.", "string (uuid)", false)
+    );
+    let order = find(import.requests(), "Create order");
+    assert_eq!(order.docs.as_deref(), Some(ORDER_DOCS));
+    let Body::Multipart(parts) = find(import.requests(), "Add photo").body else {
+        panic!()
+    };
+    assert_eq!(parts[0].about, full("PNG or JPEG.", "file", true));
+    assert_eq!(parts[1].about, full("Shown below it.", "string", false));
+}
+
+/// A new collection made from [`API`].
+fn imported(dir: &Path, format: Format, text: &str) -> Collection {
+    let root = dir.join("shop");
+    let store = MemoryStore::new();
+    Collection::create(&root, "Shop", format).unwrap();
+    Collection::open(&root)
+        .unwrap()
+        .add_import(
+            Path::new(""),
+            &read(text),
+            ImportSettings::Collection,
+            &store,
+        )
+        .unwrap();
+    Collection::open(&root).unwrap()
+}
+
+#[test]
+fn an_exported_description_reads_back_the_same_from_every_format() {
+    let want = read(API);
+    for format in [Format::Butter, Format::Bru, Format::OpenCollection] {
+        let dir = tempfile::tempdir().unwrap();
+        let collection = imported(dir.path(), format, API);
+        let exported = export::export(
+            &collection,
+            None,
+            &export::Options::new(export::Format::OpenApi),
+            &MemoryStore::new(),
+        )
+        .unwrap();
+        // The table goes back into the body's schema.
+        assert!(!exported.text.contains("| Field |"), "{}", exported.text);
+        assert!(
+            exported
+                .text
+                .contains("description: Takes the stock right away.\n"),
+            "{}",
+            exported.text
+        );
+        let back = read(&exported.text);
+        for request in want.requests() {
+            let request = find([request], &request.name);
+            let got = find(back.requests(), &request.name);
+            assert_eq!(got, request, "{format:?}\n{}", exported.text);
+        }
+    }
+}
+
+#[test]
+fn importing_again_fills_in_descriptions_and_keeps_the_user_s() {
+    // As an import made before descriptions were kept, or an API that had
+    // none then.
+    let bare: String = API
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("description: What comes first"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("description: The product., ", "");
+    for format in [Format::Butter, Format::Bru, Format::OpenCollection] {
+        let dir = tempfile::tempdir().unwrap();
+        let collection = imported(dir.path(), format, &bare);
+        let path = |collection: &Collection, name: &str| {
+            let requests = collection.requests();
+            let (_, entry) = requests
+                .iter()
+                .find(|(_, e)| e.request.name == name)
+                .unwrap();
+            collection.root.join(&entry.path)
+        };
+        let edit = |name: &str, change: &dyn Fn(&mut Request)| {
+            let mut file = RequestFile::open(path(&collection, name)).unwrap();
+            let mut request = file.request();
+            change(&mut request);
+            file.set_request(&request);
+            file.save().unwrap();
+        };
+        edit("Get product", &|r| {
+            r.path_params[0].about = about("Mine");
+            r.path_params[0].value = "8".into();
+            r.query[0].about = About::default();
+        });
+        edit("Create order", &|r| {
+            r.docs = Some("Takes the stock right away.\n".into());
+        });
+        let update = |text: &str| {
+            let collection = Collection::open(&collection.root).unwrap();
+            let store = MemoryStore::new();
+            collection
+                .add_import(Path::new(""), &read(text), ImportSettings::Folder, &store)
+                .unwrap()
+                .sync
+                .unwrap()
+        };
+        let synced = update(API);
+        assert_eq!(synced.described, 2, "{format:?}");
+        assert_eq!(synced.news(), "descriptions added to 2 requests");
+        let now = Collection::open(&collection.root).unwrap();
+        let requests: Vec<Request> = now
+            .requests()
+            .iter()
+            .map(|(_, e)| e.request.clone())
+            .collect();
+        let get = find(&requests, "Get product");
+        assert_eq!(get.path_params[0].about, about("Mine"));
+        assert_eq!(get.path_params[0].value, "8");
+        assert!(
+            get.query[0]
+                .about
+                .description
+                .starts_with("What comes first.")
+        );
+        let order = find(&requests, "Create order");
+        assert_eq!(order.docs.as_deref(), Some(ORDER_DOCS));
+        // Nothing left to add, and docs written by hand stay.
+        assert_eq!(update(API).news(), "nothing new");
+        edit("Create order", &|r| r.docs = Some("Mine\n".into()));
+        assert_eq!(update(API).described, 0);
+    }
+}
+
+#[test]
+fn a_type_is_read_back_from_text_only_when_it_is_one() {
+    for text in [
+        "Integer, required. Most.",
+        "String or array of integer.",
+        "Required.",
+    ] {
+        let about = About::from_text(text);
+        assert!(!about.kind.is_empty() || about.required, "{text}");
+        assert_eq!(about.as_text(), text);
+    }
+    for text in [
+        "integer. Most",
+        "Words. More",
+        "Integer",
+        "",
+        "String (a b). x",
+        ".",
+    ] {
+        assert_eq!(About::from_text(text), about(text));
+    }
+}
+
+#[test]
+fn form_fields_an_example_leaves_out_are_there_turned_off() {
+    let example = "            example: { caption: Front }\n            schema:\n              type: object\n              required: [image]";
+    let text = API.replace(
+        "            schema:\n              type: object\n              required: [image]",
+        example,
+    );
+    let text = text.replace(
+        "image: {",
+        "album: { type: integer }\n                image: {",
+    );
+    let Body::Multipart(parts) = find(read(&text).requests(), "Add photo").body else {
+        panic!()
+    };
+    let parts: Vec<(&str, bool)> = parts.iter().map(|p| (p.name.as_str(), p.enabled)).collect();
+    assert_eq!(
+        parts,
+        [("album", false), ("image", true), ("caption", true)]
+    );
 }

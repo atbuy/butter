@@ -191,10 +191,7 @@ impl Reader {
     }
 
     fn about(&mut self, item: &Node) -> About {
-        About {
-            description: self.docs(item.get("description")).unwrap_or_default(),
-            ..About::default()
-        }
+        About::from_text(&self.docs(item.get("description")).unwrap_or_default())
     }
 
     /// Text that is either a string or `{content: …}`, as docs are.
@@ -451,6 +448,7 @@ pub(super) fn body(reader: &mut Reader, node: Option<&Node>, kind: RequestKind) 
                         enabled: !reader
                             .flag(part.get("disabled"), "disabled")
                             .unwrap_or(false),
+                        about: reader.about(part),
                     }
                 })
                 .collect(),
@@ -753,8 +751,8 @@ pub(super) fn push(entries: &mut Vec<(String, Value)>, key: &str, value: Value) 
     entries.push((key.to_owned(), value));
 }
 
-fn push_about(entries: &mut Vec<(String, Value)>, pair: &KeyValue) {
-    let text = pair.about.as_text();
+fn push_about(entries: &mut Vec<(String, Value)>, about: &About) {
+    let text = about.as_text();
     if !text.is_empty() {
         push(entries, "description", s(&text));
     }
@@ -770,7 +768,7 @@ pub(super) fn pairs_value(pairs: &[KeyValue]) -> Value {
                     ("name".to_owned(), s(&p.name)),
                     ("value".to_owned(), s(&p.value)),
                 ];
-                push_about(&mut e, p);
+                push_about(&mut e, &p.about);
                 if !p.enabled {
                     push(&mut e, "disabled", Value::Bool(true));
                 }
@@ -820,7 +818,7 @@ fn actions_value(captures: &[KeyValue]) -> Value {
                         Value::map([("name", s(name)), ("scope", s(scope))]),
                     ),
                 ];
-                push_about(&mut e, c);
+                push_about(&mut e, &c.about);
                 if !c.enabled {
                     push(&mut e, "disabled", Value::Bool(true));
                 }
@@ -849,7 +847,7 @@ fn assertions_value(assertions: &[KeyValue]) -> Value {
                 if !UNARY_OPERATORS.contains(&operator) {
                     push(&mut e, "value", s(value));
                 }
-                push_about(&mut e, a);
+                push_about(&mut e, &a.about);
                 if !a.enabled {
                     push(&mut e, "disabled", Value::Bool(true));
                 }
@@ -901,6 +899,7 @@ pub(super) fn body_value(body: &Body) -> Option<Value> {
                             ("type".to_owned(), s(kind)),
                             ("value".to_owned(), value),
                         ];
+                        push_about(&mut e, &p.about);
                         if let Some(ct) = &p.content_type {
                             push(&mut e, "contentType", s(ct));
                         }
@@ -1131,7 +1130,7 @@ pub(super) fn params_value(query: &[KeyValue], path: &[KeyValue]) -> Option<Valu
                     ("value".to_owned(), s(&p.value)),
                     ("type".to_owned(), s(kind)),
                 ];
-                push_about(&mut e, p);
+                push_about(&mut e, &p.about);
                 if !p.enabled {
                     push(&mut e, "disabled", Value::Bool(true));
                 }

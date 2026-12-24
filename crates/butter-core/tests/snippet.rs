@@ -4,7 +4,7 @@ use std::path::Path;
 
 use butter_core::collection::Collection;
 use butter_core::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, FormPart, KeyValue, Method, PartValue, Request,
+    About, ApiKeyPlacement, Auth, Body, BodyFile, FormPart, KeyValue, Method, PartValue, Request,
 };
 use butter_core::prepare::Context;
 use butter_core::secrets::{MemoryStore, SecretStore};
@@ -182,12 +182,14 @@ fn upload() -> Request {
                 value: PartValue::Text("@not-a-file".into()),
                 content_type: None,
                 enabled: true,
+                about: About::default(),
             },
             FormPart {
                 name: "picture".into(),
                 value: PartValue::Files(vec!["img/cat.png".into()]),
                 content_type: Some("image/png".into()),
                 enabled: true,
+                about: About::default(),
             },
         ]),
         auth: Auth::Inherit,

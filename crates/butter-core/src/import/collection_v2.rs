@@ -13,7 +13,7 @@ use super::convert::{self, pair, place};
 use super::structured::Value;
 use super::{Import, ImportError, Item, Level, Report, Source};
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, ContentKind, Defaults, Environment, Example,
+    About, ApiKeyPlacement, Auth, Body, BodyFile, ContentKind, Defaults, Environment, Example,
     ExampleRequest, ExampleResponse, FormPart, KeyValue, PartValue, Request, Variable,
 };
 
@@ -352,6 +352,7 @@ impl Reader {
                 value,
                 content_type,
                 enabled: !part.is_true("disabled"),
+                about: About::default(),
             });
         }
         parts

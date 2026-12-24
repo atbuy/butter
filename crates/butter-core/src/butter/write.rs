@@ -411,6 +411,7 @@ fn part_entry(part: &FormPart) -> Vec<(&'static str, String)> {
     if let Some(content_type) = &part.content_type {
         fields.push(("content_type", basic(content_type)));
     }
+    about(&mut fields, &part.about);
     entry(&fields, part.enabled)
 }
 

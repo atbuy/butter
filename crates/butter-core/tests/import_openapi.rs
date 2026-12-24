@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use butter_core::collection::{Collection, Format, ImportSettings, Node};
 use butter_core::import::{self, Import, ImportError, Item, Level, Options, Source};
 use butter_core::model::{
-    ApiKeyPlacement, Auth, Body, Environment, FormPart, KeyValue, Method, PartValue, Request,
-    Variable,
+    About, ApiKeyPlacement, Auth, Body, Environment, FormPart, KeyValue, Method, PartValue,
+    Request, Variable,
 };
 use butter_core::secrets::MemoryStore;
 
@@ -31,6 +31,18 @@ fn read(name: &str) -> Import {
 
 fn kv(name: &str, value: &str) -> KeyValue {
     KeyValue::new(name, value)
+}
+
+/// `pair` with what the description says of it.
+fn of(pair: KeyValue, kind: &str, required: bool, description: &str) -> KeyValue {
+    KeyValue {
+        about: About {
+            description: description.to_owned(),
+            kind: kind.to_owned(),
+            required,
+        },
+        ..pair
+    }
 }
 
 fn off(name: &str, value: &str) -> KeyValue {
@@ -156,7 +168,16 @@ fn openapi_3_1_requests_field_by_field() {
             method: Some(Method::Get),
             url: "{{baseUrl}}/orders?status=open".into(),
             // Optional parameters are there, turned off.
-            query: vec![kv("status", "open"), off("limit", "20"), off("tags", "a,b")],
+            query: vec![
+                of(
+                    kv("status", "open"),
+                    "string",
+                    true,
+                    "One of `open`, `shipped`."
+                ),
+                of(off("limit", "20"), "integer", false, ""),
+                of(off("tags", "a,b"), "array of string", false, ""),
+            ],
             auth: Auth::Inherit,
             docs: Some("Newest first.\n".into()),
             ..Request::default()
@@ -168,13 +189,22 @@ fn openapi_3_1_requests_field_by_field() {
             name: "Create an order".into(),
             method: Some(Method::Post),
             url: "{{baseUrl}}/orders".into(),
-            headers: vec![kv("X-Trace", "on")],
+            headers: vec![of(kv("X-Trace", "on"), "string", true, "")],
             // Made from the schema: no read-only id, allOf parts merged.
             body: Body::Json(
                 "{\n  \"items\": [\n    {\n      \"sku\": \"SKU-1\",\n      \"quantity\": 0\n    }\n  ],\n  \"note\": \"string\",\n  \"placed\": \"2026-01-01T00:00:00Z\"\n}"
                     .into()
             ),
             auth: Auth::Inherit,
+            docs: Some(
+                "| Field | Type | Description |\n| --- | --- | --- |\n\
+                 | `items` | array of object, required |  |\n\
+                 | `items[].sku` | string |  |\n\
+                 | `items[].quantity` | integer |  |\n\
+                 | `note` | string |  |\n\
+                 | `placed` | string (date-time) |  |\n"
+                    .into()
+            ),
             ..Request::default()
         }
     );
@@ -184,7 +214,7 @@ fn openapi_3_1_requests_field_by_field() {
             name: "Get a user".into(),
             method: Some(Method::Get),
             url: "{{baseUrl}}/users/:userId".into(),
-            path_params: vec![kv("userId", "42")],
+            path_params: vec![of(kv("userId", "42"), "integer", true, "")],
             headers: vec![kv("Cookie", "session=abc")],
             // `security: []`: no auth for this one.
             auth: Auth::None,
@@ -197,7 +227,7 @@ fn openapi_3_1_requests_field_by_field() {
             name: "Update a user".into(),
             method: Some(Method::Patch),
             url: "{{baseUrl}}/users/:userId".into(),
-            path_params: vec![kv("userId", "42")],
+            path_params: vec![of(kv("userId", "42"), "integer", true, "")],
             headers: vec![kv("Content-Type", "application/merge-patch+json")],
             body: Body::Json("{\n  \"name\": \"Ada\"\n}".into()),
             auth: Auth::ApiKey {
@@ -216,13 +246,15 @@ fn openapi_3_1_requests_field_by_field() {
                 name: "caption".into(),
                 value: PartValue::Text("Me".into()),
                 content_type: None,
-                enabled: true
+                enabled: true,
+                about: About::default(),
             },
             FormPart {
                 name: "image".into(),
                 value: PartValue::Files(vec![]),
                 content_type: None,
-                enabled: true
+                enabled: true,
+                about: of(kv("", ""), "file", false, "").about,
             },
         ])
     );
@@ -236,7 +268,10 @@ fn openapi_3_1_other_bodies_auth_and_report() {
     let login = request(&import, "login", "Log in");
     assert_eq!(
         login.body,
-        Body::Form(vec![kv("user", "ada"), kv("remember", "false")])
+        Body::Form(vec![
+            kv("user", "ada"),
+            of(kv("remember", "false"), "boolean", false, "")
+        ])
     );
     assert_eq!(
         login.auth,
@@ -279,7 +314,7 @@ fn openapi_3_0_refs_loops_and_relative_servers() {
         Body::Json("{\n  \"name\": \"Rex\"\n}".into())
     );
     let owner = request(&import, "pets", "GET /pets/{petId}/owner");
-    assert_eq!(owner.path_params, [kv("petId", "")]);
+    assert_eq!(owner.path_params, [of(kv("petId", ""), "string", true, "")]);
     assert_eq!(
         import.environments,
         [Environment {
@@ -318,8 +353,8 @@ fn swagger_2_0() {
             name: "Get an item".into(),
             method: Some(Method::Get),
             url: "{{baseUrl}}/items/:id".into(),
-            query: vec![off("expand", "false")],
-            path_params: vec![kv("id", "7")],
+            query: vec![of(off("expand", "false"), "boolean", false, "")],
+            path_params: vec![of(kv("id", "7"), "integer", true, "")],
             auth: Auth::Inherit,
             ..Request::default()
         }
@@ -343,19 +378,24 @@ fn swagger_2_0() {
                 name: "title".into(),
                 value: PartValue::Text("Front".into()),
                 content_type: None,
-                enabled: true
+                enabled: true,
+                about: About::default(),
             },
             FormPart {
                 name: "file".into(),
                 value: PartValue::Files(vec![]),
                 content_type: None,
-                enabled: true
+                enabled: true,
+                about: of(kv("", ""), "file", true, "").about,
             },
         ])
     );
     assert_eq!(
         request(&import, "search", "Search").body,
-        Body::Form(vec![kv("q", "lamp"), off("page", "")])
+        Body::Form(vec![
+            of(kv("q", "lamp"), "string", true, ""),
+            of(off("page", ""), "integer", false, "")
+        ])
     );
     let names: Vec<&str> = import
         .environments

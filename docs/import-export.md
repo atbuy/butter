@@ -24,6 +24,10 @@ Import a newer version of an API description into the same collection to add its
 
 Example responses come along. From an API description, each response of an operation becomes an example of its request. When the description gives no example body, Butter makes one from the schema and says so in the example's description. A newer version adds examples for responses that had none and leaves yours alone.
 
+### Descriptions
+
+What an API description says about parameters, headers and form fields is kept with each of them: the description, the type and whether it is required. The fields of a JSON or XML body become a table in the request's docs. A newer version fills in descriptions that are empty and leaves yours alone. Exporting to OpenAPI writes them all back.
+
 ## Export
 
 ```sh

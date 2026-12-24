@@ -14,7 +14,7 @@ use base64::Engine as _;
 use super::shell::{self, Dialect, Word};
 use super::{Import, ImportError, Item, Level, Report, Source, request_name};
 use crate::model::{
-    Auth, Body, BodyFile, FormPart, KeyValue, Method, PartValue, Request, RequestKind,
+    About, Auth, Body, BodyFile, FormPart, KeyValue, Method, PartValue, Request, RequestKind,
 };
 use crate::url_params;
 
@@ -1041,6 +1041,7 @@ fn multipart(form: &[(String, bool)], notes: &mut Vec<(Level, String)>) -> Body 
                 value: PartValue::Text(value.to_owned()),
                 content_type: None,
                 enabled: true,
+                about: About::default(),
             });
             continue;
         }
@@ -1077,6 +1078,7 @@ fn multipart(form: &[(String, bool)], notes: &mut Vec<(Level, String)>) -> Body 
             value,
             content_type,
             enabled: true,
+            about: About::default(),
         });
     }
     Body::Multipart(parts)

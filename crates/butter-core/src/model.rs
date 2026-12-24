@@ -31,27 +31,91 @@ impl About {
         *self == Self::default()
     }
 
+    /// Its type and whether it is required, in words: `integer, required`.
+    pub fn facts(&self) -> String {
+        match (self.kind.as_str(), self.required) {
+            (kind, false) => kind.to_owned(),
+            ("", true) => "required".to_owned(),
+            (kind, true) => format!("{kind}, required"),
+        }
+    }
+
+    /// Reads [`About::facts`], when the type is one Butter writes.
+    pub(crate) fn from_facts(facts: &str) -> Option<Self> {
+        let (kind, required) = match facts.strip_suffix("required") {
+            Some("") => ("", true),
+            Some(kind) => (kind.strip_suffix(", ")?, true),
+            None => (facts, false),
+        };
+        (kind.is_empty() || is_kind(kind)).then(|| Self {
+            description: String::new(),
+            kind: kind.to_owned(),
+            required,
+        })
+    }
+
     /// All of it as one text, for files with room only for a description:
     /// `Integer, required. The most to return.`
     pub fn as_text(&self) -> String {
-        let facts = match (self.kind.as_str(), self.required) {
-            ("", false) => return self.description.clone(),
-            ("", true) => "Required.".to_owned(),
-            (kind, required) => {
-                let mut chars = kind.chars();
-                let first = chars
-                    .next()
-                    .map_or_default(|c| c.to_uppercase().to_string());
-                let required = if required { ", required" } else { "" };
-                format!("{first}{}{required}.", chars.as_str())
-            }
+        let facts = self.facts();
+        let mut chars = facts.chars();
+        let Some(first) = chars.next() else {
+            return self.description.clone();
         };
+        let facts = format!("{}{}.", first.to_uppercase(), chars.as_str());
         if self.description.is_empty() {
             facts
         } else {
             format!("{facts} {}", self.description)
         }
     }
+
+    /// Reads [`About::as_text`]. Text that doesn't start that way is all
+    /// description.
+    pub fn from_text(text: &str) -> Self {
+        let (facts, description) = match text.split_once(". ") {
+            Some(parts) => parts,
+            None => (text.strip_suffix('.').unwrap_or_default(), ""),
+        };
+        let mut chars = facts.chars();
+        let facts = chars
+            .next()
+            .map_or_default(|c| format!("{}{}", c.to_lowercase(), chars.as_str()));
+        Self::from_facts(&facts)
+            .map(|about| Self {
+                description: description.to_owned(),
+                ..about
+            })
+            .filter(|about| about.as_text() == text)
+            .unwrap_or_else(|| Self {
+                description: text.to_owned(),
+                ..Self::default()
+            })
+    }
+}
+
+/// Whether `kind` is a type as API descriptions name them, such as
+/// `integer`, `string (date-time)`, `array of string` or `string or integer`.
+fn is_kind(kind: &str) -> bool {
+    kind.split(" or ").all(|mut kind| {
+        while let Some(item) = kind.strip_prefix("array of ") {
+            kind = item;
+        }
+        let (kind, format) = match kind.split_once(" (") {
+            Some((kind, format)) => (kind, format.strip_suffix(')')),
+            None => (kind, Some("x")),
+        };
+        let plain = |f: &str| {
+            !f.is_empty()
+                && f.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        };
+        format.is_some_and(plain)
+            && matches!(
+                kind,
+                "string" | "integer" | "number" | "boolean" | "object" | "array" | "file"
+            )
+    })
 }
 
 impl KeyValue {
@@ -209,6 +273,7 @@ pub struct FormPart {
     /// The `Content-Type` of this part, when set explicitly.
     pub content_type: Option<String>,
     pub enabled: bool,
+    pub about: About,
 }
 
 /// A file that can be sent as the whole body.
@@ -351,6 +416,15 @@ impl ExampleRequest {
             headers: bare(&request.headers),
             body: match &request.body {
                 Body::Form(fields) => Body::Form(bare(fields)),
+                Body::Multipart(parts) => Body::Multipart(
+                    parts
+                        .iter()
+                        .map(|p| FormPart {
+                            about: About::default(),
+                            ..p.clone()
+                        })
+                        .collect(),
+                ),
                 body => body.clone(),
             },
         }

@@ -289,16 +289,7 @@ fn report_of<'a>(imported: &'a Import, added: &'a Added) -> &'a Report {
 
 fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import, added: &Added) {
     if let Some(synced) = &added.sync {
-        let new = if synced.added == 0 {
-            "nothing new".to_owned()
-        } else {
-            format!("{} added", plural(synced.added, "request", "requests"))
-        };
-        let new = match synced.examples {
-            0 => new,
-            n if synced.added == 0 => format!("{} added", plural(n, "example", "examples")),
-            n => format!("{new} and {}", plural(n, "example", "examples")),
-        };
+        let new = synced.news();
         let mut there = format!(
             "{} already there",
             plural(synced.unchanged + synced.review, "request", "requests")
@@ -491,6 +482,7 @@ fn print_json(args: &ImportArgs, destination: &Destination, imported: &Import, a
             "unchanged": s.unchanged,
             "review": s.review,
             "examples": s.examples,
+            "described": s.described,
         })),
         "complete": report.is_complete(),
         "notes": notes,

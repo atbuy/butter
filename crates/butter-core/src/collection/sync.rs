@@ -4,7 +4,8 @@
 //! Requests are matched to operations by method and path shape
 //! ([`operation_key`]). Operations with no request yet are added, in the
 //! folder of their tag when it is there. Requests are never rewritten: the
-//! user's edits stay. Those whose operation gained parameters, body fields
+//! user's edits stay, and only descriptions and examples they lack are
+//! added. Those whose operation gained parameters, body fields
 //! or another body type are listed for review, as are requests whose
 //! operation is gone.
 
@@ -15,8 +16,9 @@ use std::path::{Path, PathBuf};
 use super::add::{Added, Synced};
 use super::examples::misfit;
 use super::{Collection, EditError, FileError, Format, Node, RequestFile};
+use crate::body_fields;
 use crate::import::{Import, Item, Level, Report, operation_key};
-use crate::model::{Body, Request};
+use crate::model::{Body, KeyValue, Request};
 use crate::secrets::SecretStore;
 
 /// A request already in the collection.
@@ -123,15 +125,50 @@ impl Collection {
             added.unstored.extend(unstored);
         }
         added.examples_left_out.extend(self.misfits(&import.items));
+        let described = self.add_descriptions(&incoming, &existing, &mut report);
         let examples = self.add_new_examples(&import.items, &existing, &mut report);
         added.sync = Some(Synced {
             added: added_places.len(),
             examples,
+            described,
             unchanged,
             review,
             report,
         });
         Ok(Some(added))
+    }
+
+    /// Fills in what requests already there don't say about their
+    /// parameters, and their docs when empty. What they say stays.
+    fn add_descriptions(
+        &self,
+        incoming: &[(Option<&str>, &Request)],
+        existing: &HashMap<String, Existing<'_>>,
+        report: &mut Report,
+    ) -> usize {
+        let mut count = 0;
+        for (_, request) in incoming {
+            let Some(current) = existing.get(&key(request)) else {
+                continue;
+            };
+            let Some(described) = described(current.request, request) else {
+                continue;
+            };
+            let save = || {
+                let mut file = RequestFile::open(self.root.join(current.path))?;
+                file.set_request(&described);
+                file.save()
+            };
+            match save() {
+                Ok(()) => count += 1,
+                Err(err) => report.add(
+                    Level::Skipped,
+                    format!("Descriptions couldn't be added to it: {err}."),
+                    &current.place,
+                ),
+            }
+        }
+        count
     }
 
     /// Gives requests already there the examples of responses they have no
@@ -311,6 +348,43 @@ fn incoming(items: &[Item]) -> Vec<(Option<&str>, &Request)> {
         }
     }
     out
+}
+
+/// `current` with the descriptions it lacks taken from `incoming`; `None`
+/// when it lacks none.
+fn described(current: &Request, incoming: &Request) -> Option<Request> {
+    let mut out = current.clone();
+    let fill = |to: &mut [KeyValue], from: &[KeyValue], any_case: bool| {
+        for pair in to.iter_mut().filter(|p| p.about.is_empty()) {
+            let same = |p: &&KeyValue| {
+                p.name == pair.name || any_case && p.name.eq_ignore_ascii_case(&pair.name)
+            };
+            if let Some(from) = from.iter().find(same) {
+                pair.about = from.about.clone();
+            }
+        }
+    };
+    fill(&mut out.path_params, &incoming.path_params, false);
+    fill(&mut out.query, &incoming.query, false);
+    fill(&mut out.headers, &incoming.headers, true);
+    match (&mut out.body, &incoming.body) {
+        (Body::Form(to), Body::Form(from)) => fill(to, from, false),
+        (Body::Multipart(to), Body::Multipart(from)) => {
+            for part in to.iter_mut().filter(|p| p.about.is_empty()) {
+                if let Some(from) = from.iter().find(|p| p.name == part.name) {
+                    part.about = from.about.clone();
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(docs) = &incoming.docs {
+        let now = out.docs.as_deref().unwrap_or_default();
+        if now.trim().is_empty() || body_fields::only_adds(now, docs) {
+            out.docs = Some(docs.clone());
+        }
+    }
+    (out != *current).then_some(out)
 }
 
 /// What the operation now has that the request doesn't, in words.

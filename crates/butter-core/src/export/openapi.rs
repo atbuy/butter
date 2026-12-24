@@ -11,12 +11,14 @@
 use std::collections::BTreeMap;
 
 use super::build::{arr, obj, push, s};
+use super::schema;
 use super::{Tree, place, script_text};
+use crate::body_fields;
 use crate::import::structured::Value;
 use crate::import::{Item, Level, Report};
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, ContentKind, Defaults, Environment, Example, FormPart, KeyValue,
-    Method, PartValue, Request,
+    About, ApiKeyPlacement, Auth, Body, ContentKind, Defaults, Environment, Example, FormPart,
+    KeyValue, Method, PartValue, Request,
 };
 
 pub(super) fn write(tree: &mut Tree, json: bool) -> String {
@@ -321,12 +323,8 @@ impl Writer {
             push(&mut op, "tags", arr(vec![s(tag)]));
         }
         push(&mut op, "summary", s(&request.name));
-        if let Some(docs) = request
-            .docs
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-        {
+        let (docs, body_schema) = docs_and_fields(request);
+        if !docs.is_empty() {
             push(&mut op, "description", s(docs));
         }
         if let Some(server) = server {
@@ -341,7 +339,7 @@ impl Writer {
         if !parameters.is_empty() {
             push(&mut op, "parameters", arr(parameters));
         }
-        if let Some(body) = self.body(&request.body, &headers, at) {
+        if let Some(body) = self.body(&request.body, body_schema, &headers, at) {
             push(&mut op, "requestBody", body);
         }
         if !examples.is_empty() {
@@ -540,7 +538,7 @@ impl Writer {
     ) -> Vec<Value> {
         let mut out: Vec<Value> = Vec::new();
         let mut seen: Vec<(String, &str)> = Vec::new();
-        let mut param = |name: &str, place: &'static str, value: &str, required: bool| {
+        let mut param = |name: &str, place: &'static str, value: &str, about: &About| {
             let key = if place == "header" {
                 name.to_ascii_lowercase()
             } else {
@@ -551,46 +549,49 @@ impl Writer {
             }
             seen.push((key, place));
             let mut p = obj(vec![("name", s(name)), ("in", s(place))]);
-            if required {
+            if !about.description.is_empty() {
+                push(&mut p, "description", s(&about.description));
+            }
+            if about.required || place == "path" {
                 push(&mut p, "required", Value::Bool(true));
             }
-            push(&mut p, "schema", obj(vec![("type", s("string"))]));
+            push(&mut p, "schema", schema::of_value(&about.kind));
             if !value.is_empty() {
-                push(&mut p, "example", s(value));
+                push(&mut p, "example", schema::example(value, &about.kind));
             }
             out.push(p);
         };
         let url = request.url.split(['?', '#']).next().unwrap_or_default();
         for segment in url.split('/') {
             if let Some(name) = segment.strip_prefix(':') {
-                let value = request
-                    .path_params
-                    .iter()
-                    .find(|p| p.name == name)
-                    .map_or("", |p| p.value.as_str());
-                param(name, "path", value, true);
+                match request.path_params.iter().find(|p| p.name == name) {
+                    Some(p) => param(name, "path", &p.value, &p.about),
+                    None => param(name, "path", "", &About::default()),
+                }
             }
         }
         for name in templated {
-            param(name, "path", "", true);
+            param(name, "path", "", &About::default());
         }
         for pair in &request.query {
-            param(&pair.name, "query", &pair.value, false);
+            param(&pair.name, "query", &pair.value, &pair.about);
         }
         let mut authorization = false;
-        for header in headers.iter().filter(|h| h.enabled) {
+        // One turned off is there when the API is known to take it.
+        for header in headers.iter().filter(|h| h.enabled || !h.about.is_empty()) {
             let name = header.name.to_ascii_lowercase();
             match name.as_str() {
                 "content-type" => {}
+                "accept" | "authorization" | "cookie" if !header.enabled => {}
                 "accept" => self.accept = true,
                 "authorization" => authorization = true,
                 "cookie" => {
                     for cookie in header.value.split(';') {
                         let (name, value) = cookie.split_once('=').unwrap_or((cookie, ""));
-                        param(name.trim(), "cookie", value.trim(), false);
+                        param(name.trim(), "cookie", value.trim(), &About::default());
                     }
                 }
-                _ => param(&header.name, "header", &header.value, false),
+                _ => param(&header.name, "header", &header.value, &header.about),
             }
         }
         if authorization {
@@ -603,7 +604,13 @@ impl Writer {
         out
     }
 
-    fn body(&mut self, body: &Body, headers: &[KeyValue], at: &str) -> Option<Value> {
+    fn body(
+        &mut self,
+        body: &Body,
+        schema: Option<Value>,
+        headers: &[KeyValue],
+        at: &str,
+    ) -> Option<Value> {
         let given = headers
             .iter()
             .rev()
@@ -633,10 +640,14 @@ impl Writer {
             Body::None => return None,
             Body::Json(text) => {
                 let example = self.json_example(text, at);
-                content(media("application/json"), None, Some(example))
+                content(media("application/json"), schema, Some(example))
             }
             Body::Text(text) => content(media("text/plain"), Some(string()), Some(s(text))),
-            Body::Xml(text) => content(media("application/xml"), Some(string()), Some(s(text))),
+            Body::Xml(text) => content(
+                media("application/xml"),
+                schema.or_else(|| Some(string())),
+                Some(s(text)),
+            ),
             Body::Sparql(text) => content(
                 media("application/sparql-query"),
                 Some(string()),
@@ -680,18 +691,9 @@ impl Writer {
                     "The file sent as the body is left out: the body is described as data of its type.",
                     at,
                 );
-                let media = chosen
-                    .content_type
-                    .clone()
-                    .unwrap_or_else(|| media("application/octet-stream"));
-                content(
-                    media,
-                    Some(obj(vec![
-                        ("type", s("string")),
-                        ("contentMediaType", s("application/octet-stream")),
-                    ])),
-                    None,
-                )
+                let given = chosen.content_type.clone();
+                let media = given.unwrap_or_else(|| media("application/octet-stream"));
+                content(media, Some(schema::of_value("file")), None)
             }
             Body::Unknown(mode) => {
                 self.report.add(
@@ -929,6 +931,19 @@ fn http(scheme: &str) -> Value {
     obj(vec![("type", s("http")), ("scheme", s(scheme))])
 }
 
+/// A request's docs, and the schema of its body when they have a table of
+/// its fields: the table goes back into the schema it came from.
+fn docs_and_fields(request: &Request) -> (String, Option<Value>) {
+    let docs = request.docs.as_deref().unwrap_or_default().trim();
+    if matches!(request.body, Body::Json(_) | Body::Xml(_))
+        && let Some((left, fields)) = body_fields::take(docs)
+        && let Some(schema) = schema::of_fields(&fields)
+    {
+        return (left, Some(schema));
+    }
+    (docs.to_owned(), None)
+}
+
 /// A form's schema and example: every field a string, files binary. Only
 /// turned-on fields are in the example.
 fn form(fields: &[KeyValue]) -> (Value, Value) {
@@ -938,28 +953,24 @@ fn form(fields: &[KeyValue]) -> (Value, Value) {
         if field.name.is_empty() || properties.iter().any(|(n, _)| *n == field.name) {
             continue;
         }
-        properties.push((field.name.clone(), obj(vec![("type", s("string"))])));
+        properties.push((
+            field.name.clone(),
+            schema::described(schema::of_value(&field.about.kind), &field.about),
+        ));
         if field.enabled {
-            example.push((field.name.clone(), s(&field.value)));
+            example.push((
+                field.name.clone(),
+                schema::example(&field.value, &field.about.kind),
+            ));
         }
     }
-    (
-        obj(vec![
-            ("type", s("object")),
-            ("properties", Value::Object(properties)),
-        ]),
-        Value::Object(example),
-    )
+    let required = fields.iter().filter(|f| f.about.required).map(|f| &f.name);
+    (schema::object(properties, required), Value::Object(example))
 }
 
 /// A multipart form's media entry (schema and example) and its encodings.
 fn multipart(parts: &[FormPart]) -> (Value, Vec<(String, Value)>) {
-    let binary = || {
-        obj(vec![
-            ("type", s("string")),
-            ("contentMediaType", s("application/octet-stream")),
-        ])
-    };
+    let binary = || schema::of_value("file");
     let mut properties: Vec<(String, Value)> = Vec::new();
     let mut example: Vec<(String, Value)> = Vec::new();
     let mut encoding: Vec<(String, Value)> = Vec::new();
@@ -970,16 +981,21 @@ fn multipart(parts: &[FormPart]) -> (Value, Vec<(String, Value)>) {
         let schema = match &part.value {
             PartValue::Text(value) => {
                 if part.enabled {
-                    example.push((part.name.clone(), s(value)));
+                    let value = schema::example(value, &part.about.kind);
+                    example.push((part.name.clone(), value));
                 }
-                obj(vec![("type", s("string"))])
+                match part.about.kind.as_str() {
+                    // It is text here, whatever the API takes.
+                    "file" => schema::of_value(""),
+                    kind => schema::of_value(kind),
+                }
             }
             PartValue::Files(files) if files.len() > 1 => {
                 obj(vec![("type", s("array")), ("items", binary())])
             }
             PartValue::Files(_) => binary(),
         };
-        properties.push((part.name.clone(), schema));
+        properties.push((part.name.clone(), schema::described(schema, &part.about)));
         if let Some(content_type) = &part.content_type {
             encoding.push((
                 part.name.clone(),
@@ -987,13 +1003,8 @@ fn multipart(parts: &[FormPart]) -> (Value, Vec<(String, Value)>) {
             ));
         }
     }
-    let mut entry = obj(vec![(
-        "schema",
-        obj(vec![
-            ("type", s("object")),
-            ("properties", Value::Object(properties)),
-        ]),
-    )]);
+    let required = parts.iter().filter(|p| p.about.required).map(|p| &p.name);
+    let mut entry = obj(vec![("schema", schema::object(properties, required))]);
     if !example.is_empty() {
         push(&mut entry, "example", Value::Object(example));
     }

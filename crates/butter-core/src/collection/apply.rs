@@ -21,7 +21,7 @@ use super::request_file::{Doc, RequestFile};
 use crate::bru::{Block, Document};
 use crate::butter::{self, TomlFile};
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, FormPart, KeyValue, PartValue, Request, RequestKind,
+    About, ApiKeyPlacement, Auth, Body, FormPart, KeyValue, PartValue, Request, RequestKind,
 };
 
 impl RequestFile {
@@ -271,7 +271,7 @@ pub(super) fn bru_body(doc: &mut Document, body: &Body) {
         Body::Form(fields) => sync_pairs(doc, "body:form-urlencoded", fields),
         Body::Multipart(parts) => {
             let pairs: Vec<KeyValue> = parts.iter().map(multipart_pair).collect();
-            sync_values(doc, "body:multipart-form", &pairs);
+            sync_pairs(doc, "body:multipart-form", &pairs);
         }
         Body::GraphQl { query, variables } => {
             sync_text(doc, "body:graphql", query);
@@ -286,6 +286,7 @@ pub(super) fn bru_body(doc: &mut Document, body: &Body) {
                         value: PartValue::Files(vec![f.path.clone()]),
                         content_type: f.content_type.clone(),
                         enabled: f.enabled,
+                        about: About::default(),
                     };
                     multipart_pair(&part)
                 })
@@ -314,6 +315,7 @@ fn multipart_pair(part: &FormPart) -> KeyValue {
     }
     KeyValue {
         enabled: part.enabled,
+        about: part.about.clone(),
         ..KeyValue::new(&part.name, value)
     }
 }
@@ -730,6 +732,7 @@ mod tests {
                     value: PartValue::Files(vec!["a.png".into(), "b.png".into()]),
                     content_type: Some("image/png".to_owned()),
                     enabled: true,
+                    about: About::default(),
                 }]);
                 r.auth = Auth::Inherit;
             });

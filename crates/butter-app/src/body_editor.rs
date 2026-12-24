@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use butter_core::model::{Body, BodyFile, FormPart, KeyValue, PartValue};
+use butter_core::model::{About, Body, BodyFile, FormPart, KeyValue, PartValue};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -377,6 +377,7 @@ impl BodyEditor {
                             value: PartValue::Files(vec![relative_to(&path, &root)]),
                             content_type: None,
                             enabled: true,
+                            about: About::default(),
                         });
                     }
                     let pairs: Vec<KeyValue> = parts.iter().map(part_to_pair).collect();
@@ -664,6 +665,7 @@ pub fn part_to_pair(part: &FormPart) -> KeyValue {
     };
     KeyValue {
         enabled: part.enabled,
+        about: part.about.clone(),
         ..KeyValue::new(&part.name, value)
     }
 }
@@ -692,6 +694,7 @@ pub fn pair_to_part(pair: &KeyValue, was: Option<&FormPart>) -> FormPart {
             .filter(|w| w.name == pair.name)
             .and_then(|w| w.content_type.clone()),
         enabled: pair.enabled,
+        about: pair.about.clone(),
     }
 }
 
@@ -707,12 +710,14 @@ mod tests {
                 value: PartValue::Files(vec!["a.png".into(), "b c.png".into()]),
                 content_type: Some("image/png".into()),
                 enabled: true,
+                about: About::default(),
             },
             FormPart {
                 name: "caption".into(),
                 value: PartValue::Text("hi".into()),
                 content_type: None,
                 enabled: false,
+                about: About::default(),
             },
         ];
         for part in &parts {

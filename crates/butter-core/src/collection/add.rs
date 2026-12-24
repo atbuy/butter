@@ -41,12 +41,39 @@ pub struct Synced {
     /// Examples added to requests already there, for responses they had no
     /// example of.
     pub examples: usize,
+    /// Requests already there that were given descriptions they lacked.
+    pub described: usize,
     /// Requests already there whose operation changed: listed in the
     /// report to review.
     pub review: usize,
     /// Requests to review, operations no longer described, and the
     /// import's own notes about what was added.
     pub report: Report,
+}
+
+impl Synced {
+    /// What the update brought: `2 requests and 1 example added`.
+    pub fn news(&self) -> String {
+        let count = |n: usize, one: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {one}s")),
+        };
+        let added = [
+            count(self.added, "request"),
+            count(self.examples, "example"),
+        ];
+        let added: Vec<String> = added.into_iter().flatten().collect();
+        let described = count(self.described, "request");
+        match (added.is_empty(), described) {
+            (true, None) => "nothing new".to_owned(),
+            (true, Some(to)) => format!("descriptions added to {to}"),
+            (false, None) => format!("{} added", added.join(" and ")),
+            (false, Some(to)) => {
+                format!("{} added, and descriptions to {to}", added.join(" and "))
+            }
+        }
+    }
 }
 
 /// Where an import's own settings go.

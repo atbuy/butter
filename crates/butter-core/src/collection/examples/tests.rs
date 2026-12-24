@@ -2,7 +2,7 @@ use std::fs;
 
 use super::*;
 use crate::collection::{Collection, Format};
-use crate::model::{Body, FormPart, Method, PartValue};
+use crate::model::{About, Body, FormPart, Method, PartValue};
 
 const BRU: &str = "\
 meta {
@@ -256,6 +256,7 @@ fn reads_bru_examples() {
             value: PartValue::Text("{\n\"sku\": \"A-1\"\n}".to_owned()),
             content_type: Some("application/json".to_owned()),
             enabled: true,
+            about: About::default(),
         }
     );
     assert_eq!(parts.len(), 2);
@@ -478,6 +479,7 @@ fn every_format_holds_the_same_examples() {
             value: PartValue::Text("{\n  \"a\": 1\n}".to_owned()),
             content_type: Some("application/json".to_owned()),
             enabled: true,
+            about: About::default(),
         }]));
         let mut all = Vec::new();
         for (i, body) in bodies.into_iter().enumerate() {

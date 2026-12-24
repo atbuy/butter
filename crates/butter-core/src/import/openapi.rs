@@ -18,9 +18,10 @@ use std::fmt::Write as _;
 use super::convert::{self, pair, place};
 use super::structured::Value;
 use super::{Import, ImportError, Item, Level, Report, Source};
+use crate::body_fields::{self, Field};
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, ContentKind, Defaults, Environment, Example, ExampleRequest,
-    ExampleResponse, FormPart, KeyValue, Method, PartValue, Request, Variable,
+    About, ApiKeyPlacement, Auth, Body, ContentKind, Defaults, Environment, Example,
+    ExampleRequest, ExampleResponse, FormPart, KeyValue, Method, PartValue, Request, Variable,
 };
 
 /// How deep a schema is followed when making an example from it.
@@ -119,6 +120,7 @@ pub(super) fn read(root: &Value, source: Source) -> Result<Import, ImportError> 
         report: Report::default(),
         credentials: Vec::new(),
         answering: false,
+        fields: Vec::new(),
     };
     let info = root.get("info");
     let title = info
@@ -165,6 +167,8 @@ struct Spec<'a> {
     credentials: Vec<String>,
     /// While responses are read: samples have what only the server sets.
     answering: bool,
+    /// The fields of the body of the operation being read.
+    fields: Vec<Field>,
 }
 
 impl<'a> Spec<'a> {
@@ -523,6 +527,7 @@ impl<'a> Spec<'a> {
         let mut query = Vec::new();
         let mut headers = Vec::new();
         let mut cookies = Vec::new();
+        let mut cookies_about = Vec::new();
         let mut form = Vec::new();
         let mut body_param = None;
         for param in &params {
@@ -531,33 +536,54 @@ impl<'a> Spec<'a> {
             match param.text("in").as_str() {
                 "path" => {
                     let value = self.param_value(param, at);
+                    let about = self.param_about(param, at);
                     if let Some(p) = path_params.iter_mut().find(|p| p.name == name) {
                         p.value = value;
+                        p.about = about;
                     }
                 }
-                "query" => query.push(pair(&name, self.param_value(param, at), !required)),
+                "query" => query.push(KeyValue {
+                    about: self.param_about(param, at),
+                    ..pair(&name, self.param_value(param, at), !required)
+                }),
                 "header" => {
                     // Set by Butter, from the body and the auth.
                     let set_by_butter = ["accept", "content-type", "authorization"]
                         .contains(&name.to_ascii_lowercase().as_str());
                     if !set_by_butter {
-                        headers.push(pair(&name, self.param_value(param, at), !required));
+                        headers.push(KeyValue {
+                            about: self.param_about(param, at),
+                            ..pair(&name, self.param_value(param, at), !required)
+                        });
                     }
                 }
-                "cookie" => cookies.push(format!("{name}={}", self.param_value(param, at))),
+                "cookie" => {
+                    cookies.push(format!("{name}={}", self.param_value(param, at)));
+                    let about = self.param_about(param, at).as_text();
+                    if !about.is_empty() {
+                        cookies_about.push(format!("{name}: {about}"));
+                    }
+                }
                 "body" => body_param = Some(*param),
                 "formData" => form.push(*param),
                 _ => {}
             }
         }
         if !cookies.is_empty() {
-            headers.push(pair("Cookie", cookies.join("; "), false));
+            headers.push(KeyValue {
+                about: About {
+                    description: cookies_about.join("\n"),
+                    ..About::default()
+                },
+                ..pair("Cookie", cookies.join("; "), false)
+            });
             self.report.add(
                 Level::Changed,
                 "Cookie parameters are sent in a Cookie header.",
                 at,
             );
         }
+        self.fields.clear();
         let body = if self.swagger {
             self.swagger_body(op, body_param, &form, &mut headers, at)
         } else {
@@ -580,6 +606,7 @@ impl<'a> Spec<'a> {
         if op.is_true("deprecated") {
             docs = format!("Deprecated.\n\n{docs}");
         }
+        docs = body_fields::add(docs.trim(), &self.fields);
         let mut request = Request {
             name,
             method: Some(method),
@@ -639,6 +666,245 @@ impl<'a> Spec<'a> {
             })
             .collect();
         (format!("{{{{baseUrl}}}}{}", segments.join("/")), params)
+    }
+
+    fn param_about(&mut self, param: &'a Value, at: &str) -> About {
+        let schema = if self.swagger {
+            param
+        } else {
+            match param.get("content").entries().first() {
+                Some((_, media)) => media.get("schema"),
+                None => param.get("schema"),
+            }
+        };
+        let mut about = self.about(schema, param.is_true("required"), at);
+        let own = param.text("description");
+        // A Swagger parameter is its own schema.
+        if !self.swagger && !own.trim().is_empty() {
+            let values = self.allowed(schema, 0, at);
+            about.description = described(&own, &values);
+        }
+        worth_saying(about)
+    }
+
+    /// What a schema says a value is for.
+    fn about(&mut self, schema: &'a Value, required: bool, at: &str) -> About {
+        let mut text = schema.text("description");
+        if text.trim().is_empty() {
+            text = self.resolve(schema, at).text("description");
+        }
+        let values = self.allowed(schema, 0, at);
+        About {
+            description: described(&text, &values),
+            kind: self.kind(schema, 0, at),
+            required,
+        }
+    }
+
+    /// The type of a schema's values in words, as [`About::kind`] has them.
+    /// Empty when it doesn't say.
+    fn kind(&mut self, schema: &'a Value, depth: usize, at: &str) -> String {
+        let schema = self.resolve(schema, at);
+        if depth > MAX_DEPTH || schema.is_null() {
+            return String::new();
+        }
+        if is_binary(schema) {
+            return "file".to_owned();
+        }
+        let mut kinds: Vec<String> = Vec::new();
+        let mut add = |kind: String| {
+            if !kind.is_empty() && kind != "null" && !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        };
+        let given = match schema.get("type") {
+            Value::Array(given) => given.iter().map(Value::as_text).collect(),
+            Value::Null => Vec::new(),
+            one => vec![one.as_text()],
+        };
+        for kind in given {
+            add(match kind.as_str() {
+                "array" => match self.kind(schema.get("items"), depth + 1, at) {
+                    // "array of a or b" would read as "(array of a) or b".
+                    item if item.is_empty() || item.contains(" or ") => kind,
+                    item => format!("array of {item}"),
+                },
+                "string" => match schema.text("format") {
+                    format
+                        if !format.is_empty()
+                            && format
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) =>
+                    {
+                        format!("string ({format})")
+                    }
+                    _ => kind,
+                },
+                "object" | "integer" | "number" | "boolean" | "null" => kind,
+                _ => String::new(),
+            });
+        }
+        if schema.get("type").is_null() {
+            for choice in ["oneOf", "anyOf"] {
+                for one in schema.array(choice) {
+                    let kind = self.kind(one, depth + 1, at);
+                    kind.split(" or ").for_each(|k| add(k.to_owned()));
+                }
+            }
+            if !schema.get("properties").is_null() {
+                add("object".to_owned());
+            }
+            for part in schema.array("allOf") {
+                if let Some(kind) = Some(self.kind(part, depth + 1, at)).filter(|k| !k.is_empty()) {
+                    add(kind);
+                    break;
+                }
+            }
+            if let Some(first) = schema.array("enum").iter().find(|v| !v.is_null()) {
+                add(match first {
+                    Value::String(_) => "string".to_owned(),
+                    Value::Bool(_) => "boolean".to_owned(),
+                    _ => String::new(),
+                });
+            }
+        }
+        kinds.join(" or ")
+    }
+
+    /// The only values a schema allows, or its list's items; empty when it
+    /// allows any.
+    fn allowed(&mut self, schema: &'a Value, depth: usize, at: &str) -> Vec<String> {
+        let schema = self.resolve(schema, at);
+        if depth > MAX_DEPTH || schema.is_null() {
+            return Vec::new();
+        }
+        if !schema.get("const").is_null() {
+            return vec![schema.text("const")];
+        }
+        let values = schema.array("enum");
+        if !values.is_empty() {
+            let values = values.iter().filter(|v| !v.is_null());
+            return values.map(Value::as_text).collect();
+        }
+        for choice in ["oneOf", "anyOf", "allOf"] {
+            let mut real = schema
+                .array(choice)
+                .iter()
+                .filter(|s| s.str("type") != Some("null"));
+            if let (Some(only), None) = (real.next(), real.next()) {
+                return self.allowed(only, depth + 1, at);
+            }
+        }
+        self.allowed(schema.get("items"), depth + 1, at)
+    }
+
+    /// The names of the properties an object schema requires.
+    fn required(&mut self, schema: &'a Value, depth: usize, at: &str) -> Vec<String> {
+        let schema = self.resolve(schema, at);
+        let names = schema.array("required").iter().map(Value::as_text);
+        let mut names: Vec<String> = names.collect();
+        if depth < MAX_DEPTH {
+            for part in schema.array("allOf") {
+                names.extend(self.required(part, depth + 1, at));
+            }
+        }
+        names
+    }
+
+    /// The fields of a form: those its schema has, then any others the
+    /// example gives. One the example leaves out is turned off, except a
+    /// file, which an example has no way to give.
+    fn form_values(&mut self, schema: &'a Value, example: &Value, at: &str) -> Vec<FormField> {
+        let required = self.required(schema, 0, at);
+        let mut out = Vec::new();
+        for (name, property) in self.properties_in(schema, &mut Vec::new(), at) {
+            let about = self.about(property, required.contains(&name), at);
+            let resolved = self.resolve(property, at);
+            if resolved.is_true("readOnly") {
+                continue;
+            }
+            let is_file = is_binary(resolved) || is_binary(self.resolve(resolved.get("items"), at));
+            let value = example.entries().iter().find(|(n, _)| *n == name);
+            out.push(FormField {
+                enabled: is_file || value.is_some(),
+                value: value.map_or_default(|(_, v)| form_text(v)),
+                about: worth_saying(about),
+                is_file,
+                name,
+            });
+        }
+        for (name, value) in example.entries() {
+            if !out.iter().any(|f| f.name == *name) {
+                out.push(FormField {
+                    name: name.clone(),
+                    value: form_text(value),
+                    enabled: true,
+                    about: About::default(),
+                    is_file: false,
+                });
+            }
+        }
+        out
+    }
+
+    /// Notes the fields of a body for the request's docs, nested ones after
+    /// the field they are in. A schema that holds itself stops at its first
+    /// repeat.
+    fn body_fields(
+        &mut self,
+        schema: &'a Value,
+        place: &str,
+        depth: usize,
+        stack: &mut Vec<&'a str>,
+        at: &str,
+    ) {
+        if let Some(target) = schema.str("$ref") {
+            if !stack.contains(&target) {
+                stack.push(target);
+                let resolved = self.resolve(schema, at);
+                self.body_fields(resolved, place, depth, stack, at);
+                stack.pop();
+            }
+            return;
+        }
+        if depth > MAX_DEPTH || schema.is_null() {
+            return;
+        }
+        for choice in ["oneOf", "anyOf"] {
+            let real = |s: &&Value| s.str("type") != Some("null");
+            if let Some(first) = schema.array(choice).iter().find(real) {
+                return self.body_fields(first, place, depth + 1, stack, at);
+            }
+        }
+        let items = schema.get("items");
+        if !items.is_null() {
+            return self.body_fields(items, &format!("{place}[]"), depth + 1, stack, at);
+        }
+        let required = self.required(schema, 0, at);
+        for (name, property) in self.properties_in(schema, stack, at) {
+            if self.resolve(property, at).is_true("readOnly") {
+                continue;
+            }
+            let path = if place.is_empty() {
+                name.clone()
+            } else {
+                format!("{place}.{name}")
+            };
+            let about = self.about(property, required.contains(&name), at);
+            self.fields.push(Field {
+                path: path.clone(),
+                about,
+            });
+            self.body_fields(property, &path, depth + 1, stack, at);
+        }
+    }
+
+    /// Notes the fields of a body of this media type, when they have no
+    /// place of their own in the request.
+    fn note_fields(&mut self, media: &str, schema: &'a Value, at: &str) {
+        if !matches!(rank(media), 2 | 3) {
+            self.body_fields(schema, "", 0, &mut Vec::new(), at);
+        }
     }
 
     /// A parameter's example, default or first allowed value, as text.
@@ -850,6 +1116,7 @@ impl<'a> Spec<'a> {
         let raw = spec.get("schema");
         let schema = self.resolve(raw, at);
         let example = self.example_of(spec, raw, at);
+        self.note_fields(media, raw, at);
         self.body_of(media, schema, &example, headers, at)
     }
 
@@ -898,43 +1165,34 @@ impl<'a> Spec<'a> {
             return Body::Json(example.to_pretty_json());
         }
         if lower == "application/x-www-form-urlencoded" {
+            let given = self.form_values(schema, example, at);
             return Body::Form(
-                example
-                    .entries()
-                    .iter()
-                    .map(|(k, v)| pair(k, form_text(v), false))
+                given
+                    .into_iter()
+                    .map(|field| KeyValue {
+                        about: field.about,
+                        ..pair(field.name, field.value, !field.enabled)
+                    })
                     .collect(),
             );
         }
         if lower == "multipart/form-data" {
-            let properties = self.properties(schema, at);
-            let mut files = false;
-            let parts = example
-                .entries()
-                .iter()
-                .map(|(name, v)| {
-                    let property = properties
-                        .iter()
-                        .find(|(n, _)| n == name)
-                        .map_or(&NULL, |(_, p)| *p);
-                    let is_file = is_binary(property) || is_binary(property.get("items"));
-                    files |= is_file;
-                    FormPart {
-                        name: name.clone(),
-                        value: if is_file {
-                            PartValue::Files(Vec::new())
-                        } else {
-                            PartValue::Text(form_text(v))
-                        },
-                        content_type: None,
-                        enabled: true,
-                    }
-                })
-                .collect();
-            if files {
+            let given = self.form_values(schema, example, at);
+            if given.iter().any(|field| field.is_file) {
                 self.note_files(at);
             }
-            return Body::Multipart(parts);
+            let parts = given.into_iter().map(|field| FormPart {
+                name: field.name,
+                value: if field.is_file {
+                    PartValue::Files(Vec::new())
+                } else {
+                    PartValue::Text(field.value)
+                },
+                content_type: None,
+                enabled: field.enabled,
+                about: field.about,
+            });
+            return Body::Multipart(parts.collect());
         }
         let text = match example {
             Value::String(s) => s.clone(),
@@ -1008,6 +1266,7 @@ impl<'a> Spec<'a> {
                 .or_else(|| consumes.first())
                 .cloned()
                 .unwrap_or_else(|| "application/json".to_owned());
+            self.note_fields(&media, param.get("schema"), at);
             return self.body_of(&media, schema, &example, headers, at);
         }
         if form.is_empty() {
@@ -1029,6 +1288,7 @@ impl<'a> Spec<'a> {
                         },
                         content_type: None,
                         enabled: true,
+                        about: self.param_about(p, at),
                     }
                 })
                 .collect();
@@ -1039,8 +1299,9 @@ impl<'a> Spec<'a> {
         } else {
             Body::Form(
                 form.iter()
-                    .map(|p| {
-                        pair(
+                    .map(|p| KeyValue {
+                        about: self.param_about(p, at),
+                        ..pair(
                             p.text("name"),
                             self.param_value(p, at),
                             !p.is_true("required"),
@@ -1051,17 +1312,8 @@ impl<'a> Spec<'a> {
         }
     }
 
-    /// The properties of an object schema, `allOf` parts included, each
-    /// with its `$ref` followed.
-    fn properties(&mut self, schema: &'a Value, at: &str) -> Vec<(String, &'a Value)> {
-        let mut stack = Vec::new();
-        self.properties_in(schema, &mut stack, at)
-            .into_iter()
-            .map(|(name, property)| (name, self.resolve(property, at)))
-            .collect()
-    }
-
-    /// The properties as written, `$ref`s kept for [`Spec::sample_in`].
+    /// The properties of an object schema, `allOf` parts included, as
+    /// written: their `$ref`s are kept for [`Spec::sample_in`].
     fn properties_in(
         &mut self,
         schema: &'a Value,
@@ -1407,6 +1659,41 @@ fn is_binary(schema: &Value) -> bool {
     matches!(schema.text("format").as_str(), "binary" | "base64")
         || schema.str("contentEncoding").is_some()
         || schema.str("type") == Some("file")
+        || schema.str("contentMediaType") == Some("application/octet-stream")
+}
+
+/// A description, with the values allowed after it.
+fn described(text: &str, values: &[String]) -> String {
+    let list: Vec<String> = values.iter().map(|v| format!("`{v}`")).collect();
+    let values = match list.as_slice() {
+        [] => String::new(),
+        [only] => format!("Always {only}."),
+        list => format!("One of {}.", list.join(", ")),
+    };
+    let text = text.trim();
+    match (text.is_empty(), values.is_empty()) {
+        (true, _) => values,
+        (_, true) => text.to_owned(),
+        _ if text.ends_with(['.', '!', '?', ':']) => format!("{text} {values}"),
+        _ => format!("{text}. {values}"),
+    }
+}
+
+/// Nothing, for a value known only to be text: all of them are sent as text.
+fn worth_saying(about: About) -> About {
+    if about.kind == "string" && !about.required && about.description.is_empty() {
+        About::default()
+    } else {
+        about
+    }
+}
+
+struct FormField {
+    name: String,
+    value: String,
+    enabled: bool,
+    about: About,
+    is_file: bool,
 }
 
 /// A form field's value as text: scalars as they are, lists joined.

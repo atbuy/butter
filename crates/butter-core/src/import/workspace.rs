@@ -17,8 +17,8 @@ use super::convert::{self, pair, place};
 use super::structured::Value;
 use super::{Import, ImportError, Item, Level, Report, Source};
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, PartValue,
-    Request, Variable,
+    About, ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue,
+    PartValue, Request, Variable,
 };
 
 /// What a node of the tree is.
@@ -465,6 +465,7 @@ impl Reader {
                 value,
                 content_type: None,
                 enabled: !part.is_true("disabled"),
+                about: About::default(),
             });
         }
         parts

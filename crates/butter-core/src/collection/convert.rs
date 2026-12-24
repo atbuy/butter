@@ -775,6 +775,14 @@ impl Planner<'_> {
         );
     }
 
+    fn descriptions_lost(&mut self, what: &str, at: &str) {
+        self.report.add(
+            Level::Lost,
+            format!("Descriptions of {what} aren't carried over."),
+            at,
+        );
+    }
+
     fn unreadable(&mut self, at: &str) {
         self.report
             .add(Level::Lost, "The converted file couldn't be read back.", at);
@@ -873,6 +881,17 @@ impl Planner<'_> {
                 continue;
             }
             unknown.push(name.to_owned());
+        }
+        // Descriptions Butter keeps in the file but doesn't read.
+        let described = |block: &str| {
+            let dict = doc.block(block).and_then(|b| b.as_dict());
+            dict.is_some_and(|d| d.entries().any(|e| !e.description().is_empty()))
+        };
+        if kind == Kind::Environment && described("vars") {
+            self.descriptions_lost("environment variables", &at);
+        }
+        if used_body.contains(&"body:file") && described("body:file") {
+            self.descriptions_lost("body files", &at);
         }
         if !unused.is_empty() {
             self.report.add(
@@ -992,6 +1011,18 @@ impl Planner<'_> {
             ],
             Kind::Environment => &["name", "color", "variables"],
         };
+        // Descriptions Butter keeps in the file but doesn't read.
+        let described = |path: &[&str]| {
+            doc.get(path)
+                .is_some_and(|l| l.items().any(|i| i.get("description").is_some()))
+        };
+        if kind == Kind::Environment && described(&["variables"]) {
+            self.descriptions_lost("environment variables", &at);
+        }
+        let body = doc.get(&["http", "body", "type"] as &[&str]);
+        if body.and_then(|t| t.as_str()) == Some("file") && described(&["http", "body", "data"]) {
+            self.descriptions_lost("body files", &at);
+        }
         let mut unknown: Vec<String> = doc
             .root()
             .entries()
@@ -1254,14 +1285,11 @@ fn read_settings(format: Format, text: &str, kind: Kind) -> Option<Defaults> {
 }
 
 /// The fields of a request that differ, by the names a user knows them by.
-/// Writes a parameter's type and whether it is required into its
-/// description, as the formats that hold only that keep them.
+/// What a parameter is for, as formats with room only for a description
+/// keep it.
 fn hold(lists: &mut [&mut Vec<KeyValue>]) {
     for pair in lists.iter_mut().flat_map(|list| list.iter_mut()) {
-        pair.about = About {
-            description: pair.about.as_text(),
-            ..About::default()
-        };
+        pair.about = About::from_text(&pair.about.as_text());
     }
 }
 
@@ -1277,8 +1305,14 @@ fn held_request(format: Format, request: &Request) -> Request {
             &mut held.vars_post_response,
             &mut held.assertions,
         ]);
-        if let Body::Form(fields) = &mut held.body {
-            hold(&mut [fields]);
+        match &mut held.body {
+            Body::Form(fields) => hold(&mut [fields]),
+            Body::Multipart(parts) => {
+                for part in parts {
+                    part.about = About::from_text(&part.about.as_text());
+                }
+            }
+            _ => {}
         }
     }
     held

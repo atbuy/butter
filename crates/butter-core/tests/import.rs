@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use butter_core::collection::{Collection, Format, Node};
 use butter_core::import::har::{self, Kind};
 use butter_core::import::{self, Dialect, ImportError, Item, Level, Options, Source};
-use butter_core::model::{Auth, Body, FormPart, KeyValue, Method, PartValue, Request, RequestKind};
+use butter_core::model::{
+    About, Auth, Body, FormPart, KeyValue, Method, PartValue, Request, RequestKind,
+};
 
 fn curl(text: &str) -> import::Import {
     import::read(text, &Options::default()).unwrap_or_else(|e| panic!("{e}"))
@@ -148,13 +150,15 @@ fn files() {
                 name: "photo".into(),
                 value: PartValue::Files(vec![PathBuf::from("me.jpg")]),
                 content_type: Some("image/jpeg".into()),
-                enabled: true
+                enabled: true,
+                about: About::default(),
             },
             FormPart {
                 name: "name".into(),
                 value: PartValue::Text("Ada".into()),
                 content_type: None,
-                enabled: true
+                enabled: true,
+                about: About::default(),
             },
         ])
     );
@@ -451,13 +455,15 @@ fn har_everything() {
                 name: "caption".into(),
                 value: PartValue::Text("Me, smiling".into()),
                 content_type: None,
-                enabled: true
+                enabled: true,
+                about: About::default(),
             },
             FormPart {
                 name: "image".into(),
                 value: PartValue::Files(vec![PathBuf::from("me.png")]),
                 content_type: Some("image/png".into()),
-                enabled: true
+                enabled: true,
+                about: About::default(),
             },
         ])
     );

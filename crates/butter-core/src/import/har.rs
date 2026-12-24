@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::curl::{auth_from_header, content_type, remove_header, text_body};
 use super::{Import, ImportError, Item, Level, Options, Report, Source, request_name};
-use crate::model::{Auth, Body, Defaults, FormPart, KeyValue, Method, PartValue, Request};
+use crate::model::{About, Auth, Body, Defaults, FormPart, KeyValue, Method, PartValue, Request};
 use crate::url_params;
 
 /// What a browser fetched an entry for.
@@ -653,8 +653,7 @@ fn body(post: &PostData, headers: &mut Vec<KeyValue>, name: &str, report: &mut R
                             name: p.name,
                             value,
                             content_type: p.content_type,
-                            enabled: true,
-                        }
+                            enabled: true, about: About::default(),}
                     })
                     .collect(),
             );

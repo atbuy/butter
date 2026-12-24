@@ -440,16 +440,7 @@ impl ImportForm {
             Destination::Into { name, .. } => name.as_str(),
             Destination::New { .. } => "the collection",
         };
-        let new = if synced.added == 0 {
-            "nothing new".to_owned()
-        } else {
-            format!("{} added", plural(synced.added, "request", "requests"))
-        };
-        let new = match synced.examples {
-            0 => new,
-            n if synced.added == 0 => format!("{} added", plural(n, "example", "examples")),
-            n => format!("{new} and {}", plural(n, "example", "examples")),
-        };
+        let new = synced.news();
         let mut there = format!(
             "{} already there",
             plural(synced.unchanged + synced.review, "request", "requests")

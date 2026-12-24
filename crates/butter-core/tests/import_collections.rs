@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use butter_core::collection::{Collection, Format, ImportSettings, Node};
 use butter_core::import::{self, Import, ImportError, Item, Level, Options, Source};
 use butter_core::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, Method,
-    PartValue, PythonScripts, Request, RequestKind, Variable,
+    About, ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue,
+    Method, PartValue, PythonScripts, Request, RequestKind, Variable,
 };
 use butter_core::secrets::{MemoryStore, SecretStore};
 
@@ -218,25 +218,29 @@ fn a_collection_files_requests_field_by_field() {
                 name: "caption".into(),
                 value: PartValue::Text("Me".into()),
                 content_type: None,
-                enabled: true
+                enabled: true,
+                about: About::default(),
             },
             FormPart {
                 name: "image".into(),
                 value: PartValue::Files(vec![PathBuf::from("/home/me/avatar.png")]),
                 content_type: Some("image/png".into()),
-                enabled: true
+                enabled: true,
+                about: About::default(),
             },
             FormPart {
                 name: "thumb".into(),
                 value: PartValue::Files(vec![]),
                 content_type: None,
-                enabled: true
+                enabled: true,
+                about: About::default(),
             },
             FormPart {
                 name: "old".into(),
                 value: PartValue::Text("x".into()),
                 content_type: None,
-                enabled: false
+                enabled: false,
+                about: About::default(),
             },
         ])
     );
@@ -473,19 +477,22 @@ fn a_version_4_workspaces_requests() {
                     name: "title".into(),
                     value: PartValue::Text("{{docTitle}}".into()),
                     content_type: None,
-                    enabled: true
+                    enabled: true,
+                    about: About::default(),
                 },
                 FormPart {
                     name: "file".into(),
                     value: PartValue::Files(vec![PathBuf::from("/home/me/report.pdf")]),
                     content_type: None,
-                    enabled: true
+                    enabled: true,
+                    about: About::default(),
                 },
                 FormPart {
                     name: "draft".into(),
                     value: PartValue::Text("true".into()),
                     content_type: None,
-                    enabled: false
+                    enabled: false,
+                    about: About::default(),
                 },
             ]),
             auth: Auth::Inherit,

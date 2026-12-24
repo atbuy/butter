@@ -267,6 +267,7 @@ impl<'a> Reader<'a> {
                         value,
                         content_type: self.string(entry, "content_type"),
                         enabled: self.enabled(entry),
+                        about: self.about(entry),
                     });
                 }
                 Body::Multipart(parts)
