@@ -91,3 +91,16 @@ To run the same tests from a terminal or a CI job, see [running tests in CI](ci.
 Select requests in the sidebar with `Ctrl` or `Shift` and a click, or with `Shift+Down`, then press `Ctrl+Enter`. They are sent at the same time, and one tab shows each request's status, time and size, with bars that show what overlapped and what was slowest. Select a row for its response.
 
 `Ctrl+Alt+Enter` sends the current request several times at once.
+
+## Comparing two responses
+
+To compare two responses, you can:
+
+- select two requests in the sidebar and press `Ctrl+Enter`
+- press `Ctrl+Alt+E` to send the current request in two environments
+- press `Ctrl+Alt+6` to compare the response shown with the one from the last time you sent the request
+- after sending three or more requests at once, select two of the results with `Ctrl` and a click, or with `Shift+Down`
+
+The two are shown side by side, or in one column, with their differences marked. JSON is compared by its structure, so the order of its keys and its spacing don't count as differences. `Up` and `Down` go from one difference to the next.
+
+Some fields change on every send, such as a timestamp. Choose **Ignore** on such a line and that field no longer counts for this request. What you ignore is kept in `.butter/local.json`, which Git ignores.
