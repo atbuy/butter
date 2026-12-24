@@ -5,9 +5,11 @@
 
 #![allow(clippy::disallowed_methods)]
 
+use std::rc::Rc;
+
 use gpui::{
-    App, BoxShadow, Div, InteractiveElement as _, ParentElement as _, Pixels, SharedString, Styled,
-    Window, hsla, point, px,
+    App, BoxShadow, Div, FocusHandle, InteractiveElement as _, ParentElement as _, Pixels,
+    SharedString, Styled, Window, hsla, point, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEntrance, DialogId};
@@ -145,6 +147,72 @@ pub fn buttons(ok: super::Button, cx: &App) -> Div {
 /// something.
 pub fn close(cx: &App) -> Div {
     footer(cx).child(ok("Close"))
+}
+
+/// What to do with unsaved edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edits {
+    Save,
+    Discard,
+    /// Leave them as they are, and don't go on.
+    Keep,
+}
+
+/// Asks whether to save edits before going on, and calls `answer` once the
+/// question has closed. Enter saves, unless another button has the focus:
+/// then it presses that one.
+pub fn ask_to_save(
+    title: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+    answer: impl Fn(Edits, &mut Window, &mut App) + 'static,
+) {
+    let title = title.into();
+    let answer = Rc::new(move |edits, window: &mut Window, cx: &mut App| {
+        window.close_dialog(cx);
+        answer(edits, window, cx);
+    });
+    let [keep, discard, save] = [(); 3].map(|()| cx.focus_handle());
+    let focus = save.clone();
+    open_dialog(window, cx, move |dialog, _, cx| {
+        let others = [keep.clone(), discard.clone()];
+        let button = |id: &'static str, label: &'static str, focus: &FocusHandle, edits| {
+            let answer = answer.clone();
+            super::button(id)
+                .debug_selector(move || id.to_owned())
+                .label(label)
+                .track_focus(focus)
+                .on_click(move |_, window, cx| answer(edits, window, cx))
+        };
+        let footer = footer(cx)
+            .child(button("cancel", "Cancel", &keep, Edits::Keep))
+            .child(button("discard", "Don't save", &discard, Edits::Discard).danger())
+            .child(button("save", "Save", &save, Edits::Save).primary());
+        let answer = answer.clone();
+        dialog
+            .title(title.clone())
+            .w(CONFIRM)
+            .child("Your edits will be lost if you don't save them.")
+            .footer(footer)
+            .on_ok(move |_, window, cx| {
+                if !leave_to_focused(&others, window, cx) {
+                    answer(Edits::Save, window, cx);
+                }
+                // The answer has closed it.
+                false
+            })
+    });
+    window.focus(&focus, cx);
+}
+
+/// For a dialog's `on_ok`: whether one of `buttons` has the focus. Enter is
+/// then passed on to it, instead of running the dialog's action.
+pub fn leave_to_focused(buttons: &[FocusHandle], window: &Window, cx: &mut App) -> bool {
+    let focused = buttons.iter().any(|button| button.is_focused(window));
+    if focused {
+        cx.propagate();
+    }
+    focused
 }
 
 #[cfg(test)]

@@ -737,10 +737,17 @@ impl GitPanel {
         let reply = std::rc::Rc::new(Reply(Some(reply)));
         let focus = input.read(cx).focus_handle(cx);
         let title: SharedString = question.trim().trim_end_matches(':').to_owned().into();
+        let cancel_focus = cx.focus_handle();
         ui::open_dialog(window, cx, move |dialog, _, cx| {
-            let answer = input.clone();
-            let ok = reply.clone();
             let cancel = reply.clone();
+            let send = {
+                let (input, reply) = (input.clone(), reply.clone());
+                move |window: &mut Window, cx: &mut App| {
+                    reply.send(Some(input.read(cx).value().to_string()));
+                    window.close_dialog(cx);
+                }
+            };
+            let (on_enter, others) = (send.clone(), [cancel_focus.clone()]);
             dialog
                 .title("Git asks")
                 .child(
@@ -755,6 +762,7 @@ impl GitPanel {
                             ui::button("askpass-cancel")
                                 .label("Cancel")
                                 .debug_selector(|| "askpass-cancel".to_owned())
+                                .track_focus(&cancel_focus)
                                 .on_click(move |_, window, cx| {
                                     cancel.send(None);
                                     window.close_dialog(cx);
@@ -765,12 +773,16 @@ impl GitPanel {
                                 .primary()
                                 .label("Continue")
                                 .debug_selector(|| "askpass-ok".to_owned())
-                                .on_click(move |_, window, cx| {
-                                    ok.send(Some(answer.read(cx).value().to_string()));
-                                    window.close_dialog(cx);
-                                }),
+                                .on_click(move |_, window, cx| send(window, cx)),
                         ),
                 )
+                .on_ok(move |_, window, cx| {
+                    if !ui::dialog::leave_to_focused(&others, window, cx) {
+                        on_enter(window, cx);
+                    }
+                    // Sending the answer has closed it.
+                    false
+                })
         });
         window.focus(&focus, cx);
     }

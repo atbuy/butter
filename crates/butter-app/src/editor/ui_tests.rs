@@ -324,6 +324,45 @@ fn closing_with_edits_asks_first(cx: &mut TestAppContext) {
     assert_eq!(f.read(LIST), before);
 }
 
+/// Presses and lets go of Enter, as a button with the focus needs.
+fn press_enter(cx: &mut VisualTestContext) {
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn enter_saves_from_the_prompt_unless_another_button_has_the_focus(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    let before = f.read(LIST);
+    f.show(LIST, true, cx);
+    f.type_in_url("&limit=5", cx);
+    // Cancel: nothing is saved or closed.
+    f.with_editor(cx, Editor::close_active);
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    press_enter(cx);
+    assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
+    assert_eq!((f.tabs(cx).len(), f.dirty(cx)), (1, 1));
+    // Don't save.
+    f.with_editor(cx, Editor::close_active);
+    cx.simulate_keystrokes("shift-tab");
+    press_enter(cx);
+    assert_eq!(f.tabs(cx), Vec::<String>::new());
+    assert_eq!(f.read(LIST), before);
+    // Straight away: Save.
+    f.show(LIST, true, cx);
+    f.type_in_url("&limit=5", cx);
+    f.with_editor(cx, Editor::close_active);
+    press_enter(cx);
+    assert_eq!(f.tabs(cx), Vec::<String>::new());
+    assert!(f.read(LIST).contains("limit=5"));
+}
+
 #[gpui::test]
 fn save_from_the_prompt_writes_then_closes(cx: &mut TestAppContext) {
     let (f, cx) = open(TabMode::Tabs, cx);
@@ -2978,6 +3017,22 @@ fn git_s_questions_are_asked_in_a_dialog_and_never_kept(cx: &mut TestAppContext)
     cx.simulate_click(ok.expect("no OK button"), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(rx.try_recv(), Ok(Some("hunter2".to_owned())));
+
+    // Enter continues, except on Cancel.
+    for (keys, answer) in [("", Some("ada")), ("tab", None)] {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        cx.update(|window, cx| {
+            panel.update(cx, |_, cx| {
+                crate::git_panel::GitPanel::ask("Username: ", tx, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("ada");
+        cx.simulate_keystrokes(keys);
+        press_enter(cx);
+        assert_eq!(rx.try_recv(), Ok(answer.map(str::to_owned)));
+        assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
+    }
 
     // Closing the dialog any way declines, so Git doesn't wait.
     let (tx, rx) = std::sync::mpsc::sync_channel(1);

@@ -25,11 +25,9 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     Window, div, px,
 };
-use gpui_component::button::{ButtonVariant, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::ContextMenuExt as _;
-use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 
 use crate::flight::Target;
 use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
@@ -1595,9 +1593,6 @@ impl Render for Editor {
     }
 }
 
-/// Asks whether to save `views` before going on. `done` runs with true when
-/// the edits were saved or thrown away, and false when the person cancelled
-/// or saving failed.
 /// The icon at the start of a tab that shows no request.
 fn tab_icon(path: &'static str, color: gpui::Hsla) -> AnyElement {
     Icon::empty()
@@ -1607,6 +1602,9 @@ fn tab_icon(path: &'static str, color: gpui::Hsla) -> AnyElement {
         .into_any_element()
 }
 
+/// Asks whether to save `views` before going on. `done` runs with true when
+/// the edits were saved or thrown away, and false when the person cancelled
+/// or saving failed.
 pub fn confirm_unsaved(
     title: &str,
     views: Vec<TabView>,
@@ -1614,62 +1612,34 @@ pub fn confirm_unsaved(
     cx: &mut App,
     done: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) {
-    let title = title.to_owned();
     let done = std::rc::Rc::new(done);
-    ui::open_dialog(window, cx, move |dialog, _, cx| {
-        let (save_views, discard_views) = (views.clone(), views.clone());
-        let (on_save, on_discard, on_cancel) = (done.clone(), done.clone(), done.clone());
-        dialog
-            .title(title.clone())
-            .w(ui::dialog::CONFIRM)
-            .child("Your edits will be lost if you don't save them.")
-            .footer(
-                ui::dialog::footer(cx)
-                    .child(
-                        ui::button("cancel")
-                            .debug_selector(|| "cancel".to_owned())
-                            .label("Cancel")
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                on_cancel(false, window, cx);
-                            }),
-                    )
-                    .child(
-                        ui::button("discard")
-                            .debug_selector(|| "discard".to_owned())
-                            .label("Don't save")
-                            .with_variant(ButtonVariant::Danger)
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                for view in &discard_views {
-                                    view.revert(window, cx);
-                                }
-                                on_discard(true, window, cx);
-                            }),
-                    )
-                    .child(
-                        ui::button("save")
-                            .debug_selector(|| "save".to_owned())
-                            .primary()
-                            .label("Save")
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let saves: Vec<Task<bool>> =
-                                    save_views.iter().map(|v| v.save(cx)).collect();
-                                let on_save = on_save.clone();
-                                window
-                                    .spawn(cx, async move |cx| {
-                                        let mut ok = true;
-                                        for save in saves {
-                                            ok &= save.await;
-                                        }
-                                        cx.update(|window, cx| on_save(ok, window, cx)).ok();
-                                    })
-                                    .detach();
-                            }),
-                    ),
-            )
-    });
+    ui::dialog::ask_to_save(
+        title.to_owned(),
+        window,
+        cx,
+        move |edits, window, cx| match edits {
+            ui::dialog::Edits::Keep => done(false, window, cx),
+            ui::dialog::Edits::Discard => {
+                for view in &views {
+                    view.revert(window, cx);
+                }
+                done(true, window, cx);
+            }
+            ui::dialog::Edits::Save => {
+                let saves: Vec<Task<bool>> = views.iter().map(|v| v.save(cx)).collect();
+                let done = done.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        let mut ok = true;
+                        for save in saves {
+                            ok &= save.await;
+                        }
+                        cx.update(|window, cx| done(ok, window, cx)).ok();
+                    })
+                    .detach();
+            }
+        },
+    );
 }
 
 #[cfg(test)]

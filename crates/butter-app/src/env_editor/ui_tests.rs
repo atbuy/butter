@@ -308,12 +308,20 @@ fn closing_asks_only_with_unsaved_edits(cx: &mut TestAppContext) {
     f.editor.update_in(cx, EnvEditor::request_close);
     cx.run_until_parked();
     assert_eq!(f.closed.get(), 1, "asks first");
-    click("env-prompt-save", cx);
+    click("save", cx);
     assert_eq!(f.closed.get(), 2);
     assert!(
         f.read("environments/Staging.butter")
             .contains("staging.example.com/v2")
     );
+
+    f.type_in(0, true, "/v3", cx);
+    f.editor.update_in(cx, EnvEditor::request_close);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(f.closed.get(), 3, "Enter saves");
+    assert!(f.read("environments/Staging.butter").contains("/v3"));
 }
 
 fn hex_field(f: &Fixture, cx: &mut VisualTestContext) -> Entity<gpui_component::input::InputState> {

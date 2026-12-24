@@ -20,12 +20,12 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::button::{ButtonVariant, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
 use crate::actions::{self, CloseDialog, Quit, SaveRequest};
@@ -570,49 +570,23 @@ impl EnvEditor {
             return;
         }
         let this = cx.entity().downgrade();
-        ui::open_dialog(window, cx, move |dialog, _, cx| {
-            let (save, discard) = (this.clone(), this.clone());
-            dialog
-                .title("Save the changes to your environments?")
-                .w(ui::dialog::CONFIRM)
-                .child("Your edits will be lost if you don't save them.")
-                .footer(
-                    ui::dialog::footer(cx)
-                        .child(
-                            ui::button("cancel")
-                                .debug_selector(|| "env-prompt-cancel".to_owned())
-                                .label("Cancel")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            ui::button("discard")
-                                .debug_selector(|| "env-prompt-discard".to_owned())
-                                .label("Don't save")
-                                .with_variant(ButtonVariant::Danger)
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    discard.update(cx, |_, cx| done(cx)).ok();
-                                }),
-                        )
-                        .child(
-                            ui::button("save")
-                                .debug_selector(|| "env-prompt-save".to_owned())
-                                .primary()
-                                .label("Save")
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    save.update(cx, |this, cx| {
-                                        this.save(window, cx, move |ok, _, cx| {
-                                            if ok {
-                                                done(cx);
-                                            }
-                                        });
-                                    })
-                                    .ok();
-                                }),
-                        ),
-                )
-        });
+        ui::dialog::ask_to_save(
+            "Save the changes to your environments?",
+            window,
+            cx,
+            move |edits, window, cx| {
+                this.update(cx, |this, cx| match edits {
+                    ui::dialog::Edits::Keep => {}
+                    ui::dialog::Edits::Discard => done(cx),
+                    ui::dialog::Edits::Save => this.save(window, cx, move |ok, _, cx| {
+                        if ok {
+                            done(cx);
+                        }
+                    }),
+                })
+                .ok();
+            },
+        );
     }
 
     // ----- Making, renaming, copying, deleting -----
