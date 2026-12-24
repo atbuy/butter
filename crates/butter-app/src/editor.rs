@@ -1477,6 +1477,7 @@ impl Editor {
                             view.update(cx, |view, cx| {
                                 view.set_read_only(read_only, cx);
                                 view.disk_changed(&request, window, cx);
+                                view.read_examples(cx);
                             });
                             true
                         }
@@ -1626,6 +1627,10 @@ impl Editor {
             RequestViewEvent::ExampleSaved(index) => {
                 let path = examples::path_of(view.read(cx).path(), *index);
                 cx.emit(EditorEvent::ExampleSaved(path));
+            }
+            RequestViewEvent::OpenExample(index) => {
+                let path = examples::path_of(view.read(cx).path(), *index);
+                self.open(&path, true, window, cx);
             }
             RequestViewEvent::Compare(two) => {
                 self.compare_last_two(two.as_ref().clone(), window, cx);

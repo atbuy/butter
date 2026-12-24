@@ -21,6 +21,7 @@ use crate::sidebar::ui_tests::copy_dir;
 use crate::together_view::TogetherView;
 
 mod compare;
+mod docs;
 mod examples;
 mod palette;
 

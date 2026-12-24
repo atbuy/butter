@@ -210,14 +210,18 @@ impl BodyEditor {
             Body::Form(fields) => {
                 let fields = fields.clone();
                 Content::Table(cx.new(|cx| {
-                    let options = Options::new(Shape::Free, ["Name", "Value"]).vars(scope.clone());
+                    let options = Options::new(Shape::Free, ["Name", "Value"])
+                        .vars(scope.clone())
+                        .descriptions();
                     KvTable::new("form", options, &fields, window, cx)
                 }))
             }
             Body::Multipart(parts) => {
                 let pairs: Vec<KeyValue> = parts.iter().map(part_to_pair).collect();
                 Content::Table(cx.new(|cx| {
-                    let options = Options::new(Shape::Free, ["Name", "Value"]).vars(scope.clone());
+                    let options = Options::new(Shape::Free, ["Name", "Value"])
+                        .vars(scope.clone())
+                        .descriptions();
                     KvTable::new("multipart", options, &pairs, window, cx)
                 }))
             }

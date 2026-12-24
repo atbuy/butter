@@ -12,10 +12,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
     Focusable, FontFeatures, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _,
-    Pixels, Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, Task, UniformListScrollHandle, Window,
-    combine_highlights, div, font, px, uniform_list,
+    KeyDownEvent, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    UniformListScrollHandle, Window, combine_highlights, div, font, px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Escape, InputEvent, InputState};
@@ -61,6 +61,8 @@ pub struct DocView {
     /// The lines shown, when some are folded away.
     shown: Option<Vec<usize>>,
     scroll: UniformListScrollHandle,
+    /// How far down the text was scrolled when the wheel last turned.
+    settled: gpui::Pixels,
     focus: FocusHandle,
     /// Where the selection started and where it ends now, as offsets of
     /// the whole text.
@@ -81,7 +83,8 @@ impl DocView {
             folded: BTreeSet::new(),
             shown: None,
             scroll: UniformListScrollHandle::new(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
+            settled: px(0.0),
             anchor: 0,
             head: 0,
             dragging: false,
@@ -245,6 +248,54 @@ impl DocView {
             self.head = offset;
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub fn offset(&self) -> gpui::Point<gpui::Pixels> {
+        self.scroll.0.borrow().base_handle.offset()
+    }
+
+    /// How far down the text is scrolled, within what there is.
+    fn settled_offset(&self) -> gpui::Pixels {
+        let handle = &self.scroll.0.borrow().base_handle;
+        handle.offset().y.clamp(-handle.max_offset().y, px(0.0))
+    }
+
+    /// Keeps a turn of the wheel that scrolled the text from scrolling the
+    /// page around it as well.
+    fn keep_wheel(&mut self, _: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.settled_offset();
+        if now != self.settled {
+            self.settled = now;
+            cx.stop_propagation();
+        }
+    }
+
+    /// Scrolls with the keys while the text has the focus.
+    fn scroll_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let page = handle.bounds().size.height - px(LINE_HEIGHT);
+        let most = handle.max_offset();
+        let mut offset = handle.offset();
+        match event.keystroke.key.as_str() {
+            "down" => offset.y -= px(LINE_HEIGHT),
+            "up" => offset.y += px(LINE_HEIGHT),
+            "right" => offset.x -= px(40.0),
+            "left" => offset.x += px(40.0),
+            "pagedown" => offset.y -= page,
+            "pageup" => offset.y += page,
+            "home" => offset.y = px(0.0),
+            "end" => offset.y = -most.y,
+            _ => return,
+        }
+        offset.x = offset.x.clamp(-most.x, px(0.0));
+        offset.y = offset.y.clamp(-most.y, px(0.0));
+        handle.set_offset(offset);
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
@@ -711,6 +762,7 @@ impl Focusable for DocView {
 impl Render for DocView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.measure(window);
+        self.settled = self.settled_offset();
         let find = self.render_find(cx);
         let rows = self.render_rows(self.focus.contains_focused(window, cx));
         v_flex()
@@ -726,6 +778,8 @@ impl Render for DocView {
             .on_action(cx.listener(Self::find_previous))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::select_all))
+            .on_key_down(cx.listener(Self::scroll_key))
+            .on_scroll(cx.listener(Self::keep_wheel))
             .children(find)
             .child(
                 div()

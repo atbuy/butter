@@ -24,8 +24,8 @@ use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Enter, InputEvent, InputState, Undo};
@@ -40,6 +40,7 @@ use crate::auth_editor::{AuthEditor, AuthEditorEvent};
 use crate::body_editor::{BodyEditor, BodyEditorEvent};
 use crate::code_editor::CodeEditor;
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
+use crate::docs_reference::{Reference, ReferenceEvent};
 use crate::engine::{self, Outcome, Sent};
 use crate::example_dialogs::{self, Material};
 use crate::flight::Earlier;
@@ -177,6 +178,8 @@ pub enum RequestViewEvent {
     /// The request was edited, so a preview tab should stay.
     Engaged,
     Notice(String),
+    /// Open the example at this place in a tab.
+    OpenExample(usize),
     /// The response was saved as the example at this place.
     ExampleSaved(usize),
     /// Show the collection's proxy setting.
@@ -216,6 +219,10 @@ pub struct RequestView {
     body: Entity<BodyEditor>,
     auth: Entity<AuthEditor>,
     docs: Entity<DocsEditor>,
+    /// What the request takes and answers with, once Docs was shown.
+    reference: Option<(Entity<Reference>, Subscription)>,
+    docs_scroll: ScrollHandle,
+    docs_focus: FocusHandle,
     /// The tags, as typed: separated by commas or spaces.
     tags: Entity<InputState>,
     scripts: Entity<ScriptsEditor>,
@@ -367,7 +374,7 @@ impl RequestView {
             .join(&path)
             .parent()
             .map_or_else(PathBuf::new, Path::to_path_buf);
-        let docs = cx.new(|_| DocsEditor::new(folder, request.docs.clone()));
+        let docs = cx.new(|_| DocsEditor::new(folder, request.docs.clone()).inline());
         subscriptions.push(cx.subscribe_in(
             &docs,
             window,
@@ -421,6 +428,9 @@ impl RequestView {
             body,
             auth,
             docs,
+            reference: None,
+            docs_scroll: ScrollHandle::new(),
+            docs_focus: cx.focus_handle().tab_stop(true),
             tags,
             scripts,
             tests,
@@ -914,7 +924,48 @@ impl RequestView {
 
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
+        if section == Section::Docs && self.reference.is_none() {
+            let view = cx.entity();
+            let (root, path) = (self.root.clone(), self.path.clone());
+            let draft = &self.draft;
+            let reference = cx.new(|cx| Reference::new(root, path, draft, &view, cx));
+            let subscription = cx.subscribe(&reference, |_, _, event, cx| {
+                cx.emit(match event {
+                    ReferenceEvent::OpenExample(index) => RequestViewEvent::OpenExample(*index),
+                    ReferenceEvent::Notice(text) => RequestViewEvent::Notice(text.clone()),
+                });
+            });
+            self.reference = Some((reference, subscription));
+        }
         cx.notify();
+    }
+
+    /// The files were read again: the examples may have changed.
+    pub fn read_examples(&self, cx: &mut Context<Self>) {
+        if let Some((reference, _)) = &self.reference {
+            reference.update(cx, Reference::read_examples);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn reference(&self) -> Option<Entity<Reference>> {
+        self.reference.as_ref().map(|(r, _)| r.clone())
+    }
+
+    #[cfg(test)]
+    pub fn docs_focus(&self) -> FocusHandle {
+        self.docs_focus.clone()
+    }
+
+    #[cfg(test)]
+    pub fn docs_offset(&self) -> gpui::Pixels {
+        self.docs_scroll.offset().y
+    }
+
+    #[cfg(test)]
+    pub fn table_named(&self, name: &str) -> Entity<KvTable> {
+        let ix = List::ALL.iter().position(|l| format!("{l:?}") == name);
+        self.tables[ix.unwrap()].clone()
     }
 
     #[cfg(test)]
@@ -932,7 +983,6 @@ impl RequestView {
         (self.scripts.clone(), self.tests.clone())
     }
 
-    #[cfg(test)]
     pub fn section(&self) -> Section {
         self.section
     }
@@ -973,8 +1023,11 @@ impl RequestView {
         cx: &mut Context<Self>,
     ) -> (Entity<KvTable>, Subscription) {
         let options = match list {
-            List::Path => Options::new(Shape::FixedNames, ["Name", "Value"]),
-            List::Headers => Options::new(Shape::Free, ["Header", "Value"]).headers(),
+            List::Path => Options::new(Shape::FixedNames, ["Name", "Value"]).descriptions(),
+            List::Query => Options::new(Shape::Free, ["Name", "Value"]).descriptions(),
+            List::Headers => Options::new(Shape::Free, ["Header", "Value"])
+                .headers()
+                .descriptions(),
             _ => Options::new(Shape::Free, ["Name", "Value"]),
         }
         .vars(scope.clone());
@@ -1614,11 +1667,96 @@ impl RequestView {
             )
             .on_click(move |ix, _, cx| {
                 this.update(cx, |this, cx| {
-                    this.section = Section::ALL[*ix];
-                    cx.notify();
+                    this.show_section(Section::ALL[*ix], cx);
                 })
                 .ok();
             })
+    }
+
+    /// The tags, the Markdown, and what the request takes and answers with.
+    fn render_docs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let editing = self.docs.read(cx).is_editing();
+        let toggle = self.docs.update(cx, |docs, cx| docs.toggle_button(cx));
+        let written = self.draft.docs.is_some();
+        let reference = self
+            .reference
+            .as_ref()
+            .map(|(reference, _)| reference.clone())
+            .filter(|reference| !editing && !reference.read(cx).is_empty());
+        let border = cx.theme().border;
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .pb_2()
+                    .gap_2()
+                    .flex_none()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::colors(cx).text_secondary)
+                            .child("Tags"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(360.0))
+                            .child(ui::input(&self.tags).small()),
+                    )
+                    .child(div().ml_auto().child(toggle)),
+            )
+            .child(
+                div()
+                    .id("docs")
+                    .role(gpui::Role::Document)
+                    .aria_label("Docs")
+                    .track_focus(&self.docs_focus)
+                    .track_scroll(&self.docs_scroll)
+                    .on_key_down(cx.listener(Self::docs_key))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(written || editing || reference.is_none(), |d| {
+                        d.child(self.docs.clone())
+                    })
+                    .when_some(reference, |d, reference| {
+                        d.child(
+                            div()
+                                .mx_3()
+                                .pb_4()
+                                .when(written, |d| {
+                                    d.mt_4().pt_3().border_t_1().border_color(border)
+                                })
+                                .child(reference),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Scrolls the docs with the keys while they have the focus.
+    fn docs_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.docs_focus.is_focused(window) || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let page = self.docs_scroll.bounds().size.height - px(40.0);
+        let most = self.docs_scroll.max_offset().y;
+        let mut offset = self.docs_scroll.offset();
+        offset.y = match event.keystroke.key.as_str() {
+            "down" => offset.y - px(40.0),
+            "up" => offset.y + px(40.0),
+            "pagedown" | "space" => offset.y - page,
+            "pageup" => offset.y + page,
+            "home" => px(0.0),
+            "end" => -most,
+            _ => return,
+        }
+        .clamp(-most, px(0.0));
+        self.docs_scroll.set_offset(offset);
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn render_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1640,23 +1778,7 @@ impl RequestView {
             Section::Auth => self.auth.clone().into_any_element(),
             Section::Script => self.scripts.clone().into_any_element(),
             Section::Tests => self.tests.clone().into_any_element(),
-            Section::Docs => v_flex()
-                .size_full()
-                .child(
-                    h_flex()
-                        .px_3()
-                        .pt_2()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme::colors(cx).text_secondary)
-                                .child("Tags"),
-                        )
-                        .child(div().w(px(360.0)).child(ui::input(&self.tags).small())),
-                )
-                .child(self.docs.clone())
-                .into_any_element(),
+            Section::Docs => self.render_docs(cx),
         }
     }
 }
@@ -1728,7 +1850,11 @@ impl Render for RequestView {
                 .flex_1()
                 .min_h_0()
                 .pt_2()
-                .overflow_y_scroll()
+                // Docs scroll under their tags.
+                .when(
+                    self.section != Section::Docs,
+                    StatefulInteractiveElement::overflow_y_scroll,
+                )
                 .child(self.render_section(cx)),
         );
         v_flex()

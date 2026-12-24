@@ -1250,7 +1250,7 @@ fn language(kind: &ContentKind) -> &'static str {
 }
 
 /// How many bytes `encoded` stands for in Base64.
-fn bytes_in(encoded: &str) -> usize {
+pub(crate) fn bytes_in(encoded: &str) -> usize {
     let digits = encoded
         .bytes()
         .filter(|b| !b.is_ascii_whitespace() && *b != b'=')

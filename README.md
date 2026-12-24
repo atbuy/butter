@@ -114,6 +114,7 @@ Import OpenAPI and Swagger descriptions, cURL commands, HAR files and collection
 - **Sending together:** select requests in the sidebar and send them at once, with their timings side by side
 - **Comparing responses:** what differs between two requests, two environments or two sends, ignoring the fields you choose
 - **Saved examples:** keep a response with its request, or write one by hand; Butter finds likely secrets and offers to hide them
+- **Endpoint docs:** a request's Docs tab shows its Markdown, then its parameters, headers and body with their descriptions and types, and its saved examples
 - **Responses:** formatted and raw views, redirects, and DNS, connect, TLS and wait times
 - **History:** past requests and responses, searchable and kept on your computer
 - **Command palette:** `Ctrl+P` finds any request and runs any command

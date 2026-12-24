@@ -60,6 +60,18 @@ pub struct Options {
     pub secrets: bool,
     /// Rows have an operator, as assertions do.
     pub operators: bool,
+    /// Whether rows can say what they are for.
+    pub descriptions: Descriptions,
+}
+
+/// The column for what each row is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Descriptions {
+    Never,
+    /// Once a row says what it is for.
+    WhenGiven,
+    /// Asked for.
+    Shown,
 }
 
 impl Options {
@@ -71,12 +83,21 @@ impl Options {
             headers: false,
             secrets: false,
             operators: false,
+            descriptions: Descriptions::Never,
         }
     }
 
     #[must_use]
     pub fn operators(mut self) -> Self {
         self.operators = true;
+        self
+    }
+
+    /// A column for what each row is for, hidden until one says so or it is
+    /// asked for.
+    #[must_use]
+    pub fn descriptions(mut self) -> Self {
+        self.descriptions = Descriptions::WhenGiven;
         self
     }
 
@@ -111,6 +132,8 @@ struct Row {
     value_cell: Entity<VarInput>,
     enabled: bool,
     about: About,
+    /// The description's field, while the column is shown.
+    description: Option<(Entity<InputState>, Subscription)>,
     secret: bool,
     /// With [`Options::operators`]: how the row compares.
     operator: Operator,
@@ -140,6 +163,7 @@ pub struct KvTable {
     headers: bool,
     secrets: bool,
     operators: bool,
+    descriptions: Descriptions,
 }
 
 impl EventEmitter<KvTableEvent> for KvTable {}
@@ -168,6 +192,7 @@ impl KvTable {
             headers: options.headers,
             secrets: options.secrets,
             operators: options.operators,
+            descriptions: options.descriptions,
         };
         this.set_pairs(pairs, window, cx);
         this
@@ -259,7 +284,100 @@ impl KvTable {
             }
         }
         self.secret = self.read_secret(pairs.len());
+        self.show_descriptions(window, cx);
         cx.notify();
+    }
+
+    /// Whether a row says what it is for.
+    fn has_descriptions(&self) -> bool {
+        self.rows.iter().any(|r| !r.about.description.is_empty())
+    }
+
+    /// Whether the descriptions' column is shown.
+    pub fn describes(&self) -> bool {
+        match self.descriptions {
+            Descriptions::Never => false,
+            Descriptions::WhenGiven => self.has_descriptions(),
+            Descriptions::Shown => true,
+        }
+    }
+
+    /// Shows or hides the empty descriptions' column.
+    pub fn toggle_descriptions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.descriptions = match self.descriptions {
+            Descriptions::Never => return,
+            Descriptions::WhenGiven => Descriptions::Shown,
+            Descriptions::Shown => Descriptions::WhenGiven,
+        };
+        self.show_descriptions(window, cx);
+        cx.notify();
+    }
+
+    /// Gives every row a field for its description while the column is
+    /// shown, and takes them away when it isn't.
+    fn show_descriptions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Emptying the last one doesn't take the column away under the caret.
+        let typing = self.rows.iter().any(|row| {
+            let field = row.description.as_ref();
+            field.is_some_and(|(f, _)| f.focus_handle(cx).is_focused(window))
+        });
+        if typing {
+            self.descriptions = Descriptions::Shown;
+        }
+        let shown = self.describes();
+        for ix in 0..self.rows.len() {
+            if !shown {
+                self.rows[ix].description = None;
+                continue;
+            }
+            if self.rows[ix].description.is_none() {
+                let field = cx.new(|cx| InputState::new(window, cx).placeholder("Description"));
+                let subscription =
+                    cx.subscribe_in(&field, window, |this, field, event, window, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.described(field, window, cx);
+                        }
+                    });
+                self.rows[ix].description = Some((field, subscription));
+            }
+            let row = &self.rows[ix];
+            if let Some((field, _)) = &row.description {
+                // One line here, whatever the file has.
+                let text = row.about.description.replace('\n', " ");
+                if field.read(cx).value() != text.as_str() {
+                    field.update(cx, |field, cx| field.set_value(text, window, cx));
+                }
+            }
+        }
+    }
+
+    /// A description was typed.
+    fn described(
+        &mut self,
+        field: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = field.read(cx).value().to_string();
+        let row = self
+            .rows
+            .iter_mut()
+            .find(|r| r.description.as_ref().is_some_and(|(f, _)| f == field));
+        let Some(row) = row else {
+            return;
+        };
+        if row.about.description.replace('\n', " ") == text {
+            return;
+        }
+        row.about.description = text;
+        self.show_descriptions(window, cx);
+        let pairs = self.read_rows(cx);
+        self.report(pairs, cx);
+    }
+
+    #[cfg(test)]
+    pub fn description(&self, row: usize) -> Option<Entity<InputState>> {
+        self.rows[row].description.as_ref().map(|(f, _)| f.clone())
     }
 
     /// Free tables keep a blank row at the end to type new pairs into.
@@ -328,6 +446,7 @@ impl KvTable {
             value_cell,
             enabled: true,
             about: About::default(),
+            description: None,
             secret: false,
             operator: Operator::Eq,
             _subscriptions: subscriptions,
@@ -391,6 +510,7 @@ impl KvTable {
         {
             self.rows.pop();
         }
+        self.show_descriptions(window, cx);
         self.report(pairs, cx);
     }
 
@@ -523,6 +643,7 @@ impl KvTable {
     fn render_row(&self, ix: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
         let border = cx.theme().border;
         let blank = ix >= self.pairs.len();
+        let describes = self.describes();
         let free = self.shape == Shape::Free;
         let group: SharedString = format!("{}-row-{ix}", self.id).into();
         let name = self
@@ -560,8 +681,16 @@ impl KvTable {
             )
             .child(
                 div()
-                    .w(px(220.0))
-                    .flex_none()
+                    .map(|d| {
+                        if describes {
+                            d.min_w_0()
+                                .flex_shrink(1.0)
+                                .flex_grow(0.8)
+                                .flex_basis(px(0.0))
+                        } else {
+                            d.w(px(220.0)).flex_none()
+                        }
+                    })
                     .border_r_1()
                     .border_color(border)
                     .when(!row.enabled, |d| d.opacity(0.55))
@@ -579,44 +708,77 @@ impl KvTable {
                         d.child(row.value_cell.clone())
                     }),
             )
+            .when(describes, |d| {
+                d.child(Self::render_description(row, blank, cx))
+            })
             .when(self.secrets, |d| {
                 d.child(self.render_lock(ix, row, blank, cx))
             })
-            .child(
-                div()
-                    .w(px(32.0))
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .debug_selector({
-                        let id = self.id.clone();
-                        move || format!("{id}-remove-{ix}")
-                    })
-                    .when(free && !blank, |d| {
-                        d.child(
-                            div()
-                                .invisible()
-                                .group_hover(group, gpui::Styled::visible)
-                                .child(
-                                    ui::button((
-                                        SharedString::from(format!("{}-remove", self.id)),
-                                        ix,
-                                    ))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .accessibility_label(format!("Remove {name}"))
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, _, cx| {
-                                            this.remove(ix, cx);
-                                        },
-                                    )),
-                                ),
-                        )
-                    }),
-            )
+            .child(self.render_remove(ix, &name, group, free && !blank, cx))
+    }
+
+    fn render_description(row: &Row, blank: bool, cx: &App) -> impl IntoElement + use<> {
+        let field = row.description.as_ref().filter(|_| !blank);
+        div()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .flex_shrink(1.0)
+            .flex_grow(1.5)
+            .flex_basis(px(0.0))
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .when(!row.enabled, |d| d.opacity(0.55))
+            .children(field.map(|(field, _)| ui::input(field).plain().small()))
+            .when(blank, |d| {
+                d.child(
+                    div()
+                        .px(px(9.0))
+                        .text_size(px(12.5))
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Description"),
+                )
+            })
+    }
+
+    /// The button that removes a row, seen while the pointer is on it.
+    fn render_remove(
+        &self,
+        ix: usize,
+        name: &str,
+        group: SharedString,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .w(px(32.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .debug_selector({
+                let id = self.id.clone();
+                move || format!("{id}-remove-{ix}")
+            })
+            .when(shown, |d| {
+                d.child(
+                    div()
+                        .invisible()
+                        .group_hover(group, gpui::Styled::visible)
+                        .child(
+                            ui::button((SharedString::from(format!("{}-remove", self.id)), ix))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .accessibility_label(format!("Remove {name}"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.remove(ix, cx);
+                                })),
+                        ),
+                )
+            })
     }
 }
 
@@ -766,7 +928,23 @@ impl Render for KvTable {
                 .into_any_element(),
         };
         let bulk_edit = free && !self.secrets;
-        let header = !self.title.is_empty() || bulk_edit;
+        // Once one row says what it is for, the column is there to stay.
+        let can_describe = self.descriptions != Descriptions::Never;
+        let describe =
+            (can_describe && self.bulk.is_none() && !self.has_descriptions()).then(|| {
+                ui::button(SharedString::from(format!("{}-describe", self.id)))
+                    .ghost()
+                    .xsmall()
+                    .label(if self.describes() {
+                        "Hide descriptions"
+                    } else {
+                        "Descriptions"
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_descriptions(window, cx);
+                    }))
+            });
+        let header = !self.title.is_empty() || bulk_edit || describe.is_some();
         v_flex()
             .gap_1()
             .when(header, |d| {
@@ -781,7 +959,12 @@ impl Render for KvTable {
                                 .font_semibold()
                                 .child(self.title.clone()),
                         )
-                        .when(bulk_edit, |d| d.child(toggle)),
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .children(describe)
+                                .when(bulk_edit, |d| d.child(toggle)),
+                        ),
                 )
             })
             .child(body)

@@ -15,6 +15,7 @@ mod copy_code;
 mod diff_view;
 mod doc_view;
 mod docs_editor;
+mod docs_reference;
 mod editor;
 mod engine;
 mod env_color;
