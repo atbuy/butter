@@ -26,15 +26,15 @@ use serde_json::{Map, Value};
 
 use crate::actions::{
     self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent, CommitChanges,
-    CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython, CopySelection, DeleteItem, DuplicateItem,
-    EditEnvironments, ExpandOrChild, ExportCollection, ExtendNext, ExtendPrevious, FindInText,
-    FindNext, FindPrevious, FocusSidebar, FocusUrl, FormatBody, GitHistory, GoBack, GoForward,
-    ImportFile, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection, OpenSettings,
-    PreviousTab, Quit, RenameItem, ReopenClosedTab, RunCollection, RunFolder, SaveRequest,
-    SelectAllText, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, SendSeveral,
-    ShowAuth, ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw,
-    ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
-    ToggleFolder, ToggleHistory, ToggleSidebar,
+    CompareEnvironments, CompareWithLast, CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython,
+    CopySelection, DeleteItem, DuplicateItem, EditEnvironments, ExpandOrChild, ExportCollection,
+    ExtendNext, ExtendPrevious, FindInText, FindNext, FindPrevious, FocusSidebar, FocusUrl,
+    FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder, NewRequest,
+    NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, RenameItem, ReopenClosedTab,
+    RunCollection, RunFolder, SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext,
+    SelectPrevious, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs, ShowGitPanel,
+    ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders, ShowScript, ShowTestResults,
+    ShowTests, ShowTimeline, ShowVars, ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use gpui_component::input::ShowCompletions;
 
@@ -227,6 +227,14 @@ pub const COMMANDS: &[Command] = &[
         Window,
         SendSeveral,
         ["ctrl-alt-enter"]
+    ),
+    command!(
+        "compareEnvironments",
+        "Compare two environments",
+        Requests,
+        Window,
+        CompareEnvironments,
+        ["ctrl-alt-e"]
     ),
     command!(
         "runCollection",
@@ -512,6 +520,14 @@ pub const COMMANDS: &[Command] = &[
         ShowTimeline,
         ["ctrl-alt-5"]
     ),
+    command!(
+        "compareWithLast",
+        "Compare with the last send",
+        Response,
+        Window,
+        CompareWithLast,
+        ["ctrl-alt-6"]
+    ),
 ];
 
 /// Keys that can't be changed: moving around, and keys that mean the same
@@ -548,9 +564,15 @@ fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("end", SelectLast, Some(actions::RUNNER)),
         KeyBinding::new("up", SelectPrevious, Some(actions::TOGETHER)),
         KeyBinding::new("down", SelectNext, Some(actions::TOGETHER)),
+        KeyBinding::new("shift-up", ExtendPrevious, Some(actions::TOGETHER)),
+        KeyBinding::new("shift-down", ExtendNext, Some(actions::TOGETHER)),
         KeyBinding::new("home", SelectFirst, Some(actions::TOGETHER)),
         KeyBinding::new("end", SelectLast, Some(actions::TOGETHER)),
         KeyBinding::new("enter", ToggleFolder, Some(actions::TOGETHER)),
+        KeyBinding::new("up", SelectPrevious, Some(actions::COMPARE)),
+        KeyBinding::new("down", SelectNext, Some(actions::COMPARE)),
+        KeyBinding::new("home", SelectFirst, Some(actions::COMPARE)),
+        KeyBinding::new("end", SelectLast, Some(actions::COMPARE)),
     ]
 }
 

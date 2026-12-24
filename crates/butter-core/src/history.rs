@@ -118,6 +118,15 @@ impl Entry {
     pub fn request(&self) -> Result<Request, String> {
         crate::collection::parse_butter_request(&self.request, &self.summary.name)
     }
+
+    /// Whether only the start of the final response's body was kept, by a
+    /// store with these limits.
+    pub fn body_was_cut(&self, limits: &Limits) -> bool {
+        // A body is cut to the limit exactly.
+        self.shortened
+            && matches!(&self.outcome, Outcome::Response(exchange)
+                if exchange.response().body.len() == limits.body)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

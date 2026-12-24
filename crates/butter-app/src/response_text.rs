@@ -6,6 +6,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
+pub use butter_core::compare::is_text;
 use butter_core::http::format_size;
 use butter_core::json_format;
 use butter_core::vars::mask_secrets;
@@ -190,16 +191,6 @@ impl Doc {
             self.push(line.strip_suffix('\r').unwrap_or(line), false);
         }
     }
-}
-
-/// Whether a body is shown as text: valid UTF-8 without control
-/// characters other than whitespace.
-pub fn is_text(body: &[u8]) -> bool {
-    std::str::from_utf8(body).is_ok_and(|text| {
-        !text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}'))
-    })
 }
 
 /// Whether a body with this content type and text is JSON.

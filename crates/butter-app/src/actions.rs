@@ -124,6 +124,11 @@ actions!(
         SendRequest,
         /// Send one request many times at once, asking how many.
         SendSeveral,
+        /// Send one request in two environments and compare the responses,
+        /// asking which two.
+        CompareEnvironments,
+        /// Compare the response shown with the one of the send before.
+        CompareWithLast,
         /// Run the selected folder, or the folder of the selected request,
         /// in the collection runner.
         RunFolder,
@@ -188,6 +193,8 @@ pub const GIT_PANEL: &str = "GitPanel";
 pub const RUNNER: &str = "Runner";
 /// The key context of the results of requests sent together.
 pub const TOGETHER: &str = "Together";
+/// The key context of two responses compared.
+pub const COMPARE: &str = "Compare";
 
 /// Binds the shortcuts, the user's own once read (see [`crate::keymap`]),
 /// and handles the commands that work without a window.

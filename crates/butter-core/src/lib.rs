@@ -10,6 +10,7 @@ pub mod bru;
 pub mod butter;
 pub mod capture;
 pub mod collection;
+pub mod compare;
 pub mod cookies;
 pub mod dynamic;
 pub mod export;

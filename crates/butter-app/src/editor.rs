@@ -31,6 +31,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 
+use crate::flight::Target;
 use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
 use crate::git_panel::{self, GitPanel, GitPanelEvent};
 use crate::history_view::{self, HistoryView, HistoryViewEvent};
@@ -43,7 +44,7 @@ use crate::settings_view::{
 };
 use crate::sidebar::method_label;
 use crate::theme;
-use crate::together_view::{Group, TogetherEvent, TogetherView};
+use crate::together_view::{Group, LastTwo, TogetherEvent, TogetherView};
 use crate::ui;
 use crate::var_scope::{CollectionVars, VarScope};
 
@@ -391,6 +392,15 @@ impl Editor {
         }
     }
 
+    /// The request shown, or the one whose results are.
+    pub fn active_request(&self, cx: &App) -> Option<PathBuf> {
+        match self.active_tab()? {
+            TabView::Request(view) => Some(view.read(cx).path().to_owned()),
+            TabView::Together(view) => view.read(cx).only_request().map(Path::to_owned),
+            _ => None,
+        }
+    }
+
     /// The settings shown, if settings are.
     pub fn active_settings(&self) -> Option<&Entity<SettingsView>> {
         match self.active_tab()? {
@@ -534,7 +544,7 @@ impl Editor {
         let session = self.session.read(cx);
         if requests
             .iter()
-            .any(|(path, request, _)| session.asks_about_python(path, request))
+            .any(|(target, request)| session.asks_about_python(&target.path, request))
         {
             crate::python_prompt::ask(&self.session, window, cx, move |window, cx| {
                 this.update(cx, |this, cx| {
@@ -544,34 +554,44 @@ impl Editor {
             });
             return;
         }
-        let Some(environment) = session.environment().filter(|e| session.confirms(e)) else {
+        // Those sent with an environment that asks, or all when any does.
+        let mut environments: Vec<&str> = Vec::new();
+        for (target, _) in &requests {
+            if let Some(name) = target.environment.name(session)
+                && !environments.contains(&name)
+            {
+                environments.push(name);
+            }
+        }
+        if !environments.iter().any(|name| session.confirms(name)) {
             self.send_together(&group, tab.as_ref(), window, cx);
             return;
-        };
+        }
         let title = format!(
-            "Send {} with {environment}?",
+            "Send {} with {}?",
             crate::workspace::plural(
-                requests.iter().map(|(.., times)| times).sum(),
+                requests.iter().map(|(target, _)| target.times).sum(),
                 "request",
                 "requests"
-            )
+            ),
+            environments.join(" and ")
         );
         let targets: Vec<SharedString> = requests
             .iter()
-            .map(|(path, request, times)| {
+            .map(|(target, request)| {
                 let scope = VarScope::new(
                     Arc::clone(&self.vars),
-                    path,
+                    &target.path,
                     request,
-                    Some(environment),
+                    target.environment.name(session),
                     session.captured(),
                 );
                 let method = request.method.map_or("GET", Method::as_str);
-                let target = format!("{method} {}", scope.preview(&request.url));
-                if *times == 1 {
-                    target.into()
+                let line = format!("{method} {}", scope.preview(&request.url));
+                if target.times == 1 {
+                    line.into()
                 } else {
-                    format!("{times} × {target}").into()
+                    format!("{} × {line}", target.times).into()
                 }
             })
             .collect();
@@ -621,20 +641,63 @@ impl Editor {
             move |times, window, cx| {
                 this.update(cx, |this, cx| {
                     this.several = times;
-                    this.request_send_together(vec![(path.clone(), times)], None, window, cx);
+                    let group = vec![Target::new(path.clone(), times)];
+                    this.request_send_together(group, None, window, cx);
                 })
                 .ok();
             },
         );
     }
 
+    /// Asks in which two environments to send the request at `path`, then
+    /// sends it in both and compares the responses.
+    pub fn ask_which_environments(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(request) = self.request_as_edited(path, cx) else {
+            return;
+        };
+        if self.collection.environments.is_empty() {
+            cx.emit(EditorEvent::Notice(
+                "This collection has no environments to compare.".to_owned(),
+            ));
+            return;
+        }
+        let current = self.session.read(cx).environment().map(str::to_owned);
+        let (this, path) = (cx.entity().downgrade(), path.to_owned());
+        crate::compare_environments::ask(
+            &request.name,
+            &self.collection,
+            current.as_deref(),
+            window,
+            cx,
+            move |environments, window, cx| {
+                let group = environments
+                    .map(|name| Target::new(path.clone(), 1).with(name))
+                    .to_vec();
+                this.update(cx, |this, cx| {
+                    this.request_send_together(group, None, window, cx);
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// Compares the last two sends of a request.
+    fn compare_last_two(&mut self, two: LastTwo, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.results_tab(None, window, cx);
+        view.update(cx, |view, cx| view.compare_last_two(two, cx));
+        self.show_results(&view, window, cx);
+    }
+
     /// The requests of `group` still there, with their unsaved edits.
-    fn group_as_edited(&self, group: &Group, cx: &App) -> Vec<(PathBuf, Request, usize)> {
+    fn group_as_edited(&self, group: &Group, cx: &App) -> Vec<(Target, Request)> {
         group
             .iter()
-            .filter_map(|(path, times)| {
-                Some((path.clone(), self.request_as_edited(path, cx)?, *times))
-            })
+            .filter_map(|target| Some((target.clone(), self.request_as_edited(&target.path, cx)?)))
             .collect()
     }
 
@@ -663,6 +726,20 @@ impl Editor {
         if requests.is_empty() {
             return;
         }
+        let view = self.results_tab(tab, window, cx);
+        let again = tab == Some(&view);
+        view.update(cx, |view, cx| view.send(&requests, again, cx));
+        self.show_results(&view, window, cx);
+    }
+
+    /// Where to show results: in `tab` when it isn't busy, or else in another
+    /// results tab that isn't, or a new one.
+    fn results_tab(
+        &mut self,
+        tab: Option<&Entity<TogetherView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TogetherView> {
         let free = self
             .tabs
             .iter()
@@ -672,15 +749,23 @@ impl Editor {
             })
             .max_by_key(|view| tab == Some(view))
             .cloned();
-        let view = free.unwrap_or_else(|| self.new_results(window, cx));
-        view.update(cx, |view, cx| view.send(&requests, cx));
+        free.unwrap_or_else(|| self.new_results(window, cx))
+    }
+
+    /// Brings the results forward, with the focus in them.
+    fn show_results(
+        &mut self,
+        view: &Entity<TogetherView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ix) = self
             .tabs
             .iter()
             .position(|t| t.view == TabView::Together(view.clone()))
         {
             self.activate(ix, true, cx);
-            window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
+            window.focus(&view.focus_handle(cx), cx);
         }
     }
 
@@ -1224,7 +1309,7 @@ impl Editor {
                 view.update(cx, |view, cx| view.set_request_path(path, cx));
             }
             if let TabView::Together(view) = &tab.view {
-                view.update(cx, |view, _| view.moved(old, new));
+                view.update(cx, |view, cx| view.moved(old, new, cx));
             }
             if let TabView::Runner(view) = &tab.view
                 && view.read(cx).past_id().is_none()
@@ -1301,6 +1386,9 @@ impl Editor {
                 }
             }
             RequestViewEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
+            RequestViewEvent::Compare(two) => {
+                self.compare_last_two(two.as_ref().clone(), window, cx);
+            }
             RequestViewEvent::GoTo(spot) => self.go_to(spot, window, cx),
             RequestViewEvent::ShowProxySettings => {
                 self.open_settings(Path::new(""), window, cx);
@@ -1424,6 +1512,9 @@ impl Editor {
             TabView::Git(_) => tab_icon("icons/git-commit-horizontal.svg", colors.text_secondary),
             TabView::GitPanel(_) => tab_icon("icons/git-branch.svg", colors.text_secondary),
             TabView::Runner(_) => tab_icon("icons/play.svg", colors.text_secondary),
+            TabView::Together(view) if view.read(cx).is_pair() => {
+                tab_icon("icons/diff.svg", colors.text_secondary)
+            }
             TabView::Together(_) => tab_icon("icons/chart-gantt.svg", colors.text_secondary),
         };
         let group: gpui::SharedString = format!("tab-{ix}").into();

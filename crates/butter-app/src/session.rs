@@ -365,6 +365,17 @@ impl Session {
         cx.notify();
     }
 
+    /// A request or folder was renamed, moved, or deleted when there is no
+    /// `new`: what is kept for it on this machine follows.
+    pub fn request_moved(&mut self, old: &Path, new: Option<&Path>, cx: &mut Context<Self>) {
+        if self.local_error.is_none() && self.local.request_moved(old, new) {
+            if let Err(err) = self.local.save(&self.collection.root) {
+                log::warn!("can't save the collection's local settings: {err}");
+            }
+            cx.notify();
+        }
+    }
+
     pub fn collection(&self) -> &Arc<Collection> {
         &self.collection
     }
@@ -399,10 +410,11 @@ impl Session {
         &self.captured
     }
 
-    /// Keeps what a send's responses and scripts set, for the sends after.
-    pub fn remember(&mut self, report: &Report, cx: &mut Context<Self>) {
+    /// Keeps what the responses and scripts of a send with `environment`
+    /// set, for the sends after.
+    pub fn remember(&mut self, report: &Report, environment: Option<&str>, cx: &mut Context<Self>) {
         let before = self.memory.clone();
-        self.memory.record(report, self.environment.as_deref());
+        self.memory.record(report, environment);
         if self.memory != before {
             self.captured = self.memory.runtime_text();
             cx.notify();
@@ -417,11 +429,16 @@ impl Session {
 
     /// What sending `request`, at `path` in the collection, needs.
     pub fn job(&self, path: &Path, request: Request) -> Job {
+        self.job_with(path, request, self.environment.clone())
+    }
+
+    /// As [`Self::job`], with this environment or none, whichever is chosen.
+    pub fn job_with(&self, path: &Path, request: Request, environment: Option<String>) -> Job {
         Job {
             collection: Arc::clone(&self.collection),
             path: path.to_owned(),
             request,
-            environment: self.environment.clone(),
+            environment,
             memory: self.memory.clone(),
             local: self.local.clone(),
             secrets: self.secrets.clone(),

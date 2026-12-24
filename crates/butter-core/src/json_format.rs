@@ -36,7 +36,7 @@ impl fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 #[derive(Debug, PartialEq, Eq)]
-enum Token<'a> {
+pub(crate) enum Token<'a> {
     Open(char),
     Close(char),
     Comma,
@@ -45,7 +45,7 @@ enum Token<'a> {
     Atom(&'a str),
 }
 
-fn tokens(text: &str) -> Result<Vec<Token<'_>>, FormatError> {
+pub(crate) fn tokens(text: &str) -> Result<Vec<Token<'_>>, FormatError> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

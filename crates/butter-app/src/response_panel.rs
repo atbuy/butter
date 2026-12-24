@@ -31,7 +31,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
-use crate::actions::{ChooseEnvironment, FindInText, RESPONSE_TEXT};
+use crate::actions::{ChooseEnvironment, CompareWithLast, FindInText, RESPONSE_TEXT, WORKSPACE};
 use crate::doc_view::{CODE_SIZE, DocView};
 use crate::engine::{Outcome, Sent, capitalized};
 use crate::response_text::{self, Doc};
@@ -105,6 +105,8 @@ pub enum ResponsePanelEvent {
     ShowProxySettings,
     /// Show the script line or assertion a result points to.
     GoTo(Location),
+    /// Compare the response with the one of the send before.
+    CompareWithLast,
 }
 
 pub struct ResponsePanel {
@@ -112,6 +114,8 @@ pub struct ResponsePanel {
     /// Whether a refused certificate offers to trust it or skip checks:
     /// only where the request can be sent again.
     certificate_actions: bool,
+    /// Whether there is a send before this one to compare it with.
+    has_last: bool,
     view: View,
     /// Show secret values instead of hiding them.
     reveal: bool,
@@ -129,6 +133,7 @@ impl ResponsePanel {
         Self {
             certificate_actions: true,
             state: State::Idle,
+            has_last: false,
             view: View::Pretty,
             reveal: false,
             note: None,
@@ -141,6 +146,14 @@ impl ResponsePanel {
     pub fn read_only(mut self) -> Self {
         self.certificate_actions = false;
         self
+    }
+
+    /// Whether to offer comparing the response with the one before.
+    pub fn set_has_last(&mut self, has_last: bool, cx: &mut Context<Self>) {
+        if self.has_last != has_last {
+            self.has_last = has_last;
+            cx.notify();
+        }
     }
 
     pub fn set_sending(&mut self, cx: &mut Context<Self>) {
@@ -854,6 +867,24 @@ impl ResponsePanel {
             )
     }
 
+    /// Compares the response with the one before, when there is one.
+    fn render_compare(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.has_last || self.exchange().is_none() {
+            return None;
+        }
+        Some(
+            ui::button("compare-with-last")
+                .debug_selector(|| "compare-with-last".to_owned())
+                .ghost()
+                .xsmall()
+                .icon(Icon::empty().path("icons/diff.svg"))
+                .tooltip_with_action("Compare with last send", &CompareWithLast, Some(WORKSPACE))
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                    cx.emit(ResponsePanelEvent::CompareWithLast);
+                })),
+        )
+    }
+
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
         let headers = self.headers().len();
@@ -886,6 +917,7 @@ impl ResponsePanel {
                         }),
                 )
             })
+            .children(self.render_compare(cx))
             .when(self.can_copy(), |tools| {
                 tools.child(
                     ui::button("copy-response")

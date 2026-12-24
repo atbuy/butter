@@ -23,22 +23,23 @@ use gpui_component::{
 use notify::Watcher as _;
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseTab, CollectionSettings, ConvertCollection, CopyAsCurl,
-    CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance, EditEnvironments, ExportCollection,
-    FocusSidebar, FocusUrl, GitHistory, GoBack, GoForward, ImportFile, NewCollection, NewFolder,
-    NewRequest, NextTab, OpenCollection, OpenSettings, PreviousTab, Quit, ReopenClosedTab,
-    RunCollection, SaveRequest, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs,
-    ShowGitPanel, ShowHeaders, ShowHistory, ShowParams, ShowPretty, ShowRaw, ShowRequests,
-    ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
-    ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
+    self, ChooseEnvironment, CloseTab, CollectionSettings, CompareEnvironments, CompareWithLast,
+    ConvertCollection, CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance,
+    EditEnvironments, ExportCollection, FocusSidebar, FocusUrl, GitHistory, GoBack, GoForward,
+    ImportFile, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection, OpenSettings,
+    PreviousTab, Quit, ReopenClosedTab, RunCollection, SaveRequest, SendRequest, SendSeveral,
+    ShowAuth, ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowHistory, ShowParams, ShowPretty,
+    ShowRaw, ShowRequests, ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests,
+    ShowTimeline, ShowVars, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
 use crate::env_switcher::EnvSwitcher;
+use crate::flight::Target;
 use crate::history_list::{HistoryList, HistoryListEvent};
 use crate::paths::display_path;
 use crate::recent::Recent;
-use crate::request_view::Section as RequestSection;
+use crate::request_view::{RequestView, Section as RequestSection};
 use crate::response_panel::View;
 use crate::session::{Session, SessionEvent};
 use crate::settings::{Appearance, Settings};
@@ -622,9 +623,17 @@ impl Workspace {
                 self.with_editor(cx, |editor, cx| editor.open(path, *keep, window, cx));
             }
             SidebarEvent::Moved { old, new } => {
+                if let Screen::Collection(open) = &self.screen {
+                    open.session
+                        .update(cx, |s, cx| s.request_moved(old, Some(new), cx));
+                }
                 self.with_editor(cx, |editor, cx| editor.moved(old, new, cx));
             }
             SidebarEvent::Deleted(path) => {
+                if let Screen::Collection(open) = &self.screen {
+                    open.session
+                        .update(cx, |s, cx| s.request_moved(path, None, cx));
+                }
                 self.with_editor(cx, |editor, cx| editor.deleted(path, cx));
             }
             SidebarEvent::OpenSettings(dir) => {
@@ -638,12 +647,17 @@ impl Workspace {
             }
             SidebarEvent::SendTogether(paths) => {
                 self.with_editor(cx, |editor, cx| {
-                    let group = paths.iter().map(|path| (path.clone(), 1)).collect();
+                    let group = paths.iter().map(|p| Target::new(p.clone(), 1)).collect();
                     editor.request_send_together(group, None, window, cx);
                 });
             }
             SidebarEvent::SendSeveral(path) => {
                 self.with_editor(cx, |editor, cx| editor.ask_how_many(path, window, cx));
+            }
+            SidebarEvent::CompareEnvironments(path) => {
+                self.with_editor(cx, |editor, cx| {
+                    editor.ask_which_environments(path, window, cx);
+                });
             }
             SidebarEvent::GitHistory(path) => self.git_history(Some(path.clone()), window, cx),
             SidebarEvent::CopyAs { path, language } => {
@@ -902,15 +916,38 @@ impl Workspace {
     /// times.
     fn on_send_several(&mut self, _: &SendSeveral, window: &mut Window, cx: &mut Context<Self>) {
         self.with_editor(cx, |editor, cx| {
-            let path = match (editor.active_results(), editor.active_view()) {
-                (Some(view), _) => view.read(cx).only_request().map(Path::to_owned),
-                (None, Some(view)) => Some(view.read(cx).path().to_owned()),
-                (None, None) => None,
-            };
-            if let Some(path) = path {
+            if let Some(path) = editor.active_request(cx) {
                 editor.ask_how_many(&path, window, cx);
             }
         });
+    }
+
+    /// Compares the shown request, or the one whose results are shown, in
+    /// two environments.
+    fn on_compare_environments(
+        &mut self,
+        _: &CompareEnvironments,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_editor(cx, |editor, cx| {
+            if let Some(path) = editor.active_request(cx) {
+                editor.ask_which_environments(&path, window, cx);
+            }
+        });
+    }
+
+    fn on_compare_with_last(
+        &mut self,
+        _: &CompareWithLast,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Screen::Collection(open) = &self.screen
+            && let Some(view) = open.editor.read(cx).active_view().cloned()
+        {
+            view.update(cx, RequestView::compare_with_last);
+        }
     }
 
     fn on_save(&mut self, _: &SaveRequest, _: &mut Window, cx: &mut Context<Self>) {
@@ -2059,6 +2096,8 @@ impl Render for Workspace {
             .map(|root| Self::view_actions(root, cx))
             .on_action(cx.listener(Self::on_send))
             .on_action(cx.listener(Self::on_send_several))
+            .on_action(cx.listener(Self::on_compare_environments))
+            .on_action(cx.listener(Self::on_compare_with_last))
             .on_action(cx.listener(Self::on_choose_environment))
             .on_action(cx.listener(Self::on_edit_environments))
             .on_action(cx.listener(Self::on_collection_settings))

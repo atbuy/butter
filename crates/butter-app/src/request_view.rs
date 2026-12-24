@@ -8,8 +8,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use butter_core::collection::{RequestFile, parse_tags};
+use butter_core::history::{Entry, Limits, Store};
 use butter_core::import;
 use butter_core::model::{Auth, Body, KeyValue, Method, Request};
 use butter_core::sending::{self, Owner, Part, Spot};
@@ -36,7 +38,8 @@ use crate::auth_editor::{AuthEditor, AuthEditorEvent};
 use crate::body_editor::{BodyEditor, BodyEditorEvent};
 use crate::code_editor::CodeEditor;
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
-use crate::engine::{self, Sent};
+use crate::engine::{self, Outcome, Sent};
+use crate::flight::Earlier;
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::response_panel::{ResponsePanel, ResponsePanelEvent};
 use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsEditor};
@@ -44,6 +47,7 @@ use crate::script_help::ScriptPlace;
 use crate::session::Session;
 use crate::sidebar::sentence;
 use crate::theme;
+use crate::together_view::LastTwo;
 use crate::ui;
 use crate::var_input::VarInput;
 use crate::var_scope::{CollectionVars, VarScope};
@@ -162,6 +166,8 @@ impl List {
 }
 
 pub enum RequestViewEvent {
+    /// Compare the last two sends.
+    Compare(Box<LastTwo>),
     /// The request was edited, saved, or replaced from disk: whether it has
     /// unsaved edits may have changed.
     Changed,
@@ -210,6 +216,11 @@ pub struct RequestView {
     scripts: Entity<ScriptsEditor>,
     tests: Entity<TestsEditor>,
     response: Entity<ResponsePanel>,
+    /// The last send that got a response, and the one before it here.
+    latest: Option<Earlier>,
+    before: Option<Earlier>,
+    /// The send before being read from the history.
+    reading_last: Task<()>,
     /// The send under way, and how to cancel it and stop its scripts.
     sending: Option<(Task<()>, tokio::task::AbortHandle, Arc<AtomicBool>)>,
     /// Shows the sending bar once a send has run a moment; true once it has.
@@ -231,7 +242,7 @@ impl EventEmitter<RequestViewEvent> for RequestView {}
 pub(crate) struct Started {
     pub(crate) path: PathBuf,
     request: Request,
-    environment: Option<String>,
+    pub(crate) environment: Option<String>,
     pub(crate) stop: Arc<AtomicBool>,
 }
 
@@ -248,7 +259,7 @@ impl Started {
     /// Keeps the finished send in the history, and what it set for the
     /// sends after.
     pub(crate) fn finish(self, sent: &Arc<Sent>, session: &mut Session, cx: &mut Context<Session>) {
-        session.remember(&sent.report, cx);
+        session.remember(&sent.report, self.environment.as_deref(), cx);
         session.record(
             self.path,
             self.request,
@@ -256,6 +267,31 @@ impl Started {
             Arc::clone(sent),
             cx,
         );
+    }
+}
+
+/// Where the send before is.
+enum Last {
+    Here(Earlier),
+    /// The history entry with this id.
+    Kept(String, Store),
+}
+
+fn millis(time: SystemTime) -> u64 {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn from_history(entry: Entry) -> Earlier {
+    let cut = entry.body_was_cut(&Limits::default());
+    let duration = Duration::from_millis(entry.summary.duration_ms);
+    let ended = entry.summary.sent_at();
+    Earlier {
+        environment: entry.summary.environment.clone(),
+        started: ended.checked_sub(duration).unwrap_or(ended),
+        sent: Arc::new(Sent::from_history(entry)),
+        kept: true,
+        cut,
     }
 }
 
@@ -296,7 +332,10 @@ impl RequestView {
                     this.url_edited(url, window, cx);
                 }
             }),
-            cx.observe(&session, |this, _, cx| this.update_scope(cx)),
+            cx.observe(&session, |this, _, cx| {
+                this.update_scope(cx);
+                this.update_has_last(cx);
+            }),
         ];
         let url_field = Self::make_url_field(&url, &scope, window, cx);
         let tables = List::ALL.map(|list| {
@@ -377,6 +416,9 @@ impl RequestView {
             scripts,
             tests,
             response,
+            latest: None,
+            before: None,
+            reading_last: Task::ready(()),
             sending: None,
             reveal: None,
             sending_bar: false,
@@ -506,6 +548,10 @@ impl RequestView {
             cx.emit(RequestViewEvent::ShowProxySettings);
             return;
         }
+        if matches!(event, ResponsePanelEvent::CompareWithLast) {
+            self.compare_with_last(cx);
+            return;
+        }
         if let ResponsePanelEvent::GoTo(location) = event {
             match sending::locate(&self.root, location) {
                 Some(spot) if spot.owner == Owner::Request(self.path.clone()) => {
@@ -540,6 +586,7 @@ impl RequestView {
             ResponsePanelEvent::SkipChecks(server) => session.skip_certificate_checks(server, cx),
             ResponsePanelEvent::AddClientCertificate(_)
             | ResponsePanelEvent::ShowProxySettings
+            | ResponsePanelEvent::CompareWithLast
             | ResponsePanelEvent::GoTo(_) => Ok(()),
         });
         match kept {
@@ -619,6 +666,7 @@ impl RequestView {
     /// Shows a send that just started, and its response when it comes.
     fn follow(&mut self, handle: JoinHandle<Sent>, started: Started, cx: &mut Context<Self>) {
         let stop = Arc::clone(&started.stop);
+        let (environment, at) = (started.environment.clone(), SystemTime::now());
         let abort = handle.abort_handle();
         self.response.update(cx, ResponsePanel::set_sending);
         let task = cx.spawn(async move |this, cx| {
@@ -633,6 +681,17 @@ impl RequestView {
                 let sent = Arc::new(sent);
                 this.session
                     .update(cx, |session, cx| started.finish(&sent, session, cx));
+                if matches!(sent.outcome, Outcome::Response(_)) {
+                    let latest = Earlier {
+                        sent: Arc::clone(&sent),
+                        environment,
+                        started: at,
+                        kept: false,
+                        cut: false,
+                    };
+                    this.before = this.latest.replace(latest);
+                    this.update_has_last(cx);
+                }
                 this.response.update(cx, |r, cx| r.set_shared(sent, cx));
                 cx.notify();
             })
@@ -654,6 +713,71 @@ impl RequestView {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// The send before the one whose response is shown.
+    fn last(&self, cx: &App) -> Option<Last> {
+        let latest = millis(self.latest.as_ref()?.started);
+        let since = self.before.as_ref().map(|before| millis(before.started));
+        let session = self.session.read(cx);
+        // Kept as each ended: what was sent before this one started.
+        let mut kept = session
+            .history()
+            .iter()
+            .filter(|s| s.status.is_some() && s.time <= latest && Path::new(&s.path) == self.path);
+        let newest = kept.next();
+        if let Some((before, since)) = self.before.as_ref().zip(since) {
+            // Its own entry is the only one since then, unless the request
+            // was sent from elsewhere too.
+            if kept.next().is_none_or(|second| second.time < since)
+                || newest.is_none_or(|newest| newest.time < since)
+            {
+                return Some(Last::Here(before.clone()));
+            }
+        }
+        let store = session.history_store()?.clone();
+        Some(Last::Kept(newest?.id.clone(), store))
+    }
+
+    fn update_has_last(&self, cx: &mut Context<Self>) {
+        let has_last = self.last(cx).is_some();
+        self.response
+            .update(cx, |r, cx| r.set_has_last(has_last, cx));
+    }
+
+    /// Compares the response shown with the one of the send before, read
+    /// from the history when it wasn't sent from here.
+    pub fn compare_with_last(&mut self, cx: &mut Context<Self>) {
+        let Some((last, latest)) = self.last(cx).zip(self.latest.clone()) else {
+            return;
+        };
+        if self.response.read(cx).exchange().is_none() {
+            return;
+        }
+        let (path, name) = (self.path.clone(), self.draft.name.clone());
+        let two = move |earlier| {
+            RequestViewEvent::Compare(Box::new(LastTwo {
+                path,
+                name,
+                earlier,
+                latest,
+            }))
+        };
+        match last {
+            Last::Here(before) => cx.emit(two(before)),
+            Last::Kept(id, store) => {
+                self.reading_last = cx.spawn(async move |this, cx| {
+                    let entry = cx.background_spawn(async move { store.load(&id) }).await;
+                    this.update(cx, |_, cx| match entry {
+                        Ok(entry) => cx.emit(two(from_history(entry))),
+                        Err(err) => cx.emit(RequestViewEvent::Notice(format!(
+                            "Couldn't read the last send from the history: {err}"
+                        ))),
+                    })
+                    .ok();
+                });
+            }
+        }
     }
 
     /// Stops the send under way.

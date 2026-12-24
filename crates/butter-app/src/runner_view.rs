@@ -137,6 +137,8 @@ pub struct RunnerView {
     /// finish in any order and are listed in the run's.
     several: bool,
     running: Option<RunHandle>,
+    /// The environment the run under way was started with.
+    environment: Option<String>,
     started: Option<Instant>,
     /// How many rounds the run has, and requests a round.
     rounds: usize,
@@ -245,6 +247,7 @@ impl RunnerView {
             sending: BTreeMap::new(),
             several: false,
             running: None,
+            environment: None,
             started: None,
             rounds: 1,
             per_round: 0,
@@ -503,6 +506,7 @@ impl RunnerView {
         }
         let data_file = self.data.as_ref().map(|d| d.name.clone());
         let job = session.run_job(&self.start, &self.name, settings.clone(), data_file);
+        self.environment.clone_from(&job.environment);
         let (handle, updates) = engine::run(job);
         self.problem = None;
         self.warnings.clear();
@@ -565,8 +569,9 @@ impl RunnerView {
                 result,
             } => {
                 self.sending.remove(&(result.iteration, index));
-                self.session
-                    .update(cx, |s, cx| s.remember(&sent.report, cx));
+                self.session.update(cx, |s, cx| {
+                    s.remember(&sent.report, self.environment.as_deref(), cx);
+                });
                 let collection = Arc::clone(self.session.read(cx).collection());
                 let folders = below(&collection.folders_of(Path::new(&result.path)), &self.start);
                 let at = if self.several {

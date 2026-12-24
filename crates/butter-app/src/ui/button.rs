@@ -8,9 +8,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Context, DismissEvent, ElementId, Entity, Focusable as _, FontWeight,
-    Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement, Refineable as _,
-    RenderOnce, SharedString, StyleRefinement, Styled, Subscription, Window, div,
+    Anchor, AnyElement, App, Context, DismissEvent, ElementId, Entity, FocusHandle, Focusable as _,
+    FontWeight, Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement,
+    Refineable as _, RenderOnce, SharedString, StyleRefinement, Styled, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button as Base, ButtonVariant, ButtonVariants};
@@ -134,6 +134,12 @@ impl Button {
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.base = self.base.accessibility_label(label);
         self.named = true;
+        self
+    }
+
+    /// Uses this focus handle, so the button can be given the focus.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.base = self.base.track_focus(focus);
         self
     }
 

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use butter_core::history::{Entry, Outcome as Kept, Store, Summary};
+use butter_core::history::{Entry, Store, Summary};
 use butter_core::model::{Method, Request};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -16,7 +16,7 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use jiff::Zoned;
 
-use crate::engine::{Outcome, Sent};
+use crate::engine::Sent;
 use crate::history_list::{day_label, local};
 use crate::response_panel::ResponsePanel;
 use crate::theme;
@@ -79,18 +79,7 @@ impl HistoryView {
             Ok(entry) => {
                 self.request = entry.request().ok();
                 self.shortened = entry.shortened;
-                let outcome = match entry.outcome {
-                    Kept::Response(exchange) => Outcome::Response(exchange),
-                    Kept::NotSent(err) => Outcome::NotSent(err),
-                };
-                let sent = Sent {
-                    outcome,
-                    // Masked when kept: nothing is left to hide.
-                    secrets: Vec::new(),
-                    warnings: entry.warnings,
-                    needs_environment: false,
-                    report: entry.scripts.unwrap_or_default(),
-                };
+                let sent = Sent::from_history(entry);
                 self.response
                     .update(cx, |r, cx| r.set_shared(Arc::new(sent), cx));
             }

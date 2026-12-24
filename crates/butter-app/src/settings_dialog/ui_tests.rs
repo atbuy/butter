@@ -194,7 +194,11 @@ fn search_finds_by_name_and_by_key(cx: &mut TestAppContext) {
     };
     assert_eq!(
         ids("environment", cx),
-        ["chooseEnvironment", "editEnvironments"]
+        [
+            "chooseEnvironment",
+            "editEnvironments",
+            "compareEnvironments"
+        ]
     );
     // Keys match as they are typed: Ctrl+Shift+E is on the way to
     // Ctrl+Shift+Enter.

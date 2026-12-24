@@ -4,6 +4,7 @@
 //!
 //! Keys this version of Butter doesn't know are kept as they are.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,9 +57,54 @@ pub struct LocalSettings {
     /// written down here.
     #[serde(default, skip_serializing_if = "IgnoredSecrets::is_empty")]
     ignored_secrets: IgnoredSecrets,
+    /// What comparing responses passes over, by the request's path with `/`
+    /// between folders.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ignored_differences: BTreeMap<String, IgnoredFields>,
     /// Keys of later versions, kept on save.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The fields comparing a request's responses passes over.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IgnoredFields {
+    /// Fields of JSON bodies, such as `orders[].updatedAt`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body: Vec<String>,
+    /// Header names, in lower case.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
+}
+
+impl IgnoredFields {
+    /// Ignores `field`, or counts it again.
+    pub fn set(&mut self, part: ResponsePart, field: &str, ignore: bool) {
+        let fields = match part {
+            ResponsePart::Body => &mut self.body,
+            ResponsePart::Headers => &mut self.headers,
+        };
+        fields.retain(|f| f != field);
+        if ignore {
+            fields.push(field.to_owned());
+            fields.sort();
+        }
+    }
+
+    pub fn of(&self, part: ResponsePart) -> &[String] {
+        match part {
+            ResponsePart::Body => &self.body,
+            ResponsePart::Headers => &self.headers,
+        }
+    }
+}
+
+/// A part of a response that is compared on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponsePart {
+    Body,
+    Headers,
 }
 
 /// What the secret check passes over: SHA-256 hashes of a salt and each
@@ -267,6 +313,57 @@ impl LocalSettings {
         if !ignored.hashes.contains(&hash) {
             ignored.hashes.push(hash);
         }
+    }
+
+    /// What comparing the responses of the request at `path`, relative to
+    /// the collection, passes over.
+    pub fn ignored_differences(&self, path: &Path) -> IgnoredFields {
+        self.ignored_differences
+            .get(&slashes(path))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Has comparing the responses of the request at `path` pass over
+    /// `field`, or count it again.
+    pub fn ignore_difference(
+        &mut self,
+        path: &Path,
+        part: ResponsePart,
+        field: &str,
+        ignore: bool,
+    ) {
+        let key = slashes(path);
+        let mut fields = self.ignored_differences.remove(&key).unwrap_or_default();
+        fields.set(part, field, ignore);
+        if fields != IgnoredFields::default() {
+            self.ignored_differences.insert(key, fields);
+        }
+    }
+
+    /// After the request or folder at `old` was moved to `new`: what is kept
+    /// for it follows. With no `new` it was deleted, and what was kept goes
+    /// too. Tells whether anything changed.
+    pub fn request_moved(&mut self, old: &Path, new: Option<&Path>) -> bool {
+        let moved: Vec<String> = self
+            .ignored_differences
+            .keys()
+            .filter(|key| Path::new(key).starts_with(old))
+            .cloned()
+            .collect();
+        for key in &moved {
+            let fields = self.ignored_differences.remove(key);
+            let rest = Path::new(key).strip_prefix(old).ok();
+            if let (Some(fields), Some(rest), Some(new)) = (fields, rest, new) {
+                let to = if rest.as_os_str().is_empty() {
+                    slashes(new)
+                } else {
+                    slashes(&new.join(rest))
+                };
+                self.ignored_differences.insert(to, fields);
+            }
+        }
+        !moved.is_empty()
     }
 
     /// Whether sending with this environment asks first.
@@ -503,15 +600,19 @@ impl LocalSettings {
     }
 }
 
+/// `path` with `/` between folders.
+fn slashes(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// `path` as kept in the settings: relative to the collection in `root`,
 /// with `/`, when inside it.
 fn entry(root: &Path, path: &Path) -> String {
     match path.strip_prefix(root) {
-        Ok(inside) => inside
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
+        Ok(inside) => slashes(inside),
         Err(_) => path.to_string_lossy().into_owned(),
     }
 }
@@ -620,5 +721,41 @@ mod tests {
         fs::write(LocalSettings::path(dir.path()), "{").unwrap();
         let err = LocalSettings::load(dir.path()).unwrap_err();
         assert!(err.contains("local.json is not valid"), "{err}");
+    }
+
+    #[test]
+    fn ignored_differences_are_kept_for_their_request_and_follow_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = Path::new("orders/list.butter");
+        let mut settings = LocalSettings::default();
+        settings.ignore_difference(list, ResponsePart::Body, "generatedAt", true);
+        settings.ignore_difference(list, ResponsePart::Body, "generatedAt", true);
+        settings.ignore_difference(list, ResponsePart::Headers, "date", true);
+        settings.save(dir.path()).unwrap();
+        let mut settings = LocalSettings::load(dir.path()).unwrap();
+        let kept = IgnoredFields {
+            body: vec!["generatedAt".to_owned()],
+            headers: vec!["date".to_owned()],
+        };
+        assert_eq!(settings.ignored_differences(list), kept);
+        let other = Path::new("orders/get.butter");
+        assert_eq!(
+            settings.ignored_differences(other),
+            IgnoredFields::default()
+        );
+
+        // Its folder is renamed, then it is itself.
+        assert!(settings.request_moved(Path::new("orders"), Some(Path::new("shop/sales"))));
+        let moved = Path::new("shop/sales/list.butter");
+        assert_eq!(settings.ignored_differences(moved), kept);
+        let renamed = Path::new("shop/sales/all.butter");
+        assert!(settings.request_moved(moved, Some(renamed)));
+        assert_eq!(settings.ignored_differences(renamed), kept);
+        assert!(!settings.request_moved(moved, None));
+
+        settings.ignore_difference(renamed, ResponsePart::Body, "generatedAt", false);
+        assert_eq!(settings.ignored_differences(renamed).body, [""; 0]);
+        assert!(settings.request_moved(Path::new("shop"), None));
+        assert_eq!(settings, LocalSettings::default());
     }
 }

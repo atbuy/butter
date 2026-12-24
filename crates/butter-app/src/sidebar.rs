@@ -30,10 +30,10 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt, h_flex, v_flex};
 
 use crate::actions::{
-    self, CollapseOrParent, DeleteItem, DuplicateItem, ExpandOrChild, ExportFolder, ExtendNext,
-    ExtendPrevious, FolderSettings, GitHistory, ImportFile, NewFolder, NewRequest, RenameItem,
-    RevealItem, RunCollection, RunFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious,
-    SendRequest, SendSeveral, ToggleFolder,
+    self, CollapseOrParent, CompareEnvironments, DeleteItem, DuplicateItem, ExpandOrChild,
+    ExportFolder, ExtendNext, ExtendPrevious, FolderSettings, GitHistory, ImportFile, NewFolder,
+    NewRequest, RenameItem, RevealItem, RunCollection, RunFolder, SelectFirst, SelectLast,
+    SelectNext, SelectPrevious, SendRequest, SendSeveral, ToggleFolder,
 };
 use crate::theme::{self, Colors};
 use crate::ui;
@@ -65,6 +65,8 @@ pub enum SidebarEvent {
     SendTogether(Vec<PathBuf>),
     /// Send this request several times at once.
     SendSeveral(PathBuf),
+    /// Compare this request in two environments.
+    CompareEnvironments(PathBuf),
     /// Show the Git history of this request.
     GitHistory(PathBuf),
     /// Copy this request as code.
@@ -447,14 +449,25 @@ impl Sidebar {
         cx.emit(SidebarEvent::SendTogether(paths));
     }
 
-    /// Sends the selected request several times. On a folder it is the
-    /// request shown, as everywhere else in the window.
     fn on_send_several(&mut self, _: &SendSeveral, _: &mut Window, cx: &mut Context<Self>) {
+        self.on_one_request(SidebarEvent::SendSeveral, cx);
+    }
+
+    fn on_compare_environments(
+        &mut self,
+        _: &CompareEnvironments,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_one_request(SidebarEvent::CompareEnvironments, cx);
+    }
+
+    /// Asks for something with the selected request. On a folder it is the
+    /// request shown, as everywhere else in the window.
+    fn on_one_request(&self, event: fn(PathBuf) -> SidebarEvent, cx: &mut Context<Self>) {
         let row = self.only_row().map(|ix| &self.rows[ix]);
         match row {
-            Some(row) if row.kind == RowKind::Request => {
-                cx.emit(SidebarEvent::SendSeveral(row.path.clone()));
-            }
+            Some(row) if row.kind == RowKind::Request => cx.emit(event(row.path.clone())),
             _ if self.picked.is_empty() => cx.propagate(),
             _ => {}
         }
@@ -1157,9 +1170,13 @@ impl Sidebar {
             .context_menu(move |menu, window, cx| {
                 if together > 0 {
                     return menu.action_context(focus.clone()).item(
-                        PopupMenuItem::new(format!("Send {together} requests"))
-                            .icon(Icon::empty().path("icons/play.svg"))
-                            .action(Box::new(SendRequest)),
+                        PopupMenuItem::new(if together == 2 {
+                            "Send and compare 2 requests".to_owned()
+                        } else {
+                            format!("Send {together} requests")
+                        })
+                        .icon(Icon::empty().path("icons/play.svg"))
+                        .action(Box::new(SendRequest)),
                     );
                 }
                 row_menu(menu, &focus, row_kind, in_git, window, cx)
@@ -1576,11 +1593,17 @@ fn row_menu(
                 .action(Box::new(ExportFolder)),
         )
     } else {
-        let menu = menu.item(
-            PopupMenuItem::new("Send several…")
-                .icon(Icon::empty().path("icons/play.svg"))
-                .action(Box::new(SendSeveral)),
-        );
+        let menu = menu
+            .item(
+                PopupMenuItem::new("Send several…")
+                    .icon(Icon::empty().path("icons/play.svg"))
+                    .action(Box::new(SendSeveral)),
+            )
+            .item(
+                PopupMenuItem::new("Compare environments…")
+                    .icon(Icon::empty().path("icons/diff.svg"))
+                    .action(Box::new(CompareEnvironments)),
+            );
         crate::copy_code::submenu(menu, window, cx).when(in_git, |menu| {
             menu.item(
                 PopupMenuItem::new("Git history")
@@ -1773,6 +1796,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::on_extend_next))
             .on_action(cx.listener(Self::on_send))
             .on_action(cx.listener(Self::on_send_several))
+            .on_action(cx.listener(Self::on_compare_environments))
             .on_action(cx.listener(Self::on_select_first))
             .on_action(cx.listener(Self::on_select_last))
             .on_action(cx.listener(Self::on_collapse_or_parent))

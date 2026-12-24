@@ -1,36 +1,44 @@
 //! The results of requests sent together, in a tab: a row for each request
 //! with its status, time and size, and a bar on a clock they share, so what
 //! overlapped and what was slowest shows at a glance. Below the rows is the
-//! response of the one selected.
+//! response of the one selected, or two of them compared.
+//!
+//! Two requests sent together are there to be compared, so they are from the
+//! start. So are a request's last two sends, which weren't sent together.
 //!
 //! Each send is kept in the history as it ends. Closing the tab doesn't stop
 //! the requests on their way; cancelling them does.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use butter_core::http::{Exchange, format_duration, format_size};
+use butter_core::http::{Exchange, Hop, format_duration, format_size};
 use butter_core::model::{Method, Request};
 use butter_core::sending::Spot;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     Window, div, px, relative, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::resizable::{resizable_panel, v_resizable};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
-use tokio::task::AbortHandle;
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use jiff::Zoned;
 
 use crate::actions::{self, SendRequest};
-use crate::engine::{self, Moments, Outcome, Sending, Sent};
-use crate::request_view::Started;
-use crate::response_panel::{ResponsePanel, ResponsePanelEvent, status_color, status_text};
+use crate::compare_view::{CompareEvent, CompareView, Side};
+use crate::engine::{Outcome, Sent};
+use crate::env_color;
+use crate::flight::{
+    self, Clock, DIVISIONS, Earlier, Flight, Label, State, Target, phase_colors, render_track,
+};
+use crate::history_list::{day_label, local_millis};
+use crate::response_panel::{ResponsePanel, ResponsePanelEvent, status_color};
 use crate::session::Session;
 use crate::sidebar::method_label;
 use crate::theme;
@@ -44,18 +52,15 @@ const TAB_DIR: &str = ".butter/together";
 const ROW_HEIGHT: f32 = 32.0;
 const AXIS_HEIGHT: f32 = 26.0;
 const LEGEND_HEIGHT: f32 = 30.0;
-const BAR_HEIGHT: f32 = 10.0;
 /// How many rows show before the list scrolls, until it is resized.
 const ROWS_SHOWN: usize = 8;
-/// The parts the clock is divided into.
-const DIVISIONS: u8 = 4;
 /// The narrowest clock with room for the times between its two ends.
 const LABELLED_CLOCK: f32 = 280.0;
 /// How often the bars grow while requests are on their way.
 const FRAME: Duration = Duration::from_millis(50);
 
 /// Requests to send together, and how many times each.
-pub type Group = Vec<(PathBuf, usize)>;
+pub type Group = Vec<Target>;
 
 pub enum TogetherEvent {
     /// Open this request in its own tab.
@@ -68,107 +73,13 @@ pub enum TogetherEvent {
     Notice(String),
 }
 
-enum State {
-    /// Being prepared, or sent and not answered yet.
-    Going,
-    Done(Arc<Sent>),
-    Cancelled {
-        at: Instant,
-    },
-}
-
-/// One of the requests, and how it went.
-struct Row {
-    path: PathBuf,
-    name: SharedString,
-    /// Which one it is of those that send the same request, from 1.
-    number: Option<usize>,
-    method: Option<Method>,
-    moments: Arc<Moments>,
-    abort: AbortHandle,
-    stop: Arc<std::sync::atomic::AtomicBool>,
-    state: State,
-}
-
-impl Row {
-    /// Its name, and which one it is when there are several.
-    fn title(&self) -> String {
-        match self.number {
-            Some(n) => format!("{} #{n}", self.name),
-            None => self.name.to_string(),
-        }
-    }
-
-    fn is_going(&self) -> bool {
-        matches!(self.state, State::Going)
-    }
-
-    fn exchange(&self) -> Option<&Exchange> {
-        match &self.state {
-            State::Done(sent) => match &sent.outcome {
-                Outcome::Response(exchange) => Some(exchange),
-                Outcome::NotPrepared(_) | Outcome::NotSent(_) => None,
-            },
-            State::Going | State::Cancelled { .. } => None,
-        }
-    }
-
-    /// Why there is no response, in words.
-    fn problem(&self) -> Option<String> {
-        match &self.state {
-            State::Done(sent) => match &sent.outcome {
-                Outcome::NotPrepared(why) => Some(why.clone()),
-                Outcome::NotSent(err) => Some(engine::capitalized(&err.message)),
-                Outcome::Response(_) => None,
-            },
-            State::Going | State::Cancelled { .. } => None,
-        }
-    }
-
-    /// How long it has been on its way, or was.
-    fn took(&self, now: Instant) -> Option<Duration> {
-        let left = self.moments.left()?;
-        let end = match self.state {
-            State::Going => self.moments.back().unwrap_or(now),
-            State::Done(_) => self.moments.back()?,
-            State::Cancelled { at } => at,
-        };
-        Some(
-            self.exchange()
-                .map_or_else(|| end.saturating_duration_since(left), Exchange::total_time),
-        )
-    }
-
-    /// Where it begins on the clock that starts at `start`, and how long it
-    /// is.
-    fn span(&self, start: Instant, now: Instant) -> Option<(Duration, Duration)> {
-        let offset = self.moments.left()?.saturating_duration_since(start);
-        Some((offset, self.took(now)?))
-    }
-
-    fn status(&self) -> String {
-        match &self.state {
-            State::Going if self.moments.left().is_none() => "Preparing".to_owned(),
-            State::Going => "Sending".to_owned(),
-            State::Cancelled { .. } => "Cancelled".to_owned(),
-            State::Done(sent) => match &sent.outcome {
-                Outcome::Response(exchange) => {
-                    let r = exchange.response();
-                    status_text(r.status, &r.reason)
-                }
-                Outcome::NotPrepared(_) => "Not sent".to_owned(),
-                Outcome::NotSent(_) => "No response".to_owned(),
-            },
-        }
-    }
-}
-
-/// The clock the bars are drawn on.
-#[derive(Clone, Copy)]
-struct Clock {
-    start: Instant,
-    now: Instant,
-    length: Duration,
+/// The last two sends of a request, to compare.
+#[derive(Clone)]
+pub struct LastTwo {
+    pub path: PathBuf,
+    pub name: String,
+    pub earlier: Earlier,
+    pub latest: Earlier,
 }
 
 pub struct TogetherView {
@@ -176,18 +87,24 @@ pub struct TogetherView {
     /// Tells this tab from others of its kind.
     number: usize,
     environment: Option<String>,
-    rows: Vec<Row>,
+    rows: Vec<Flight>,
+    /// Whether they are the last two sends of a request: sending again
+    /// compares the new one with the latest of them.
+    last_two: bool,
     /// Counts the sends of the whole group, so one that ends late isn't
     /// taken for the group's next.
     round: usize,
     selected: usize,
+    /// The row compared with the one selected.
+    other: Option<usize>,
     response: Entity<ResponsePanel>,
+    compare: Entity<CompareView>,
     /// Whether the clock is too narrow for all its times.
     narrow: bool,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     tick: Task<()>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<TogetherEvent> for TogetherView {}
@@ -200,20 +117,29 @@ impl TogetherView {
         cx: &mut Context<Self>,
     ) -> Self {
         let response = cx.new(|_| ResponsePanel::new().read_only());
-        let subscription = cx.subscribe_in(&response, window, Self::on_response_event);
+        let compare = cx.new(|cx| CompareView::new(session.clone(), cx));
+        let subscriptions = [
+            cx.subscribe_in(&response, window, Self::on_response_event),
+            cx.subscribe(&compare, |_, _, CompareEvent::Notice(message), cx| {
+                cx.emit(TogetherEvent::Notice(message.clone()));
+            }),
+        ];
         Self {
             session,
             number,
             environment: None,
             rows: Vec::new(),
+            last_two: false,
             round: 0,
             selected: 0,
+            other: None,
             response,
+            compare,
             narrow: false,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
             tick: Task::ready(()),
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -228,9 +154,16 @@ impl TogetherView {
 
     pub fn name(&self) -> String {
         match (self.only_request(), self.rows.as_slice()) {
+            (Some(_), [first, _]) => format!("Compare {}", first.name),
+            (None, [_, _]) => "Compare 2 requests".to_owned(),
             (Some(_), [first, _, ..]) => format!("{} × {}", first.name, self.rows.len()),
             _ => plural(self.rows.len(), "request", "requests"),
         }
+    }
+
+    /// Whether it is two requests, shown to be compared.
+    pub fn is_pair(&self) -> bool {
+        self.rows.len() == 2
     }
 
     /// The request, when all the results are of the same one.
@@ -244,64 +177,49 @@ impl TogetherView {
 
     /// Whether any request is still being prepared or on its way.
     pub fn is_sending(&self) -> bool {
-        self.rows.iter().any(Row::is_going)
+        self.rows.iter().any(Flight::is_going)
     }
 
     /// Sends each of `requests` as many times as it says, all together, in
-    /// place of the results shown.
-    pub fn send(&mut self, requests: &[(PathBuf, Request, usize)], cx: &mut Context<Self>) {
+    /// place of the results shown. With `again` they are those shown.
+    pub fn send(&mut self, requests: &[(Target, Request)], again: bool, cx: &mut Context<Self>) {
         if self.is_sending() || requests.is_empty() {
             return;
         }
         let session = self.session.read(cx);
         self.environment = session.environment().map(str::to_owned);
-        let mut about = Vec::new();
         let mut jobs = Vec::new();
-        for (path, request, times) in requests {
-            let name = SharedString::from(request.name.clone());
-            for n in 1..=*times {
-                let number = (*times > 1).then_some(n);
-                about.push((name.clone(), number, request.method));
-                jobs.push(session.job(path, request.clone()));
+        for (target, request) in requests {
+            let environment = target.environment.name(session).map(str::to_owned);
+            for n in 1..=target.times {
+                let label = Label {
+                    name: request.name.clone().into(),
+                    number: (target.times > 1).then_some(n),
+                    choice: target.environment.clone(),
+                };
+                let job = session.job_with(&target.path, request.clone(), environment.clone());
+                jobs.push((label, job));
             }
         }
-        let started: Vec<_> = jobs.iter().map(Started::of).collect();
-        self.round += 1;
-        self.rows.clear();
-        for (ix, (sending, (started, (name, number, method)))) in engine::send_together(jobs)
-            .into_iter()
-            .zip(started.into_iter().zip(about))
-            .enumerate()
-        {
-            let Sending { handle, moments } = sending;
-            self.rows.push(Row {
-                path: started.path.clone(),
-                name,
-                number,
-                method,
-                moments,
-                abort: handle.abort_handle(),
-                stop: Arc::clone(&started.stop),
-                state: State::Going,
-            });
-            let (round, session) = (self.round, self.session.clone());
-            // Not stopped with the tab: what was sent is still kept.
-            cx.spawn(async move |this, cx| {
-                let sent = match handle.await {
-                    Ok(sent) => sent,
-                    Err(err) if err.is_cancelled() => return,
-                    Err(err) => Sent::not_prepared(format!("Sending stopped unexpectedly: {err}")),
-                };
-                let sent = Arc::new(sent);
-                session.update(cx, |session, cx| started.finish(&sent, session, cx));
-                this.update(cx, |this, cx| this.finished(round, ix, sent, cx))
-                    .ok();
-            })
-            .detach();
+        self.last_two &= again && jobs.len() == 1;
+        // The latest that has a response stays, to compare the new one with.
+        let mut kept = std::mem::take(&mut self.rows);
+        kept.retain(|_| self.last_two);
+        if let Some(latest) = kept.iter().rposition(|row| row.exchange().is_some()) {
+            self.rows.push(kept.swap_remove(latest));
         }
-        self.selected = 0;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.show_response(cx);
+        for row in &mut self.rows {
+            row.set_earlier();
+        }
+        let first = self.rows.len();
+        self.round += 1;
+        let round = self.round;
+        let session = self.session.clone();
+        let sent = flight::launch(jobs, &session, cx, move |this, ix, sent, cx| {
+            this.finished(round, first + ix, sent, cx);
+        });
+        self.rows.extend(sent);
+        self.show_rows(cx);
         self.tick = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(FRAME).await;
@@ -317,6 +235,35 @@ impl TogetherView {
         cx.notify();
     }
 
+    /// Compares the last two sends of a request.
+    pub fn compare_last_two(&mut self, two: LastTwo, cx: &mut Context<Self>) {
+        let LastTwo {
+            path,
+            name,
+            earlier,
+            latest,
+        } = two;
+        self.round += 1;
+        self.last_two = true;
+        self.rows = [earlier, latest]
+            .into_iter()
+            .map(|sent| {
+                let method = method_of(&sent.sent);
+                Flight::ended(path.clone(), name.clone().into(), method, sent)
+            })
+            .collect();
+        self.show_rows(cx);
+        cx.notify();
+    }
+
+    /// Shows the first of new rows, or compares them when there are two.
+    fn show_rows(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0;
+        self.other = self.is_pair().then_some(1);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.show_selected(cx);
+    }
+
     fn finished(&mut self, round: usize, ix: usize, sent: Arc<Sent>, cx: &mut Context<Self>) {
         if round != self.round {
             return;
@@ -325,8 +272,8 @@ impl TogetherView {
             && row.is_going()
         {
             row.state = State::Done(sent);
-            if ix == self.selected {
-                self.show_response(cx);
+            if self.is_selected(ix) {
+                self.show_selected(cx);
             }
             cx.notify();
         }
@@ -336,10 +283,21 @@ impl TogetherView {
     pub fn send_again(&mut self, cx: &mut Context<Self>) {
         if !self.is_sending() {
             let mut group = Group::new();
-            for row in &self.rows {
+            let rows = if self.last_two {
+                &self.rows[..1]
+            } else {
+                &self.rows[..]
+            };
+            for row in rows {
                 match group.last_mut() {
-                    Some((path, times)) if *path == row.path => *times += 1,
-                    _ => group.push((row.path.clone(), 1)),
+                    Some(target) if target.path == row.path && target.environment == row.choice => {
+                        target.times += 1;
+                    }
+                    _ => group.push(Target {
+                        path: row.path.clone(),
+                        times: 1,
+                        environment: row.choice.clone(),
+                    }),
                 }
             }
             cx.emit(TogetherEvent::SendAgain(group));
@@ -347,14 +305,9 @@ impl TogetherView {
     }
 
     pub fn cancel(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.get_mut(ix)
-            && row.is_going()
-        {
-            row.stop.store(true, Ordering::Relaxed);
-            row.abort.abort();
-            row.state = State::Cancelled { at: Instant::now() };
-            if ix == self.selected {
-                self.show_response(cx);
+        if self.rows.get_mut(ix).is_some_and(Flight::cancel) {
+            if self.is_selected(ix) {
+                self.show_selected(cx);
             }
             cx.notify();
         }
@@ -367,7 +320,7 @@ impl TogetherView {
     }
 
     /// A request or folder was renamed or moved.
-    pub fn moved(&mut self, old: &Path, new: &Path) {
+    pub fn moved(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
         for row in &mut self.rows {
             if let Ok(rest) = row.path.strip_prefix(old) {
                 row.path = if rest.as_os_str().is_empty() {
@@ -377,16 +330,98 @@ impl TogetherView {
                 };
             }
         }
+        if let Some((left, right)) = self.pair() {
+            let paths = [left, right].map(|ix| self.rows[ix].path.clone());
+            self.compare.update(cx, |c, _| c.moved(paths));
+        }
     }
 
     // ----- The response -----
 
-    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// Whether row `ix` is selected, or compared with the one selected.
+    fn is_selected(&self, ix: usize) -> bool {
+        self.selected == ix || self.other == Some(ix)
+    }
+
+    /// The two rows compared, in order.
+    fn pair(&self) -> Option<(usize, usize)> {
+        let other = self.other.filter(|other| *other < self.rows.len())?;
+        let (a, b) = (self.selected.min(other), self.selected.max(other));
+        (a != b && b < self.rows.len()).then_some((a, b))
+    }
+
+    /// Selects row `ix`: alone, or together with the one it is compared to.
+    fn select(&mut self, ix: usize, other: Option<usize>, cx: &mut Context<Self>) {
         if ix < self.rows.len() {
             self.selected = ix;
+            self.other = other.filter(|other| *other != ix);
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-            self.show_response(cx);
+            self.show_selected(cx);
             cx.notify();
+        }
+    }
+
+    /// Selects row `ix` too, to compare it with the one selected first.
+    fn extend_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let first = self.other.unwrap_or(self.selected);
+        self.select(ix, Some(first), cx);
+    }
+
+    /// Compares the two there are.
+    fn compare_both(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_pair() {
+            self.select(0, Some(1), cx);
+            window.focus(&self.compare.focus_handle(cx), cx);
+        }
+    }
+
+    /// Shows the response of the row selected, or the two selected
+    /// compared.
+    fn show_selected(&mut self, cx: &mut Context<Self>) {
+        let Some((left, right)) = self.pair() else {
+            self.show_response(cx);
+            return;
+        };
+        let rows = [left, right].map(|ix| &self.rows[ix]);
+        let sides = rows.map(|row| {
+            let State::Done(sent) = &row.state else {
+                return None;
+            };
+            row.exchange()?;
+            Some(Side {
+                path: row.path.clone(),
+                sent: Arc::clone(sent),
+                kept: row.kept,
+                cut: row.cut,
+            })
+        });
+        let message = if rows.iter().any(|row| row.is_going()) {
+            None
+        } else {
+            let mut without = rows.iter().filter(|row| row.exchange().is_none());
+            without.next().map(|row| {
+                if without.next().is_some() {
+                    "Neither has a response to compare.".to_owned()
+                } else {
+                    format!("{} has no response to compare.", self.described(row))
+                }
+            })
+        };
+        self.compare.update(cx, |compare, cx| match sides {
+            [Some(left), Some(right)] => compare.show([left, right], cx),
+            _ => compare.clear(message, cx),
+        });
+    }
+
+    /// The request in words, with what tells it from the one it is compared
+    /// with.
+    fn described(&self, row: &Flight) -> String {
+        let title = format!("“{}”", row.title());
+        match &row.environment {
+            Some(environment) if self.only_request().is_some() && row.number.is_none() => {
+                format!("{title} with {environment}")
+            }
+            _ => title,
         }
     }
 
@@ -396,7 +431,7 @@ impl TogetherView {
         };
         let now = Instant::now();
         let took = row.took(now).unwrap_or_default();
-        let since = row.moments.left().unwrap_or(now);
+        let since = row.left().unwrap_or(now);
         self.response.update(cx, |r, cx| match &row.state {
             State::Going => r.set_sending_since(since, cx),
             State::Done(sent) => r.set_shared(Arc::clone(sent), cx),
@@ -432,14 +467,12 @@ impl TogetherView {
 
     /// The moment the first request left: where the clock starts.
     fn start(&self) -> Option<Instant> {
-        self.rows.iter().filter_map(|r| r.moments.left()).min()
+        self.rows.iter().filter_map(Flight::left).min()
     }
 
     /// The time until the last one ended, or until now.
     fn elapsed(&self, now: Instant) -> Duration {
-        let Some(start) = self.start() else {
-            return Duration::ZERO;
-        };
+        let start = self.start().unwrap_or(now);
         self.rows
             .iter()
             .filter_map(|r| r.span(start, now))
@@ -451,13 +484,13 @@ impl TogetherView {
     /// What happened, in the order it matters: `true` marks what went wrong.
     fn summary(&self, now: Instant) -> Vec<(String, bool)> {
         let total = self.rows.len();
-        let count = |f: &dyn Fn(&Row) -> bool| self.rows.iter().filter(|r| f(r)).count();
-        let going = count(&Row::is_going);
-        let not_sent = count(&|r| r.problem().is_some() && r.moments.left().is_none());
+        let count = |f: &dyn Fn(&Flight) -> bool| self.rows.iter().filter(|r| f(r)).count();
+        let going = count(&Flight::is_going);
+        let not_sent = count(&|r| r.problem().is_some() && r.left().is_none());
         let cancelled = count(&|r| matches!(r.state, State::Cancelled { .. }));
         let errors = count(&|r| {
             r.exchange().is_some_and(|e| e.response().status >= 400)
-                || (r.problem().is_some() && r.moments.left().is_some())
+                || (r.problem().is_some() && r.left().is_some())
         });
         let mut parts = Vec::new();
         if errors > 0 {
@@ -529,19 +562,68 @@ impl TogetherView {
                     })),
             )
             .child(div().flex_1())
-            .child(if self.is_sending() {
-                ui::button("cancel-all")
-                    .debug_selector(|| "cancel-all".to_owned())
-                    .outline()
-                    .label("Cancel all")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_all(cx)))
-            } else {
-                ui::button("send-again")
-                    .primary()
-                    .label("Send again")
-                    .tooltip_with_action("Send again", &SendRequest, Some(actions::WORKSPACE))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_again(cx)))
-            })
+            .child(self.render_send(cx))
+    }
+
+    /// Sends them again, or stops those on their way.
+    fn render_send(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        if self.is_sending() {
+            return ui::button("cancel-all")
+                .debug_selector(|| "cancel-all".to_owned())
+                .outline()
+                .label(if self.last_two {
+                    "Cancel"
+                } else {
+                    "Cancel all"
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_all(cx)));
+        }
+        let label = if self.is_pair() && !self.last_two {
+            "Send both"
+        } else {
+            "Send again"
+        };
+        ui::button("send-again")
+            .primary()
+            .label(label)
+            .tooltip_with_action(label, &SendRequest, Some(actions::WORKSPACE))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_again(cx)))
+    }
+
+    /// Two requests to compare: their rows, and the button to send them.
+    fn render_pair(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let keyboard = window.last_input_was_keyboard() && self.focus.is_focused(window);
+        let clock = self.clock();
+        let rows: Vec<_> = (0..self.rows.len())
+            .map(|ix| self.render_row(ix, keyboard, clock, cx))
+            .collect();
+        h_flex()
+            .flex_none()
+            .pl(px(6.0))
+            .pr_3()
+            .py(px(6.0))
+            .gap_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                v_flex()
+                    .id("together-rows")
+                    .role(gpui::Role::List)
+                    .aria_label("Results")
+                    .flex_1()
+                    .min_w_0()
+                    .children(rows),
+            )
+            .child(self.render_send(cx))
+    }
+
+    fn clock(&self) -> Clock {
+        let now = Instant::now();
+        Clock {
+            start: self.start().unwrap_or(now),
+            now,
+            length: scale(self.elapsed(now)),
+        }
     }
 
     fn render_rows(
@@ -552,12 +634,7 @@ impl TogetherView {
     ) -> Vec<AnyElement> {
         // The selected row shows a ring while the list has keyboard focus.
         let keyboard = window.last_input_was_keyboard() && self.focus.is_focused(window);
-        let now = Instant::now();
-        let clock = Clock {
-            start: self.start().unwrap_or(now),
-            now,
-            length: scale(self.elapsed(now)),
-        };
+        let clock = self.clock();
         range
             .filter(|ix| *ix < self.rows.len())
             .map(|ix| self.render_row(ix, keyboard, clock, cx))
@@ -574,7 +651,9 @@ impl TogetherView {
         let theme = cx.theme();
         let colors = theme::colors(cx);
         let row = &self.rows[ix];
-        let selected = self.selected == ix;
+        let selected = self.is_selected(ix);
+        // Of two, both being compared needs no marking.
+        let marked = selected && !(self.is_pair() && self.pair().is_some());
         let status = row.status();
         let status_color = match &row.state {
             State::Going | State::Cancelled { .. } => colors.text_secondary,
@@ -589,7 +668,9 @@ impl TogetherView {
         let size = row
             .exchange()
             .map_or_default(|e| format_size(e.response().body.len()));
-        let mut description = vec![status.clone()];
+        let origin = self.is_pair().then(|| self.origin(row, cx));
+        let mut description: Vec<String> = origin.iter().map(|(name, _)| name.clone()).collect();
+        description.push(status.clone());
         description.extend(problem.clone());
         description.extend(
             [&time, &size]
@@ -598,13 +679,6 @@ impl TogetherView {
                 .cloned(),
         );
         let method = row.method.map_or("—", method_label);
-        let track = match problem {
-            Some(problem) => div()
-                .truncate()
-                .text_color(colors.text_secondary)
-                .child(problem),
-            None => render_track(row, clock, cx),
-        };
         let cancel = row.is_going().then(|| {
             ui::button(("cancel", ix))
                 .ghost()
@@ -616,23 +690,17 @@ impl TogetherView {
                     this.cancel(ix, cx);
                 }))
         });
-        cells([
-            h_flex()
-                .gap(px(8.0))
-                .child(ui::method_badge(row.method, method, cx).w(px(ui::BADGE_COLUMN_WIDTH)))
-                .child(div().min_w_0().truncate().child(row.name.clone()))
-                .children(row.number.map(|n| {
-                    div()
-                        .flex_none()
-                        .text_color(colors.text_secondary)
-                        .child(format!("#{n}"))
-                })),
-            div().truncate().text_color(status_color).child(status),
-            track,
-            number(colors.text_secondary).child(time),
-            number(colors.text_secondary).child(size),
-            div().children(cancel),
-        ])
+        cells(
+            self.is_pair(),
+            [
+                render_name(row, method, origin, cx),
+                div().truncate().text_color(status_color).child(status),
+                self.render_clock(ix, problem, clock, cx),
+                number(colors.text_secondary).child(time),
+                number(colors.text_secondary).child(size),
+                div().children(cancel),
+            ],
+        )
         .id(("together", ix))
         .role(gpui::Role::ListItem)
         .aria_label(format!("{method} {}", row.title()))
@@ -647,16 +715,113 @@ impl TogetherView {
             gpui::transparent_black()
         })
         .cursor_pointer()
-        .when(selected, |d| d.bg(colors.selected))
-        .when(!selected, |d| d.hover(|s| s.bg(colors.raised)))
+        .when(marked, |d| d.bg(colors.selected))
+        .when(!marked, |d| d.hover(|s| s.bg(colors.raised)))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             window.focus(&this.focus, cx);
-            this.select(ix, cx);
+            let modifiers = event.modifiers();
+            if modifiers.shift || modifiers.secondary(cx) {
+                this.extend_to(ix, cx);
+                return;
+            }
+            this.select(ix, None, cx);
             if event.click_count() > 1 {
                 this.open_selected(cx);
             }
         }))
+        .context_menu(self.row_menu(ix, cx))
         .into_any_element()
+    }
+
+    /// Where row `ix`'s time went, or why it has no response.
+    fn render_clock(&self, ix: usize, problem: Option<String>, clock: Clock, cx: &App) -> Div {
+        if let Some(problem) = problem {
+            return div()
+                .truncate()
+                .text_color(theme::colors(cx).text_secondary)
+                .child(problem);
+        }
+        let row = &self.rows[ix];
+        let track = render_track(row, clock, cx);
+        // Two have no legend below them to say what the colours are.
+        match row.phases_in_words().filter(|_| self.is_pair()) {
+            Some(words) => div().child(
+                track
+                    .id(("clock", ix))
+                    .tooltip(move |window, cx| ui::tooltip(words.clone()).build(window, cx)),
+            ),
+            None => track,
+        }
+    }
+
+    /// The right-click menu of row `ix`.
+    fn row_menu(
+        &self,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static + use<>
+    {
+        let this = cx.entity().downgrade();
+        let first = self.other.unwrap_or(self.selected);
+        let with = self
+            .rows
+            .get(first)
+            .filter(|_| first != ix)
+            .map(|row| format!("Compare with {}", row.title()));
+        move |menu, _, _| {
+            let (compare, open) = (this.clone(), this.clone());
+            let menu = match &with {
+                Some(label) => menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .icon(Icon::empty().path("icons/diff.svg"))
+                        .on_click(move |_, _, cx| {
+                            compare
+                                .update(cx, |this, cx| this.select(ix, Some(first), cx))
+                                .ok();
+                        }),
+                ),
+                None => menu,
+            };
+            menu.item(
+                PopupMenuItem::new("Open request")
+                    .icon(Icon::empty().path("icons/external-link.svg"))
+                    .on_click(move |_, _, cx| {
+                        open.update(cx, |this, cx| {
+                            if let Some(row) = this.rows.get(ix) {
+                                cx.emit(TogetherEvent::Open(row.path.clone()));
+                            }
+                        })
+                        .ok();
+                    }),
+            )
+        }
+    }
+
+    /// What tells one of two apart: the environment it was sent with, and
+    /// when, for one sent earlier.
+    fn origin(&self, row: &Flight, cx: &App) -> (String, Option<Hsla>) {
+        let session = self.session.read(cx);
+        let color = row
+            .environment
+            .as_deref()
+            .and_then(|name| session.collection().environment(name))
+            .and_then(env_color::of);
+        let mut text = row
+            .environment
+            .clone()
+            .unwrap_or_else(|| "No environment".to_owned());
+        if let Some(sent) = row.earlier {
+            let millis = sent.duration_since(UNIX_EPOCH).unwrap_or_default();
+            let when = local_millis(u64::try_from(millis.as_millis()).unwrap_or(u64::MAX));
+            let now = Zoned::now();
+            text.push_str(", ");
+            if when.date() != now.date() {
+                text.push_str(&day_label(&when, &now));
+                text.push(' ');
+            }
+            text.push_str(&when.strftime("%H:%M:%S").to_string());
+        }
+        (text, color)
     }
 
     fn render_axis(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -694,14 +859,17 @@ impl TogetherView {
                     tick.left(relative(f32::from(n) / f32::from(DIVISIONS)))
                 }
             }));
-        let header = cells([
-            div().child("Request"),
-            div().child("Status"),
-            ticks,
-            number(colors.text_secondary).child("Time"),
-            number(colors.text_secondary).child("Size"),
-            div(),
-        ]);
+        let header = cells(
+            false,
+            [
+                div().child("Request"),
+                div().child("Status"),
+                ticks,
+                number(colors.text_secondary).child("Time"),
+                number(colors.text_secondary).child("Size"),
+                div(),
+            ],
+        );
         // The rows sit inside the list's padding and their own border.
         div()
             .flex_none()
@@ -732,6 +900,18 @@ impl TogetherView {
                             .child(row.title()),
                     )
                     .child(div().flex_1())
+                    .when(self.is_pair(), |d| {
+                        d.child(
+                            ui::button("compare")
+                                .debug_selector(|| "compare".to_owned())
+                                .outline()
+                                .small()
+                                .label("Compare")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.compare_both(window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         ui::button("open-request")
                             .outline()
@@ -774,19 +954,43 @@ impl TogetherView {
     pub fn response(&self) -> Entity<ResponsePanel> {
         self.response.clone()
     }
+
+    #[cfg(test)]
+    pub fn rows_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// The comparison, when two rows are.
+    #[cfg(test)]
+    pub fn comparison(&self) -> Option<Entity<CompareView>> {
+        self.pair().map(|_| self.compare.clone())
+    }
+
+    /// What tells the rows apart, as shown next to their names.
+    #[cfg(test)]
+    pub fn origins(&self, cx: &App) -> Vec<String> {
+        self.rows.iter().map(|r| self.origin(r, cx).0).collect()
+    }
 }
 
 /// A line of the table: the request, its status, the clock, the time, the
 /// size and a place for the row's button.
-fn cells(cells: [Div; 6]) -> Div {
+fn cells(pair: bool, cells: [Div; 6]) -> Div {
+    // Two are told apart by more than their names, so those have more room and
+    // the others give way first.
+    let (width, least, least_other) = if pair {
+        (320.0, 190.0, [60.0, 24.0])
+    } else {
+        (200.0, 120.0, [80.0, 120.0])
+    };
     let [name, status, clock, time, size, button] = cells;
     h_flex()
         .w_full()
         .px(px(8.0))
         .gap(px(12.0))
-        .child(name.w(px(200.0)).min_w(px(120.0)).overflow_hidden())
-        .child(status.w(px(170.0)).min_w(px(80.0)).truncate())
-        .child(clock.flex_1().min_w(px(120.0)))
+        .child(name.w(px(width)).min_w(px(least)).overflow_hidden())
+        .child(status.w(px(170.0)).min_w(px(least_other[0])).truncate())
+        .child(clock.flex_1().min_w(px(least_other[1])))
         .child(time.w(px(60.0)))
         .child(size.w(px(60.0)))
         .child(button.w(px(22.0)).flex_none())
@@ -799,75 +1003,6 @@ fn number(color: Hsla) -> Div {
         .justify_end()
         .whitespace_nowrap()
         .text_color(color)
-}
-
-/// The row's bar on the shared clock: one colour until the response is
-/// in, then where its time went.
-fn render_track(row: &Row, clock: Clock, cx: &App) -> Div {
-    let colors = theme::colors(cx);
-    let border = cx.theme().border;
-    let track = div()
-        .relative()
-        .h(px(BAR_HEIGHT))
-        .children((0..DIVISIONS).map(|n| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative(f32::from(n) / f32::from(DIVISIONS)))
-                .w(px(1.0))
-                .bg(border)
-        }));
-    let Some((offset, took)) = row.span(clock.start, clock.now) else {
-        return track;
-    };
-    let parts = match row.exchange() {
-        Some(exchange) => phases(exchange, cx).to_vec(),
-        None => vec![(took, colors.text_secondary)],
-    };
-    let parts: Vec<_> = parts.into_iter().filter(|(d, _)| !d.is_zero()).collect();
-    let whole: Duration = parts.iter().map(|(part, _)| *part).sum();
-    let last = parts.len().saturating_sub(1);
-    track.child(
-        h_flex()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(relative(share(offset, clock.length)))
-            .w(relative(share(took, clock.length)))
-            .min_w(px(2.0))
-            .children(parts.into_iter().enumerate().map(|(ix, (part, color))| {
-                div()
-                    .h_full()
-                    .w(relative(share(part, whole)))
-                    .bg(color)
-                    .when(ix == 0, |d| d.rounded_l(px(3.0)))
-                    .when(ix == last, |d| d.rounded_r(px(3.0)))
-            })),
-    )
-}
-
-/// Where the exchange's time went, all its hops together: connecting,
-/// waiting and downloading, each with its colour.
-fn phases(exchange: &Exchange, cx: &App) -> [(Duration, Hsla); 3] {
-    let sum = |f: &dyn Fn(&butter_core::http::Timing) -> Duration| {
-        exchange.hops.iter().map(|hop| f(&hop.timing)).sum()
-    };
-    let [connect, wait, download] = phase_colors(cx);
-    [
-        (sum(&|t| t.dns + t.connect + t.tls), connect),
-        (sum(&|t| t.send + t.wait), wait),
-        (sum(&|t| t.download), download),
-    ]
-}
-
-fn phase_colors(cx: &App) -> [Hsla; 3] {
-    let colors = theme::colors(cx);
-    [
-        colors.timing_connect,
-        colors.timing_wait,
-        colors.timing_download,
-    ]
 }
 
 fn render_legend(cx: &App) -> impl IntoElement {
@@ -891,12 +1026,43 @@ fn render_legend(cx: &App) -> impl IntoElement {
         )
 }
 
-/// `part` of `whole`, from 0 to 1.
-fn share(part: Duration, whole: Duration) -> f32 {
-    if whole.is_zero() {
-        return 0.0;
-    }
-    part.div_duration_f32(whole).clamp(0.0, 1.0)
+/// The request's name, with what tells it from the one it is compared with.
+fn render_name(
+    row: &Flight,
+    method: &'static str,
+    origin: Option<(String, Option<Hsla>)>,
+    cx: &App,
+) -> Div {
+    let quiet = theme::colors(cx).text_secondary;
+    let number = row
+        .number
+        .map(|n| div().flex_none().text_color(quiet).child(format!("#{n}")));
+    let origin = origin.map(|(name, color)| {
+        let marker = env_color::marker(color, cx).size(px(12.0)).flex_none();
+        h_flex()
+            .flex_none()
+            .max_w(px(180.0))
+            .gap(px(6.0))
+            .text_color(quiet)
+            .children(row.environment.is_some().then_some(marker))
+            .child(div().min_w_0().truncate().child(name))
+    });
+    h_flex()
+        .gap(px(8.0))
+        .child(ui::method_badge(row.method, method, cx).w(px(ui::BADGE_COLUMN_WIDTH)))
+        .child(div().min_w_0().truncate().child(row.name.clone()))
+        .children(number)
+        .children(origin)
+}
+
+/// The method a finished request was sent with.
+fn method_of(sent: &Sent) -> Option<Method> {
+    let hops: &[Hop] = match &sent.outcome {
+        Outcome::Response(Exchange { hops }) => hops,
+        Outcome::NotSent(err) => &err.hops,
+        Outcome::NotPrepared(_) => &[],
+    };
+    hops.first()?.request.method.parse().ok()
 }
 
 /// How long the clock is: the shortest that holds `longest` in divisions of
@@ -925,13 +1091,18 @@ fn format_tick(at: Duration) -> String {
 }
 
 impl Focusable for TogetherView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.is_pair() && self.pair().is_some() {
+            self.compare.focus_handle(cx)
+        } else {
+            self.focus.clone()
+        }
     }
 }
 
-impl Render for TogetherView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl TogetherView {
+    /// More than two requests: the table of them, over what is selected.
+    fn render_table(&self, bottom: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.rows.len();
         let list = div()
             .id("together-rows")
@@ -949,22 +1120,6 @@ impl Render for TogetherView {
         let height =
             AXIS_HEIGHT + ROW_HEIGHT * rows.clamp(2, ROWS_SHOWN) as f32 + LEGEND_HEIGHT + 2.0;
         v_flex()
-            .id("together-view")
-            .key_context(actions::TOGETHER)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &actions::SelectPrevious, _, cx| {
-                this.select(this.selected.saturating_sub(1), cx);
-            }))
-            .on_action(cx.listener(|this, _: &actions::SelectNext, _, cx| {
-                this.select(this.selected + 1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &actions::SelectFirst, _, cx| this.select(0, cx)))
-            .on_action(cx.listener(|this, _: &actions::SelectLast, _, cx| {
-                this.select(this.rows.len().saturating_sub(1), cx);
-            }))
-            .on_action(cx.listener(|this, _: &actions::ToggleFolder, _, cx| {
-                this.open_selected(cx);
-            }))
             .size_full()
             .child(self.render_header(cx))
             .child(
@@ -985,10 +1140,64 @@ impl Render for TogetherView {
                         .child(
                             resizable_panel()
                                 .size_range(px(140.0)..px(f32::MAX))
-                                .child(self.render_response(cx)),
+                                .child(bottom),
                         ),
                 ),
             )
+            .into_any_element()
+    }
+}
+
+impl Render for TogetherView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bottom = if self.pair().is_some() {
+            self.compare.clone().into_any_element()
+        } else {
+            self.render_response(cx).into_any_element()
+        };
+        let content = if self.is_pair() {
+            v_flex()
+                .size_full()
+                .child(self.render_pair(window, cx))
+                .child(div().flex_1().min_h_0().child(bottom))
+                .into_any_element()
+        } else {
+            self.render_table(bottom, cx)
+        };
+        div()
+            .id("together-view")
+            .key_context(actions::TOGETHER)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &actions::SelectPrevious, _, cx| {
+                this.select(this.selected.saturating_sub(1), None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::SelectNext, _, cx| {
+                let last = this.rows.len().saturating_sub(1);
+                this.select((this.selected + 1).min(last), None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::SelectFirst, _, cx| {
+                this.select(0, None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::SelectLast, _, cx| {
+                this.select(this.rows.len().saturating_sub(1), None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::ExtendPrevious, _, cx| {
+                this.extend_to(this.selected.saturating_sub(1), cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::ExtendNext, _, cx| {
+                let last = this.rows.len().saturating_sub(1);
+                this.extend_to((this.selected + 1).min(last), cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::ToggleFolder, window, cx| {
+                if this.focus.is_focused(window) {
+                    this.open_selected(cx);
+                } else {
+                    // Enter on a button presses it.
+                    cx.propagate();
+                }
+            }))
+            .size_full()
+            .child(content)
     }
 }
 
@@ -1007,13 +1216,5 @@ mod tests {
         assert_eq!(format_tick(ms(50)), "50 ms");
         assert_eq!(format_tick(ms(1_500)), "1.5 s");
         assert_eq!(format_tick(ms(2_000)), "2 s");
-    }
-
-    #[test]
-    fn shares_stay_within_the_bar() {
-        let ms = Duration::from_millis;
-        assert!((share(ms(50), ms(200)) - 0.25).abs() < 1e-6);
-        assert!((share(ms(300), ms(200)) - 1.0).abs() < 1e-6);
-        assert!(share(ms(5), ms(0)).abs() < 1e-6);
     }
 }

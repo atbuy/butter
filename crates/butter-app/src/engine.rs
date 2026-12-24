@@ -21,7 +21,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use butter_core::collection::{Collection, Node};
-use butter_core::history::{Record, RunRecord, RunResult, RunSummary, Store};
+use butter_core::history::{
+    Entry, Outcome as Kept, Record, RunRecord, RunResult, RunSummary, Store,
+};
 use butter_core::http::{Client, Exchange, Options, SendError};
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
@@ -252,6 +254,20 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
 }
 
 impl Sent {
+    /// A send kept in the history, its secrets masked when it was.
+    pub fn from_history(entry: Entry) -> Self {
+        Self {
+            outcome: match entry.outcome {
+                Kept::Response(exchange) => Outcome::Response(exchange),
+                Kept::NotSent(err) => Outcome::NotSent(err),
+            },
+            secrets: Vec::new(),
+            warnings: entry.warnings,
+            needs_environment: false,
+            report: entry.scripts.unwrap_or_default(),
+        }
+    }
+
     /// What the response panel shows of one request of a run.
     pub fn from_ran(ran: Ran) -> Self {
         let mut warnings = ran.warnings;
