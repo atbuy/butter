@@ -1922,7 +1922,6 @@ mod tests {
         };
         let sent = Sent {
             outcome: Outcome::Response(Exchange { hops: vec![hop] }),
-            request: None,
             secrets: vec!["t0ps3cret".into()],
             warnings: Vec::new(),
             report: butter_core::sending::Report::default(),

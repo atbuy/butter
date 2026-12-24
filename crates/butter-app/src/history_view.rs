@@ -85,7 +85,6 @@ impl HistoryView {
                 };
                 let sent = Sent {
                     outcome,
-                    request: None,
                     // Masked when kept: nothing is left to hide.
                     secrets: Vec::new(),
                     warnings: entry.warnings,

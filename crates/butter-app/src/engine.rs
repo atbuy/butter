@@ -6,6 +6,10 @@
 //! runtime's blocking threads. The UI awaits the task and can abort it to
 //! cancel; the job's cancel flag stops scripts that are running.
 //!
+//! A send has two stages: everything slow that comes before the network, and
+//! the sending itself. Requests sent together wait for each other between the
+//! two, so that they leave at the same moment.
+//!
 //! A collection run goes on a thread of its own, with a small runtime of
 //! its own: its scripts block while they run, and a run can be long. It
 //! keeps each send in the history as it goes and tells the UI through a
@@ -17,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 
 use butter_core::collection::{Collection, Node};
 use butter_core::history::{Record, RunRecord, RunResult, RunSummary, Store};
-use butter_core::http::{Client, Exchange, HttpRequest, Options, SendError};
+use butter_core::http::{Client, Exchange, Options, SendError};
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
 use butter_core::prepare::Context;
@@ -28,6 +32,7 @@ use butter_core::sending::{self, Memory, NotReady, Ready, Report, Scripts};
 use butter_core::snippet;
 use butter_core::vars::Variables;
 use tokio::runtime::Runtime;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 /// What is needed to send one request.
@@ -83,8 +88,6 @@ pub enum Outcome {
 /// A finished send.
 pub struct Sent {
     pub outcome: Outcome,
-    /// The request as prepared, before the engine added its own headers.
-    pub request: Option<HttpRequest>,
     /// Secret values in the request, to hide wherever it is shown.
     pub secrets: Vec<String>,
     /// Missing variables, variables that weren't captured, and scripts
@@ -98,7 +101,6 @@ impl Sent {
     pub fn not_prepared(message: String) -> Self {
         Self {
             outcome: Outcome::NotPrepared(message),
-            request: None,
             secrets: Vec::new(),
             warnings: Vec::new(),
             report: Report::default(),
@@ -128,58 +130,87 @@ fn client() -> &'static Client {
 /// Starts sending. Abort the handle to cancel, and set the job's cancel
 /// flag to stop its scripts.
 pub fn send(job: Job) -> JoinHandle<Sent> {
-    runtime().spawn(async move {
-        let prepared = tokio::task::spawn_blocking(move || prepare_job(job)).await;
-        let (mut job, scripts, ready, mut sent) = match prepared {
-            Ok(Ok(ready)) => *ready,
-            Ok(Err(sent)) => return *sent,
-            Err(err) => return Sent::not_prepared(format!("preparing the request failed: {err}")),
-        };
-        let request = sent
-            .request
-            .as_ref()
-            .expect("a prepared send has its request");
-        let (client, problems) = job
-            .local
-            .configure(&job.collection.root, client(), || match &job.secrets {
-                Some(store) => Box::new(std::sync::Arc::clone(store)),
-                None => secrets::open(&job.collection.root),
-            });
-        sent.warnings.extend(problems);
-        sent.secrets.extend(client.proxies().secrets());
-        let exchange = match client
-            .send(request, &ready.options(&Options::default()))
-            .await
-        {
-            Ok(exchange) => exchange,
-            Err(err) => {
-                sent.outcome = Outcome::NotSent(err);
-                return sent;
-            }
-        };
-        // Post-response variables and scripts, off the network threads.
-        let finished = tokio::task::spawn_blocking(move || {
-            with_send(&mut job, |send, memory| {
-                let warnings = send.after(
-                    &scripts,
-                    &ready.request,
-                    exchange.response(),
-                    exchange.total_time(),
-                    memory,
-                    &mut sent.report,
-                );
-                sent.warnings.extend(warnings);
-            });
-            sent.warnings.extend(script_warnings(&sent.report));
-            sent.outcome = Outcome::Response(exchange);
-            sent
-        })
-        .await;
-        finished.unwrap_or_else(|err| {
-            Sent::not_prepared(format!(
-                "the post-response scripts stopped unexpectedly: {err}"
+    send_together(vec![job]).remove(0)
+}
+
+/// Starts sending `jobs` together: all are prepared first, then those that
+/// could be are released at the same moment. One that can't be prepared, or
+/// is cancelled, doesn't hold up the others.
+///
+/// The handles are in the order of `jobs`; each works as [`send`]'s does.
+pub fn send_together(jobs: Vec<Job>) -> Vec<JoinHandle<Sent>> {
+    let (preparing, prepared) = watch::channel(());
+    jobs.into_iter()
+        .map(|job| {
+            runtime().spawn(send_when_all_are_ready(
+                job,
+                preparing.clone(),
+                prepared.clone(),
             ))
         })
+        .collect()
+}
+
+/// Prepares `job`, waits for the jobs sent with it, and sends it.
+///
+/// Each job holds a `preparing` until it is prepared, has failed or is
+/// aborted, whichever way its task ends; `prepared` closes with the last.
+async fn send_when_all_are_ready(
+    job: Job,
+    preparing: watch::Sender<()>,
+    mut prepared: watch::Receiver<()>,
+) -> Sent {
+    let ready = match tokio::task::spawn_blocking(move || prepare_job(job)).await {
+        Ok(Ok(ready)) => *ready,
+        Ok(Err(sent)) => return *sent,
+        Err(err) => return Sent::not_prepared(format!("preparing the request failed: {err}")),
+    };
+    drop(preparing);
+    while prepared.changed().await.is_ok() {}
+    send_prepared(ready).await
+}
+
+/// Sends a prepared request, then runs what follows its response.
+async fn send_prepared(prepared: Prepared) -> Sent {
+    let Prepared {
+        mut job,
+        scripts,
+        ready,
+        client,
+        mut sent,
+    } = prepared;
+    let exchange = match client
+        .send(&ready.prepared.request, &ready.options(&Options::default()))
+        .await
+    {
+        Ok(exchange) => exchange,
+        Err(err) => {
+            sent.outcome = Outcome::NotSent(err);
+            return sent;
+        }
+    };
+    // Post-response variables and scripts, off the network threads.
+    let finished = tokio::task::spawn_blocking(move || {
+        with_send(&mut job, |send, memory| {
+            let warnings = send.after(
+                &scripts,
+                &ready.request,
+                exchange.response(),
+                exchange.total_time(),
+                memory,
+                &mut sent.report,
+            );
+            sent.warnings.extend(warnings);
+        });
+        sent.warnings.extend(script_warnings(&sent.report));
+        sent.outcome = Outcome::Response(exchange);
+        sent
+    })
+    .await;
+    finished.unwrap_or_else(|err| {
+        Sent::not_prepared(format!(
+            "the post-response scripts stopped unexpectedly: {err}"
+        ))
     })
 }
 
@@ -205,7 +236,6 @@ impl Sent {
         };
         Self {
             outcome,
-            request: ran.request,
             secrets: ran.secrets,
             warnings,
             report: ran.report,
@@ -421,10 +451,19 @@ fn keep(job: &RunJob, ran: &Ran) -> Option<String> {
 }
 
 /// What a prepared send carries to the network and back.
-type Prepared = (Job, Scripts, Ready, Sent);
+struct Prepared {
+    job: Job,
+    scripts: Scripts,
+    ready: Ready,
+    /// With the collection's certificates and proxies for this machine.
+    client: Client,
+    /// What is known before the response: the outcome is still to come.
+    sent: Sent,
+}
 
 /// Runs the pre-request scripts and builds the request, as the command
-/// line does.
+/// line does, and reads the certificates: everything slow that comes before
+/// the network.
 fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
     let mut report = Report::default();
     let result = with_send(&mut job, |send, memory| {
@@ -444,18 +483,30 @@ fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
             return Err(Box::new(sent));
         }
     };
-    // Read the certificates here, off the network threads.
-    client();
     let mut warnings = ready.prepared.warnings(&job.collection);
     warnings.extend(report.notes.iter().cloned());
+    let (client, problems) =
+        job.local
+            .configure(&job.collection.root, client(), || match &job.secrets {
+                Some(store) => Box::new(Arc::clone(store)),
+                None => secrets::open(&job.collection.root),
+            });
+    warnings.extend(problems);
+    let mut secrets = ready.prepared.secrets.clone();
+    secrets.extend(client.proxies().secrets());
     let sent = Sent {
         outcome: Outcome::NotPrepared(String::new()),
-        request: Some(ready.prepared.request.clone()),
-        secrets: ready.prepared.secrets.clone(),
+        secrets,
         warnings,
         report,
     };
-    Ok(Box::new((job, scripts, ready, sent)))
+    Ok(Box::new(Prepared {
+        job,
+        scripts,
+        ready,
+        client,
+        sent,
+    }))
 }
 
 /// Calls `f` with the job as a send, and the memory it changes.
@@ -544,5 +595,240 @@ pub fn capitalized(message: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Condvar, Mutex, mpsc};
+    use std::time::Duration;
+
+    use butter_core::model::{Body, BodyFile, Method};
+    use butter_core::secrets::SecretError;
+
+    use super::*;
+
+    /// Long enough for a slow machine; only a failing test waits for it.
+    const PATIENCE: Duration = Duration::from_secs(15);
+
+    /// Holds up the preparation of requests that use a secret, until opened.
+    #[derive(Default)]
+    struct SlowStore {
+        open: Mutex<bool>,
+        opened: Condvar,
+    }
+
+    impl SlowStore {
+        fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.opened.notify_all();
+        }
+    }
+
+    impl SecretStore for SlowStore {
+        fn get(&self, _: &str, _: &str) -> Result<Option<String>, SecretError> {
+            let open = self.open.lock().unwrap();
+            let (open, _) = self
+                .opened
+                .wait_timeout_while(open, PATIENCE, |open| !*open)
+                .unwrap();
+            assert!(*open, "never opened");
+            Ok(Some("pw".into()))
+        }
+
+        fn set(&self, _: &str, _: &str, _: &str) -> Result<(), SecretError> {
+            Ok(())
+        }
+
+        fn delete(&self, _: &str, _: &str) -> Result<(), SecretError> {
+            Ok(())
+        }
+
+        fn describe(&self) -> String {
+            "a test".into()
+        }
+    }
+
+    /// A server that answers only once `together` requests are waiting for
+    /// an answer, so requests sent one after the other would never get one.
+    /// Tells of each request's path as it arrives.
+    fn serve(together: usize) -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut waiting: Vec<TcpStream> = Vec::new();
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let start = lines.next().unwrap().unwrap();
+                while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+                let path = start.split(' ').nth(1).unwrap().to_owned();
+                waiting.push(stream);
+                tx.send(path).ok();
+                if waiting.len() == together {
+                    for mut stream in waiting.drain(..) {
+                        stream
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                            .unwrap();
+                    }
+                }
+            }
+        });
+        (url, rx)
+    }
+
+    struct Jobs {
+        _dir: tempfile::TempDir,
+        collection: Arc<Collection>,
+    }
+
+    impl Jobs {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("shop");
+            crate::sidebar::ui_tests::copy_dir(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../butter-core/tests/fixtures/collections/shop-butter"),
+                &root,
+            );
+            Self {
+                collection: Arc::new(Collection::open(&root).unwrap()),
+                _dir: dir,
+            }
+        }
+
+        fn job(&self, url: String) -> Job {
+            Job {
+                collection: Arc::clone(&self.collection),
+                path: "health.butter".into(),
+                request: Request {
+                    method: Some(Method::Get),
+                    url,
+                    ..Request::default()
+                },
+                environment: None,
+                memory: Memory::new(),
+                local: LocalSettings::default(),
+                secrets: None,
+                cancel: Arc::default(),
+                python: PythonRun::Undecided,
+            }
+        }
+
+        /// A job that isn't prepared until `store` opens.
+        fn slow(&self, url: String, store: &Arc<SlowStore>) -> Job {
+            Job {
+                environment: Some("Staging".into()),
+                secrets: Some(Arc::clone(store) as Arc<dyn SecretStore>),
+                ..self.job(url)
+            }
+        }
+
+        /// A job whose body is a file that isn't there.
+        fn broken(&self, url: String) -> Job {
+            let mut job = self.job(url);
+            job.request.body = Body::File(vec![BodyFile {
+                path: "missing.bin".into(),
+                content_type: None,
+                enabled: true,
+            }]);
+            job
+        }
+    }
+
+    fn finish(handle: JoinHandle<Sent>) -> Sent {
+        runtime()
+            .block_on(async { tokio::time::timeout(PATIENCE, handle).await })
+            .expect("still sending")
+            .unwrap()
+    }
+
+    fn assert_answered(sent: &Sent) {
+        match &sent.outcome {
+            Outcome::Response(exchange) => assert_eq!(exchange.response().status, 204),
+            Outcome::NotPrepared(why) => panic!("not prepared: {why}"),
+            Outcome::NotSent(err) => panic!("not sent: {err}"),
+        }
+    }
+
+    #[test]
+    fn requests_sent_together_wait_until_all_are_prepared() {
+        let (jobs, store) = (Jobs::new(), Arc::new(SlowStore::default()));
+        let (url, arrivals) = serve(2);
+        let handles = send_together(vec![
+            jobs.job(format!("{url}/quick")),
+            jobs.slow(format!("{url}/slow"), &store),
+        ]);
+        // The quick one is long prepared by now.
+        assert!(arrivals.recv_timeout(Duration::from_millis(300)).is_err());
+        store.open();
+        let mut paths = [(); 2].map(|()| arrivals.recv_timeout(PATIENCE).unwrap());
+        paths.sort();
+        assert_eq!(paths, ["/quick", "/slow"]);
+        for sent in handles.into_iter().map(finish) {
+            assert_answered(&sent);
+        }
+    }
+
+    #[test]
+    fn one_that_cannot_be_prepared_does_not_hold_up_the_others() {
+        let (jobs, store) = (Jobs::new(), Arc::new(SlowStore::default()));
+        let (url, _arrivals) = serve(2);
+        let mut handles = send_together(vec![
+            jobs.job(format!("{url}/a")),
+            jobs.broken(format!("{url}/broken")),
+            jobs.slow(format!("{url}/b"), &store),
+        ]);
+        // Its error shows at once, while the others are being prepared.
+        let sent = finish(handles.remove(1));
+        let Outcome::NotPrepared(why) = &sent.outcome else {
+            panic!("it was sent");
+        };
+        assert!(why.contains("missing.bin"), "{why}");
+        store.open();
+        for sent in handles.into_iter().map(finish) {
+            assert_answered(&sent);
+        }
+    }
+
+    #[test]
+    fn cancelling_one_while_it_is_prepared_releases_the_others() {
+        let (jobs, store) = (Jobs::new(), Arc::new(SlowStore::default()));
+        let (url, arrivals) = serve(1);
+        let mut handles = send_together(vec![
+            jobs.job(format!("{url}/kept")),
+            jobs.slow(format!("{url}/cancelled"), &store),
+        ]);
+        assert!(arrivals.recv_timeout(Duration::from_millis(100)).is_err());
+        handles.remove(1).abort();
+        assert_answered(&finish(handles.remove(0)));
+        store.open();
+        assert_eq!(arrivals.recv_timeout(PATIENCE).as_deref(), Ok("/kept"));
+        assert!(
+            arrivals.recv_timeout(Duration::from_millis(100)).is_err(),
+            "the cancelled one was sent"
+        );
+    }
+
+    #[test]
+    fn fifty_are_all_on_their_way_at_once() {
+        let jobs = Jobs::new();
+        let (url, _arrivals) = serve(50);
+        let handles = send_together((0..50).map(|i| jobs.job(format!("{url}/{i}"))).collect());
+        assert_eq!(handles.len(), 50);
+        for (i, sent) in handles.into_iter().map(finish).enumerate() {
+            assert_answered(&sent);
+            let Outcome::Response(exchange) = &sent.outcome else {
+                unreachable!()
+            };
+            assert_eq!(
+                exchange.last().request.url,
+                format!("{url}/{i}"),
+                "in the jobs' order"
+            );
+        }
     }
 }

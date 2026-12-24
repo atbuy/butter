@@ -674,7 +674,6 @@ impl RunnerView {
                     Kept::Response(exchange) => Outcome::Response(exchange),
                     Kept::NotSent(err) => Outcome::NotSent(err),
                 },
-                request: None,
                 // Masked when kept: nothing is left to hide.
                 secrets: Vec::new(),
                 warnings: entry.warnings,
