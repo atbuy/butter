@@ -108,6 +108,30 @@ fn convert_in_place(root: &Path, to: Format) -> (Contents, Contents) {
 }
 
 #[test]
+fn environment_colors_go_across_every_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = copy_fixture("shop", dir.path());
+    let bru = fs::read_to_string(root.join("environments/Staging.bru")).unwrap();
+    Collection::open(&root)
+        .unwrap()
+        .set_environment_color("Staging", Some("#C77A0F"))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("environments/Staging.bru")).unwrap(),
+        format!("{bru}color: #C77A0F\n")
+    );
+    for to in [Format::Butter, Format::OpenCollection, Format::Bru] {
+        let (_, after) = convert_in_place(&root, to);
+        let color = |name: &str| {
+            let env = after.environments.iter().find(|e| e.name == name);
+            env.unwrap().color.clone()
+        };
+        assert_eq!(color("Staging").as_deref(), Some("#C77A0F"), "{to:?}");
+        assert_eq!(color("local"), None, "{to:?}");
+    }
+}
+
+#[test]
 fn bru_to_butter_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let root = copy_fixture("shop", dir.path());

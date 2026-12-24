@@ -48,6 +48,7 @@ fn environment(value: &Value) -> Result<Import, ImportError> {
     let mut import = Import::of_items(Source::Environment, Vec::new(), Report::default());
     import.environments.push(Environment {
         name: name.to_owned(),
+        color: None,
         variables,
     });
     Ok(import)

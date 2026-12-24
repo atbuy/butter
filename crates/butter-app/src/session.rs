@@ -259,6 +259,13 @@ impl Session {
         self.local.confirms(environment)
     }
 
+    /// The colour of the chosen environment, when it has one.
+    pub fn environment_color(&self) -> Option<gpui::Hsla> {
+        self.collection
+            .environment(self.environment()?)
+            .and_then(crate::env_color::of)
+    }
+
     /// Sets whether sending with `environment` asks first, and remembers it
     /// on this machine.
     ///

@@ -673,7 +673,7 @@ impl Planner<'_> {
             let back = read_environment(self.to, &text, &environment.name);
             if back.as_ref() != Some(environment) {
                 match back {
-                    Some(_) => self.lost_fields(&["variables"], &at),
+                    Some(_) => self.lost_fields(&["variables or colour"], &at),
                     None => self.unreadable(&at),
                 }
             }
@@ -855,7 +855,7 @@ impl Planner<'_> {
             Kind::Collection => &[
                 "format", "name", "ignore", "headers", "auth", "vars", "captures", "docs",
             ],
-            Kind::Environment => &["format", "vars", "secrets"],
+            Kind::Environment => &["format", "vars", "secrets", "color"],
         };
         let unknown: Vec<&str> = doc
             .as_table()
@@ -903,7 +903,7 @@ impl Planner<'_> {
                 "bundled",
                 "extensions",
             ],
-            Kind::Environment => &["name", "variables"],
+            Kind::Environment => &["name", "color", "variables"],
         };
         let mut unknown: Vec<String> = doc
             .root()

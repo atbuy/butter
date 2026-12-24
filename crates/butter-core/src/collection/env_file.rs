@@ -19,6 +19,10 @@ use crate::model::{Environment, KeyValue, Variable};
 const BRU_VARS: &str = "vars";
 const BRU_SECRETS: &str = "vars:secret";
 
+/// The environment's colour: a key in `.butter` files, and a line of its own
+/// after the blocks in `.bru` files.
+const COLOR: &str = "color";
+
 /// An environment file opened for editing.
 #[derive(Debug, Clone)]
 pub struct EnvironmentFile {
@@ -72,13 +76,14 @@ impl EnvironmentFile {
                 }
                 None => Environment {
                     name,
+                    color: None,
                     variables: Vec::new(),
                 },
             },
         }
     }
 
-    /// Makes the file hold `environment`'s variables, rewriting only the
+    /// Makes the file hold `environment`'s variables and colour, rewriting only the
     /// parts that differ. Secret values are left out. The name is the file's
     /// and isn't changed here. Call [`EnvironmentFile::save`] to write it.
     ///
@@ -103,6 +108,7 @@ impl EnvironmentFile {
                 let named = |env: &Environment| {
                     oc_map::environment_value(&Environment {
                         name: old.name.clone(),
+                        color: env.color.clone(),
                         variables: env.variables.clone(),
                     })
                 };
@@ -134,19 +140,33 @@ impl EnvironmentFile {
                 if old_secrets != new_secrets {
                     sync_bru_secrets(doc, &new_secrets);
                 }
+                if old.color != environment.color {
+                    doc.set_line(COLOR, environment.color.as_deref());
+                }
             }
             Doc::Butter(file) => {
                 let canonical: toml_edit::DocumentMut = butter::write::environment(environment)
                     .parse()
                     .expect("Butter writes valid TOML");
-                copy_parts(
-                    file.document_mut(),
-                    &canonical,
-                    &[
-                        ("vars", old_plain != new_plain || leaked),
-                        ("secrets", old_secrets != new_secrets),
-                    ],
-                );
+                let doc = file.document_mut();
+                let parts = [
+                    ("vars", old_plain != new_plain || leaked),
+                    ("secrets", old_secrets != new_secrets),
+                    (COLOR, old.color != environment.color),
+                ];
+                let had = parts.map(|(key, _)| doc.contains_key(key));
+                copy_parts(doc, &canonical, &parts);
+                // Parts are a blank line apart, also when one is added after
+                // another it is usually written before.
+                let first = doc.iter().next().map(|(key, _)| key.to_owned());
+                for ((key, _), had) in parts.into_iter().zip(had) {
+                    if had || first.as_deref() == Some(key) {
+                        continue;
+                    }
+                    if let Some(mut key) = doc.key_mut(key) {
+                        key.leaf_decor_mut().set_prefix("\n");
+                    }
+                }
             }
         }
     }
@@ -350,6 +370,79 @@ mod tests {
         assert_eq!(
             fs::read_to_string(file.path()).unwrap(),
             "vars {\n  host: a\n}\nvars:secret [\n  password\n]\n"
+        );
+    }
+
+    #[test]
+    fn a_color_is_one_line() {
+        let set = |env: &mut Environment| env.color = Some("#CE4F3B".into());
+        let recolor = |env: &mut Environment| {
+            assert_eq!(env.color.as_deref(), Some("#CE4F3B"));
+            env.color = Some("#2E8A54".into());
+        };
+        let clear = |env: &mut Environment| env.color = None;
+
+        let bru = edit("a.bru", BRU, set);
+        assert_eq!(bru, format!("{BRU}color: #CE4F3B\n"));
+        assert_eq!(edit("a.bru", &bru, |_| {}), bru);
+        assert_eq!(
+            edit("a.bru", &bru, recolor),
+            format!("{BRU}color: #2E8A54\n")
+        );
+        assert_eq!(edit("a.bru", &bru, clear), BRU);
+
+        let butter = edit("a.butter", BUTTER, set);
+        assert_eq!(butter, format!("{BUTTER}\ncolor = \"#CE4F3B\"\n"));
+        assert_eq!(
+            edit("a.butter", &butter, recolor),
+            format!("{BUTTER}\ncolor = \"#2E8A54\"\n")
+        );
+        assert_eq!(edit("a.butter", &butter, clear), BUTTER);
+
+        let yaml = "name: a\nvariables:\n  - name: host\n    value: b\n";
+        let colored = edit("a.yml", yaml, set);
+        assert!(colored.contains("color: \"#CE4F3B\"\n"), "{colored}");
+        assert_eq!(
+            edit("a.yml", &colored, recolor),
+            colored.replace("#CE4F3B", "#2E8A54")
+        );
+        assert_eq!(edit("a.yml", &colored, clear), yaml);
+    }
+
+    #[test]
+    fn a_color_keeps_line_endings_and_what_is_around_it() {
+        let set = |env: &mut Environment| env.color = Some("#CE4F3B".into());
+        assert_eq!(
+            edit("a.bru", "vars {\r\n  a: b\r\n}", set),
+            "vars {\r\n  a: b\r\n}\r\ncolor: #CE4F3B\r\n"
+        );
+        assert_eq!(
+            edit(
+                "a.bru",
+                "color: #111111\n\nvars {\n  color: inner\n}\n",
+                set
+            ),
+            "color: #CE4F3B\n\nvars {\n  color: inner\n}\n"
+        );
+        // Only the line outside the blocks is the environment's.
+        let inside = "vars {\n  color: inner\n}\n";
+        edit("a.bru", inside, |env| assert_eq!(env.color, None));
+        edit("a.bru", "color:\n", |env| assert_eq!(env.color, None));
+    }
+
+    #[test]
+    fn variables_added_after_a_color_stand_apart_from_it() {
+        let colored = edit("a.butter", "", |env| env.color = Some("#CE4F3B".into()));
+        assert_eq!(colored, "color = \"#CE4F3B\"\n");
+        let host = Variable {
+            name: "host".into(),
+            value: "a".into(),
+            enabled: true,
+            secret: false,
+        };
+        assert_eq!(
+            edit("a.butter", &colored, |env| env.variables.push(host)),
+            "color = \"#CE4F3B\"\n\nvars = [\n  { name = \"host\", value = \"a\" },\n]\n"
         );
     }
 

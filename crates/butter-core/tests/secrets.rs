@@ -214,6 +214,7 @@ fn keyring_store_works() {
 fn env(name: &str, vars: &[(&str, &str, bool)]) -> Environment {
     Environment {
         name: name.to_owned(),
+        color: None,
         variables: vars
             .iter()
             .map(|&(n, v, secret)| Variable {

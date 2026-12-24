@@ -287,6 +287,7 @@ pub(super) fn environment(doc: &Document, name: &str) -> Environment {
     }
     Environment {
         name: name.to_owned(),
+        color: doc.line("color").and_then(Environment::color_from),
         variables,
     }
 }

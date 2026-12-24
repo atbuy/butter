@@ -502,7 +502,7 @@ impl Writer {
                 enabled: v.enabled,
             })
             .collect();
-        obj(vec![
+        let mut value = vec![
             ("name", s(&environment.name)),
             (
                 "meta",
@@ -512,7 +512,11 @@ impl Writer {
                 ]),
             ),
             ("data", self.data(&pairs, &environment.name)),
-        ])
+        ];
+        if let Some(color) = &environment.color {
+            value.push(("color", s(color)));
+        }
+        obj(value)
     }
 }
 

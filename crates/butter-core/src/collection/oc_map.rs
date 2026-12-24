@@ -701,6 +701,9 @@ pub(super) fn too_new(version: &str) -> bool {
 }
 
 pub(super) fn environment(doc: &Document, reader: &mut Reader, name: &str) -> Environment {
+    let color = reader
+        .text(doc.root().get("color"), "color")
+        .and_then(|c| Environment::color_from(&c));
     let variables = reader
         .seq(doc.root().get("variables"), "variables")
         .iter()
@@ -718,6 +721,7 @@ pub(super) fn environment(doc: &Document, reader: &mut Reader, name: &str) -> En
         .collect();
     Environment {
         name: name.to_owned(),
+        color,
         variables,
     }
 }
@@ -1262,6 +1266,9 @@ pub(crate) fn collection_value(name: &str, defaults: &Defaults) -> Value {
 /// What an environment file holds. Secret values stay out of it.
 pub(crate) fn environment_value(environment: &Environment) -> Value {
     let mut root = vec![("name".to_owned(), s(&environment.name))];
+    if let Some(color) = &environment.color {
+        push(&mut root, "color", s(color));
+    }
     if !environment.variables.is_empty() {
         let vars = environment
             .variables

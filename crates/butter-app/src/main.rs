@@ -15,6 +15,7 @@ mod doc_view;
 mod docs_editor;
 mod editor;
 mod engine;
+mod env_color;
 mod env_editor;
 mod env_switcher;
 mod export_dialog;

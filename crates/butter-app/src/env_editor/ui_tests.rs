@@ -305,3 +305,155 @@ fn closing_asks_only_with_unsaved_edits(cx: &mut TestAppContext) {
             .contains("staging.example.com/v2")
     );
 }
+
+fn hex_field(f: &Fixture, cx: &mut VisualTestContext) -> Entity<gpui_component::input::InputState> {
+    let picker = cx.read_entity(&f.editor, |e, _| e.picker.clone());
+    cx.read_entity(&picker, |p, _| p.hex_input())
+}
+
+fn color(f: &Fixture, name: &str, cx: &mut VisualTestContext) -> Option<String> {
+    cx.read_entity(&f.editor, |e, _| {
+        e.drafts[e.position(name).unwrap()].edited.color.clone()
+    })
+}
+
+#[gpui::test]
+fn a_picked_color_is_written_at_once_and_nothing_else_is(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let before = f.read("environments/Staging.butter");
+    f.type_in(1, true, "-ops", cx);
+    click("env-color", cx);
+    click("env-color-Red", cx);
+    let red = f.read("environments/Staging.butter");
+    assert_eq!(red, format!("{before}\ncolor = \"#CE4F3B\"\n"));
+    assert!(f.dirty(cx), "the variable is still unsaved");
+    // Read back while a variable is unsaved, the colour stays and so does
+    // the edit.
+    f.reload(cx);
+    assert_eq!(color(&f, "Staging", cx).as_deref(), Some("#CE4F3B"));
+    assert!(f.dirty(cx));
+    // Saving the variable keeps the colour.
+    f.save(cx);
+    assert_eq!(
+        f.read("environments/Staging.butter"),
+        red.replace("\"ada\"", "\"ada-ops\"")
+    );
+    assert!(!f.dirty(cx));
+    // The picker stays open to try another; "No colour" takes the line out.
+    click("env-color-No colour", cx);
+    assert_eq!(
+        f.read("environments/Staging.butter"),
+        before.replace("\"ada\"", "\"ada-ops\"")
+    );
+}
+
+#[gpui::test]
+fn a_color_changed_on_disk_is_shown_beside_unsaved_variables(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.type_in(1, true, "-ops", cx);
+    let text = f.read("environments/Staging.butter");
+    fs::write(
+        f.root.join("environments/Staging.butter"),
+        format!("{text}\ncolor = \"#346AB2\"\n"),
+    )
+    .unwrap();
+    f.reload(cx);
+    assert_eq!(color(&f, "Staging", cx).as_deref(), Some("#346AB2"));
+    f.save(cx);
+    assert!(
+        f.read("environments/Staging.butter")
+            .contains("color = \"#346AB2\"")
+    );
+}
+
+#[gpui::test]
+fn a_color_can_be_typed_or_dragged(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    click("env-color", cx);
+    let input = hex_field(&f, cx);
+    let focus_input = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let focus = input.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-a backspace");
+    };
+    focus_input(cx);
+    cx.simulate_input("abc");
+    cx.run_until_parked();
+    assert_eq!(color(&f, "Staging", cx), None, "it may go on to six digits");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(color(&f, "Staging", cx).as_deref(), Some("#AABBCC"));
+    focus_input(cx);
+    cx.simulate_input("#2e8a54");
+    cx.run_until_parked();
+    assert_eq!(color(&f, "Staging", cx).as_deref(), Some("#2E8A54"));
+    // What isn't a colour is put back.
+    focus_input(cx);
+    cx.simulate_input("green");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let text = cx.read_entity(&input, |i, _| i.value().to_string());
+    assert_eq!(text, "#2E8A54");
+    assert!(
+        f.read("environments/Staging.butter")
+            .contains("color = \"#2E8A54\"")
+    );
+    // Half way along the hues is cyan.
+    click("env-color-hue", cx);
+    let picked = color(&f, "Staging", cx).unwrap();
+    assert!(
+        f.read("environments/Staging.butter")
+            .contains(&format!("color = \"{picked}\""))
+    );
+    let hue = crate::env_color::parse(&picked).unwrap().h * 360.0;
+    assert!((hue - 180.0).abs() < 4.0, "{picked}");
+}
+
+#[gpui::test]
+fn the_picker_works_with_the_keys_and_escape_closes_only_it(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    click("env-color", cx);
+    // No colour, then Red.
+    cx.simulate_keystrokes("tab tab enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+    assert_eq!(color(&f, "Staging", cx).as_deref(), Some("#CE4F3B"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.read_entity(&f.editor, |e, _| e.picker_open));
+    assert_eq!(f.closed.get(), 0);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(f.closed.get(), 1);
+}
+
+#[gpui::test]
+fn a_color_picked_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let before = f.read("environments/Staging.butter");
+    let pick = crate::env_color::ColorPicked {
+        color: Some("#CE4F3B".into()),
+        done: true,
+    };
+    f.editor.update(cx, |e, cx| {
+        e.saving = true;
+        e.pick_color(&pick, cx);
+    });
+    assert_eq!(f.read("environments/Staging.butter"), before);
+    // Reading the files again meanwhile doesn't lose it.
+    f.reload(cx);
+    assert_eq!(color(&f, "Staging", cx).as_deref(), Some("#CE4F3B"));
+    f.editor.update(cx, |e, cx| {
+        e.saving = false;
+        e.write_colors(cx);
+    });
+    assert!(
+        f.read("environments/Staging.butter")
+            .contains("color = \"#CE4F3B\"")
+    );
+}

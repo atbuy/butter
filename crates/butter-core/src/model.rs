@@ -304,10 +304,20 @@ pub struct Variable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Environment {
     pub name: String,
+    /// The colour it is told apart by, as the file has it: usually
+    /// `#RRGGBB`, though a file can hold any text.
+    pub color: Option<String>,
     pub variables: Vec<Variable>,
 }
 
 impl Environment {
+    /// `text` as a colour to keep: trimmed, and `None` when it is empty or
+    /// wouldn't fit on a line.
+    pub fn color_from(text: &str) -> Option<String> {
+        let text = text.trim();
+        (!text.is_empty() && !text.contains(char::is_control)).then(|| text.to_owned())
+    }
+
     /// The value of an enabled variable.
     pub fn get(&self, name: &str) -> Option<&str> {
         self.variables

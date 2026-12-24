@@ -375,6 +375,7 @@ fn an_environment_file() {
         import.environments,
         [Environment {
             name: "Development".into(),
+            color: None,
             variables: vec![
                 var("baseUrl", "http://localhost:8080/api", false),
                 var("token", "dev-token-123", true),
@@ -551,6 +552,7 @@ fn a_version_4_workspaces_bodies_auth_and_environments() {
         [
             Environment {
                 name: "Local".into(),
+                color: Some("#2E8A54".into()),
                 variables: vec![
                     var("baseUrl", "http://localhost:3000", false),
                     var("token", "local-token", false)
@@ -558,6 +560,7 @@ fn a_version_4_workspaces_bodies_auth_and_environments() {
             },
             Environment {
                 name: "Production".into(),
+                color: None,
                 variables: vec![
                     var("token", "prod-token", true),
                     var("session", "prod-session", true)
@@ -667,10 +670,12 @@ fn a_version_5_workspace() {
         [
             Environment {
                 name: "Local".into(),
+                color: Some("#2E8A54".into()),
                 variables: vec![var("baseUrl", "http://localhost:3000", false)]
             },
             Environment {
                 name: "Production".into(),
+                color: None,
                 variables: vec![var("awsSecret", "prod-secret", true)]
             },
         ]

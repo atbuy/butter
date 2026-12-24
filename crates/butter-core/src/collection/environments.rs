@@ -14,7 +14,7 @@ use std::io;
 use std::path::PathBuf;
 
 use super::edit::EditError;
-use super::{Collection, ENVIRONMENTS_DIR, Format};
+use super::{Collection, ENVIRONMENTS_DIR, EnvironmentFile, Format};
 use crate::bru::{Block, Document};
 use crate::model::Environment;
 
@@ -46,6 +46,7 @@ impl Collection {
             Format::OpenCollection => {
                 super::oc_map::text(&super::oc_map::environment_value(&Environment {
                     name: name.clone(),
+                    color: None,
                     variables: Vec::new(),
                 }))
             }
@@ -76,6 +77,21 @@ impl Collection {
             fs::rename(&from, &to).map_err(|source| EditError::Io { path: from, source })?;
         }
         Ok(new)
+    }
+
+    /// Sets the colour an environment is told apart by, or takes it off.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the environment doesn't exist, or its file can't
+    /// be read or written.
+    pub fn set_environment_color(&self, name: &str, color: Option<&str>) -> Result<(), EditError> {
+        let name = self.known_environment(name)?;
+        let mut file = EnvironmentFile::open(self.root.join(self.environment_file(&name)))?;
+        let mut environment = file.environment();
+        environment.color = color.and_then(Environment::color_from);
+        file.set_environment(&environment);
+        Ok(file.save()?)
     }
 
     /// Copies an environment as "<name> copy". Returns the copy's name.

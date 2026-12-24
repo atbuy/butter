@@ -160,6 +160,14 @@ impl Workspace {
         this
     }
 
+    #[cfg(test)]
+    pub fn session(&self) -> Option<Entity<Session>> {
+        match &self.screen {
+            Screen::Collection(open) => Some(open.session.clone()),
+            _ => None,
+        }
+    }
+
     /// Opens the collection holding `path` (the collection folder itself, a
     /// folder inside it, or one of its files), reading it off the UI thread.
     /// Asks about unsaved edits first, as opening replaces the collection.
@@ -1381,6 +1389,7 @@ impl Workspace {
                 self.settings.motion = *motion;
                 crate::motion::set(*motion, cx);
             }
+            Change::EnvironmentLine(on) => self.settings.environment_line = *on,
             Change::VimMode(on) => {
                 self.settings.vim_mode = *on;
                 vim_mode::set_on(*on, cx);
@@ -1691,7 +1700,13 @@ impl Workspace {
         let collection = &open.collection;
         let theme = cx.theme();
         let colors = theme::colors(cx);
+        let line = open
+            .session
+            .read(cx)
+            .environment_color()
+            .filter(|_| self.settings.environment_line);
         let header = h_flex()
+            .relative()
             .h(px(HEADER_HEIGHT))
             .flex_none()
             .px(px(14.0))
@@ -1737,7 +1752,10 @@ impl Workspace {
                     }),
             )
             .child(self.appearance_button())
-            .child(Self::settings_button());
+            .child(Self::settings_button())
+            // The border takes the colour too, and is the line's other half.
+            .when_some(line, gpui::Styled::border_color)
+            .children(line.map(environment_line));
 
         let main = v_flex()
             .flex_1()
@@ -1849,6 +1867,18 @@ fn affects_collection(root: &Path, path: &Path) -> bool {
         let name = c.as_os_str().to_string_lossy();
         name.starts_with('.') || name == "node_modules"
     })
+}
+
+/// The chosen environment's colour along the bottom of the header.
+fn environment_line(color: gpui::Hsla) -> impl IntoElement {
+    div()
+        .debug_selector(|| "environment-line".to_owned())
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(1.0))
+        .bg(color)
 }
 
 /// The branch, how many of the collection's files changed, and how the

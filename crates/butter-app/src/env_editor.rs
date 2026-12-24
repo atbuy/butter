@@ -5,8 +5,9 @@
 //! [`EnvironmentFile`] so only changed lines move, and secret values into the
 //! machine's secret store. Making, renaming, copying and deleting an
 //! environment happen at once, as they do in the sidebar, and take the
-//! environment's secret values along.
+//! environment's secret values along. So does choosing its colour.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use butter_core::collection::{Collection, EnvironmentFile};
@@ -15,18 +16,20 @@ use butter_core::secrets::{self, SecretStore};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Anchor, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::popover::Popover;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::actions::{self, CloseDialog, Quit, SaveRequest};
+use crate::env_color::{self, ColorPicked, ColorPicker};
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::session::Session;
 use crate::theme;
@@ -109,6 +112,11 @@ pub struct EnvEditor {
     shown: Option<Shown>,
     table: Entity<KvTable>,
     name_field: Option<NameField>,
+    picker: Entity<ColorPicker>,
+    picker_open: bool,
+    /// Environments whose colour was changed here and isn't in their file
+    /// yet, because it is still being dragged or a save is under way.
+    recolored: BTreeSet<String>,
     /// A problem to show in the footer, such as a failed save.
     error: Option<SharedString>,
     saving: bool,
@@ -142,17 +150,23 @@ impl EnvEditor {
                 cx,
             )
         });
-        let subscriptions = vec![cx.subscribe_in(
-            &table,
-            window,
-            |this, table, KvTableEvent::Changed, _, cx| {
-                let (pairs, flags) = {
-                    let table = table.read(cx);
-                    (table.pairs().to_vec(), table.secret_flags().to_vec())
-                };
-                this.table_edited(&pairs, &flags, cx);
-            },
-        )];
+        let picker = cx.new(|cx| ColorPicker::new(window, cx));
+        let subscriptions = vec![
+            cx.subscribe(&picker, |this, _, picked: &ColorPicked, cx| {
+                this.pick_color(picked, cx);
+            }),
+            cx.subscribe_in(
+                &table,
+                window,
+                |this, table, KvTableEvent::Changed, _, cx| {
+                    let (pairs, flags) = {
+                        let table = table.read(cx);
+                        (table.pairs().to_vec(), table.secret_flags().to_vec())
+                    };
+                    this.table_edited(&pairs, &flags, cx);
+                },
+            ),
+        ];
         let mut this = Self {
             session,
             collection,
@@ -162,6 +176,9 @@ impl EnvEditor {
             shown: selected.map(Shown::Environment),
             table,
             name_field: None,
+            picker,
+            picker_open: false,
+            recolored: BTreeSet::new(),
             error: None,
             saving: false,
             generation: 0,
@@ -255,21 +272,28 @@ impl EnvEditor {
     ) {
         let mut drafts: Vec<Draft> = loaded
             .into_iter()
-            .map(|env| {
+            .map(|mut env| {
+                // A colour chosen here a moment ago is newer than the file's.
+                if self.recolored.contains(&env.name)
+                    && let Some(ix) = self.position(&env.name)
+                {
+                    env.color.clone_from(&self.drafts[ix].edited.color);
+                }
                 if let Some(old) = self
                     .drafts
                     .iter()
                     .find(|d| d.name() == env.name && d.is_dirty())
                 {
-                    Draft {
-                        saved: env,
-                        edited: old.edited.clone(),
-                    }
+                    // The colour is never a draft, so the file's is taken.
+                    let edited = Environment {
+                        color: env.color.clone(),
+                        ..old.edited.clone()
+                    };
+                    Draft { saved: env, edited }
                 } else {
                     {
                         // Files list secrets after the plain variables; keep
                         // the order shown so a save doesn't move rows.
-                        let mut env = env;
                         if let Some(old) = self.drafts.iter().find(|d| d.name() == env.name) {
                             let order = |v: &Variable| {
                                 old.edited
@@ -354,9 +378,72 @@ impl EnvEditor {
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown.as_ref() != Some(&shown) {
             self.shown = Some(shown);
+            self.picker_open = false;
             self.show_table(window, cx);
             cx.notify();
         }
+    }
+
+    // ----- Colours -----
+
+    pub fn set_picker_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open {
+            let color = self.shown_draft().and_then(|d| d.edited.color.clone());
+            self.picker.update(cx, |picker, cx| {
+                picker.show(color.as_deref(), window, cx);
+            });
+            window.focus(&self.picker.focus_handle(cx), cx);
+        } else if self.picker_open {
+            window.focus(&self.focus, cx);
+        }
+        self.picker_open = open;
+        cx.notify();
+    }
+
+    /// Shows the picked colour, and writes it once it is settled on.
+    fn pick_color(&mut self, picked: &ColorPicked, cx: &mut Context<Self>) {
+        let Some(Shown::Environment(name)) = &self.shown else {
+            return;
+        };
+        let Some(ix) = self.position(name) else {
+            return;
+        };
+        self.recolored.insert(name.clone());
+        let draft = &mut self.drafts[ix];
+        draft.saved.color.clone_from(&picked.color);
+        draft.edited.color.clone_from(&picked.color);
+        if picked.done {
+            self.write_colors(cx);
+        }
+        cx.notify();
+    }
+
+    /// Writes the colours changed here to their files. Waits for a save under
+    /// way, which writes the same files.
+    fn write_colors(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        for name in std::mem::take(&mut self.recolored) {
+            let Some(ix) = self.position(&name) else {
+                continue;
+            };
+            let color = self.drafts[ix].edited.color.clone();
+            if let Err(err) = self
+                .collection
+                .set_environment_color(&name, color.as_deref())
+            {
+                // What the file still has.
+                let old = self
+                    .collection
+                    .environment(&name)
+                    .and_then(|e| e.color.clone());
+                self.drafts[ix].saved.color.clone_from(&old);
+                self.drafts[ix].edited.color = old;
+                self.error = Some(format!("Couldn't save the colour of {name}: {err}").into());
+            }
+        }
+        cx.notify();
     }
 
     fn table_edited(&mut self, pairs: &[KeyValue], flags: &[bool], cx: &mut Context<Self>) {
@@ -426,6 +513,7 @@ impl EnvEditor {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.saving = false;
+                this.write_colors(cx);
                 let mut ok = true;
                 for (draft, result) in results {
                     match result {
@@ -454,8 +542,12 @@ impl EnvEditor {
     }
 
     /// Closes the dialog, first asking about unsaved edits. A name being
-    /// typed is put away first.
+    /// typed, or the colour picker, is put away first.
     pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker_open {
+            self.set_picker_open(false, window, cx);
+            return;
+        }
         if self.name_field.is_some() {
             self.cancel_name(window, cx);
             return;
@@ -654,6 +746,7 @@ impl EnvEditor {
             }
             None => self.drafts.push(Draft::new(Environment {
                 name: new.to_owned(),
+                color: None,
                 variables: Vec::new(),
             })),
         }
@@ -691,6 +784,7 @@ impl EnvEditor {
                     Ok(copy) => {
                         this.drafts.push(Draft::new(Environment {
                             name: copy.clone(),
+                            color: source.saved.color.clone(),
                             variables: source.saved.variables.clone(),
                         }));
                         this.shown = Some(Shown::Environment(copy));
@@ -916,6 +1010,11 @@ impl EnvEditor {
         let label = h_flex()
             .w_full()
             .gap_2()
+            .child(
+                env_color::marker(env_color::of(&draft.edited), cx)
+                    .size(px(12.0))
+                    .flex_none(),
+            )
             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
             .when(draft.is_dirty(), |d| {
                 d.child(div().size(px(7.0)).rounded_full().bg(colors.accent_text))
@@ -1005,7 +1104,40 @@ impl EnvEditor {
             .into_any_element()
     }
 
+    /// The shown environment's colour, which opens the picker.
+    fn render_color_button(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement {
+        let picker = self.picker.clone();
+        let this = cx.entity().downgrade();
+        Popover::new("color-picker")
+            .track_focus(&picker.focus_handle(cx))
+            .anchor(Anchor::TopLeft)
+            .offset(px(ui::MENU_GAP))
+            .open(self.picker_open)
+            .on_open_change(move |open, window, cx| {
+                this.update(cx, |this, cx| this.set_picker_open(*open, window, cx))
+                    .ok();
+            })
+            .trigger(
+                ui::button("color")
+                    .debug_selector(|| "env-color".to_owned())
+                    .ghost()
+                    .small()
+                    .w(px(28.0))
+                    .ml(px(-6.0))
+                    .px_0()
+                    .accessibility_label("Colour")
+                    .tooltip("Colour")
+                    .child(
+                        env_color::marker(env_color::of(&draft.edited), cx)
+                            .size(px(18.0))
+                            .flex_none(),
+                    ),
+            )
+            .content(move |_, _, _| picker.clone())
+    }
+
     fn render_header(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = self.render_color_button(draft, cx).into_any_element();
         let colors = theme::colors(cx);
         let name = draft.name().to_owned();
         let file = self.collection.environment_file(&name);
@@ -1017,8 +1149,10 @@ impl EnvEditor {
             .gap_3()
             .border_b_1()
             .border_color(cx.theme().border)
+            .child(color)
             .child(
                 div()
+                    .ml(px(-6.0))
                     .text_size(px(15.0))
                     .font_semibold()
                     .truncate()
@@ -1067,11 +1201,18 @@ impl EnvEditor {
             .border_b_1()
             .border_color(theme.border)
             .child(column(div()).child("Name"))
-            .children(
-                self.drafts
-                    .iter()
-                    .map(|d| column(div()).child(d.name().to_owned())),
-            );
+            .children(self.drafts.iter().map(|d| {
+                column(div()).child(
+                    h_flex()
+                        .gap_1p5()
+                        .children(env_color::of(&d.edited).map(|color| {
+                            env_color::marker(Some(color), cx)
+                                .size(px(10.0))
+                                .flex_none()
+                        }))
+                        .child(div().min_w_0().truncate().child(d.name().to_owned())),
+                )
+            }));
         let rows = names.iter().map(|name| {
             h_flex()
                 .px_4()

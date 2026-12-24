@@ -86,6 +86,7 @@ pub(super) fn read(value: &Value, source: Source) -> Result<Import, ImportError>
         .iter()
         .map(|env| Environment {
             name: env.text("name").trim().to_owned(),
+            color: env.str("color").and_then(Environment::color_from),
             variables: reader.variables(env.get("data"), env.is_true("isPrivate"), ""),
         })
         .filter(|env| !env.name.is_empty())

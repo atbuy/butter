@@ -298,7 +298,12 @@ fn secret_values_are_written_only_when_asked_for() {
 #[test]
 fn a_workspace_export_reads_back_with_its_environments() {
     let dir = tempfile::tempdir().unwrap();
-    let collection = Collection::open(shop(dir.path())).unwrap();
+    let root = shop(dir.path());
+    Collection::open(&root)
+        .unwrap()
+        .set_environment_color("Staging", Some("#C77A0F"))
+        .unwrap();
+    let collection = Collection::open(root).unwrap();
     let exported = export::export(
         &collection,
         None,
@@ -360,6 +365,8 @@ fn a_workspace_export_reads_back_with_its_environments() {
     );
     let environments: Vec<&str> = back.environments.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(environments, ["local", "Staging"]);
+    assert_eq!(back.environments[0].color, None);
+    assert_eq!(back.environments[1].color.as_deref(), Some("#C77A0F"));
     assert_eq!(
         places(
             &exported.report,

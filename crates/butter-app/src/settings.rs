@@ -104,6 +104,8 @@ pub struct Settings {
     pub appearance: Appearance,
     pub tab_mode: TabMode,
     pub motion: Motion,
+    /// Whether the chosen environment's colour runs along the header.
+    pub environment_line: bool,
     /// Vim keys in the code editors.
     pub vim_mode: bool,
     /// Whether the requests sent are kept on this machine.
@@ -127,6 +129,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             tab_mode: TabMode::default(),
             motion: Motion::default(),
+            environment_line: true,
             vim_mode: false,
             keep_history: true,
             copy_fills_variables: true,
@@ -198,6 +201,13 @@ impl Settings {
         );
         read_key(
             &raw,
+            "environmentLine",
+            "true or false",
+            &mut settings.environment_line,
+            &mut problems,
+        );
+        read_key(
+            &raw,
             "vimMode",
             "true or false",
             &mut settings.vim_mode,
@@ -252,6 +262,10 @@ impl Settings {
         self.raw.insert(
             "motion".to_owned(),
             serde_json::to_value(self.motion).map_err(io::Error::other)?,
+        );
+        self.raw.insert(
+            "environmentLine".to_owned(),
+            Value::Bool(self.environment_line),
         );
         self.raw
             .insert("vimMode".to_owned(), Value::Bool(self.vim_mode));
@@ -317,7 +331,7 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"motion\": \"system\",\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true,\n  \"languageServers\": true\n}\n"
+            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"motion\": \"system\",\n  \"environmentLine\": true,\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true,\n  \"languageServers\": true\n}\n"
         );
     }
 

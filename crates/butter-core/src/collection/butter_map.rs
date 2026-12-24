@@ -480,6 +480,9 @@ pub(super) fn environment(doc: &Parsed, reader: &mut Reader<'_>, name: &str) -> 
     }
     Environment {
         name: name.to_owned(),
+        color: reader
+            .string(root, "color")
+            .and_then(|c| Environment::color_from(&c)),
         variables,
     }
 }

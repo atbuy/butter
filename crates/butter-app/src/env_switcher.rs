@@ -6,12 +6,13 @@ use gpui::{
     Anchor, Context, DismissEvent, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div,
 };
-use gpui_component::Sizable as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
+use gpui_component::{Icon, Side, Sizable as _};
 
 use crate::actions::{self, ChooseEnvironment, EditEnvironments};
+use crate::env_color;
 use crate::session::Session;
 use crate::theme;
 use crate::ui;
@@ -44,28 +45,34 @@ impl EnvSwitcher {
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.read(cx);
         let current = session.environment().map(str::to_owned);
-        let names: Vec<String> = session
+        let environments: Vec<(String, Icon)> = session
             .collection()
             .environments
             .iter()
-            .map(|e| e.name.clone())
+            .map(|e| (e.name.clone(), env_color::marker(env_color::of(e), cx)))
             .collect();
         let target = self.session.clone();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            let menu = menu.accessibility_label("Environment");
+            let menu = menu
+                .accessibility_label("Environment")
+                .check_side(Side::Right);
             std::iter::once(None)
-                .chain(names.into_iter().map(Some))
-                .fold(menu, |menu, name| {
+                .chain(environments.into_iter().map(Some))
+                .fold(menu, |menu, environment| {
+                    let (name, marker) = environment.unzip();
                     let label: SharedString = name
                         .clone()
                         .map_or_else(|| "No environment".into(), Into::into);
                     let checked = name == current;
                     let target = target.clone();
-                    menu.item(PopupMenuItem::new(label).checked(checked).on_click(
-                        move |_, _, cx| {
-                            target.update(cx, |s, cx| s.set_environment(name.as_deref(), cx));
-                        },
-                    ))
+                    let item = PopupMenuItem::new(label).checked(checked);
+                    let item = match marker {
+                        Some(marker) => item.icon(marker),
+                        None => item,
+                    };
+                    menu.item(item.on_click(move |_, _, cx| {
+                        target.update(cx, |s, cx| s.set_environment(name.as_deref(), cx));
+                    }))
                 })
                 .separator()
                 .item(
@@ -90,7 +97,9 @@ impl EnvSwitcher {
 impl Render for EnvSwitcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
-        let chosen = self.session.read(cx).environment().map(str::to_owned);
+        let session = self.session.read(cx);
+        let chosen = session.environment().map(str::to_owned);
+        let color = session.environment_color();
         let label = match chosen {
             Some(name) => div().child(name),
             None => div()
@@ -122,6 +131,14 @@ impl Render for EnvSwitcher {
                 ui::button("environment")
                     .ghost()
                     .small()
+                    .when_some(color, |button, color| {
+                        let (fill, border) = env_color::tint(color, cx);
+                        button
+                            .bg(fill)
+                            .border_1()
+                            .border_color(border)
+                            .child(env_color::marker(Some(color), cx).size(gpui::px(12.0)))
+                    })
                     .child(label)
                     .dropdown_caret(true)
                     .tooltip_with_action(

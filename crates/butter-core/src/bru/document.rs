@@ -256,6 +256,49 @@ impl Document {
         Some(block)
     }
 
+    /// The value of a `key: value` line outside any block, such as an
+    /// environment's `color: #CE4F3B`.
+    pub fn line(&self, key: &str) -> Option<&str> {
+        self.items.iter().find_map(|item| match item {
+            Item::Trivia(text) => text.lines().find_map(|line| line_value(line, key)),
+            Item::Block(_) => None,
+        })
+    }
+
+    /// Sets the value of a `key: value` line outside any block, adding it at
+    /// the end when there is none. `None` takes the line out. `value` must
+    /// fit on one line.
+    pub fn set_line(&mut self, key: &str, value: Option<&str>) {
+        let nl = self.newline.as_str();
+        for (index, item) in self.items.iter_mut().enumerate() {
+            let Item::Trivia(text) = item else { continue };
+            let mut start = 0;
+            let found = text.split_inclusive('\n').find_map(|line| {
+                let at = start;
+                start += line.len();
+                line_value(line, key).map(|_| (at, line.to_owned()))
+            });
+            let Some((at, line)) = found else { continue };
+            let content = line.trim_end_matches(['\r', '\n']);
+            if let Some(value) = value {
+                text.replace_range(at..at + content.len(), &format!("{key}: {value}"));
+            } else {
+                text.replace_range(at..at + line.len(), "");
+                if text.is_empty() {
+                    self.items.remove(index);
+                }
+            }
+            return;
+        }
+        let Some(value) = value else { return };
+        self.ensure_trailing_newline();
+        let line = format!("{key}: {value}{nl}");
+        match self.items.last_mut() {
+            Some(Item::Trivia(text)) => text.push_str(&line),
+            _ => self.items.push(Item::Trivia(line)),
+        }
+    }
+
     fn ensure_trailing_newline(&mut self) {
         let nl = self.newline.as_str();
         match self.items.last_mut() {
@@ -282,6 +325,11 @@ impl fmt::Display for Document {
         }
         Ok(())
     }
+}
+
+/// The value when `line` is `key: value`, starting in the first column.
+fn line_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    Some(line.strip_prefix(key)?.strip_prefix(':')?.trim())
 }
 
 /// If `text` starts with a line holding only whitespace, the text after it.

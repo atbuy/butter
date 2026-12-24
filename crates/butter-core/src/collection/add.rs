@@ -169,6 +169,7 @@ impl Collection {
         };
         let environment = Environment {
             name: name.clone(),
+            color: environment.color.clone(),
             variables: environment.variables.clone(),
         };
         let path = self.root.join(self.environment_file(&name));
@@ -188,10 +189,12 @@ impl Collection {
         {
             let one = Environment {
                 name: name.clone(),
+                color: None,
                 variables: vec![var.clone()],
             };
             let empty = Environment {
                 name: name.clone(),
+                color: None,
                 variables: Vec::new(),
             };
             if let Err(err) = secrets::save_values(store, &empty, &one) {

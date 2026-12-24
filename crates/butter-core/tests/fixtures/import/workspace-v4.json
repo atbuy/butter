@@ -153,6 +153,7 @@
       "parentId": "env_base",
       "name": "Local",
       "data": { "baseUrl": "http://localhost:3000", "token": "local-token" },
+      "color": "#2E8A54",
       "metaSortKey": 1,
       "isPrivate": false,
       "_type": "environment"

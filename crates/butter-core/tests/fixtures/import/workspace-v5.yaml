@@ -98,6 +98,7 @@ environments:
         id: env_dev
       data:
         baseUrl: http://localhost:3000
+      color: "#2E8A54"
     - name: Production
       meta:
         id: env_prod

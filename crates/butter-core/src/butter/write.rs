@@ -88,6 +88,10 @@ pub fn environment(environment: &Environment) -> String {
         w.gap();
         w.line(&format!("secrets = [{}]", secrets.join(", ")));
     }
+    if let Some(color) = &environment.color {
+        w.gap();
+        w.string("color", color);
+    }
     w.finish()
 }
 

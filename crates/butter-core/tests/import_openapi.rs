@@ -134,10 +134,12 @@ fn openapi_3_1_folders_settings_and_environments() {
         [
             Environment {
                 name: "Production".into(),
+                color: None,
                 variables: production
             },
             Environment {
                 name: "Staging".into(),
+                color: None,
                 variables: staging
             },
         ]
@@ -282,6 +284,7 @@ fn openapi_3_0_refs_loops_and_relative_servers() {
         import.environments,
         [Environment {
             name: "Pets".into(),
+            color: None,
             variables: vec![var("baseUrl", "/api/v3", false)]
         }]
     );

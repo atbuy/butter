@@ -80,6 +80,7 @@ pub enum Change {
     Appearance(Appearance),
     TabMode(TabMode),
     Motion(Motion),
+    EnvironmentLine(bool),
     VimMode(bool),
     KeepHistory(bool),
     LanguageServers(bool),
@@ -98,6 +99,10 @@ struct Note {
     refused: bool,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each setting is an independent switch"
+)]
 pub struct SettingsDialog {
     focus: FocusHandle,
     /// The list of pages, where Up and Down change the page.
@@ -107,6 +112,7 @@ pub struct SettingsDialog {
     appearance: Appearance,
     tab_mode: TabMode,
     motion: Motion,
+    environment_line: bool,
     vim_mode: bool,
     keep_history: bool,
     language_servers: bool,
@@ -177,6 +183,7 @@ impl SettingsDialog {
             appearance: settings.appearance,
             tab_mode: settings.tab_mode,
             motion: settings.motion,
+            environment_line: settings.environment_line,
             vim_mode: settings.vim_mode,
             keep_history: settings.keep_history,
             language_servers: settings.language_servers,
@@ -229,6 +236,7 @@ impl SettingsDialog {
             Change::Appearance(appearance) => self.appearance = *appearance,
             Change::TabMode(mode) => self.tab_mode = *mode,
             Change::Motion(motion) => self.motion = *motion,
+            Change::EnvironmentLine(on) => self.environment_line = *on,
             Change::VimMode(on) => self.vim_mode = *on,
             Change::KeepHistory(on) => self.keep_history = *on,
             Change::LanguageServers(on) => self.language_servers = *on,
@@ -521,6 +529,16 @@ impl SettingsDialog {
             .gap_7()
             .child(field("Mode").child(h_flex().child(self.render_appearance_switch(cx))))
             .child(field("Motion").child(h_flex().child(self.render_motion_switch(cx))))
+            .child(
+                field("Environment").child(
+                    ui::switch("environment-line")
+                        .checked(self.environment_line)
+                        .label("Show the environment's colour under the header")
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            this.change(Change::EnvironmentLine(*on), cx);
+                        })),
+                ),
+            )
             .child(
                 field("Theme")
                     .child(

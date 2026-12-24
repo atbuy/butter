@@ -1148,7 +1148,11 @@ impl<'a> Spec<'a> {
                 name = format!("{} {n}", file_safe(&server_name_base(&name)));
                 n += 1;
             }
-            environments.push(Environment { name, variables });
+            environments.push(Environment {
+                name,
+                color: None,
+                variables,
+            });
         }
         environments
     }

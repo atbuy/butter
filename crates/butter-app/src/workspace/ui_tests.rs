@@ -720,8 +720,11 @@ fn unnamed(screen: &str, tree: &serde_json::Value) -> Vec<String> {
         .filter(|n| match role(n) {
             // The component library names a dialog only by a title it draws
             // itself; the settings and environments dialogs draw their own
-            // heading instead. A popover is named by the menu it shows.
-            "Dialog" => !holds_named(tree, n, "Heading") && !holds_named(tree, n, "Menu"),
+            // heading instead. A popover is named by the menu or choices it
+            // shows.
+            "Dialog" => !["Heading", "Menu", "RadioGroup"]
+                .iter()
+                .any(|role| holds_named(tree, n, role)),
             // The library's tab bar can't name its list; its tabs are named.
             "TabList" => !source(n).starts_with("tabs.rs"),
             _ => true,
@@ -793,6 +796,13 @@ fn every_control_has_a_name(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-shift-e");
     cx.run_until_parked();
     missing.extend(unnamed("environments", &a11y_tree(cx)));
+    let color = cx.debug_bounds("env-color").expect("no colour button");
+    cx.simulate_click(color.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let picker = a11y_tree(cx);
+    assert!(labels(&picker, "RadioButton").contains(&"Red".to_owned()));
+    missing.extend(unnamed("colour picker", &picker));
+    cx.simulate_keystrokes("escape");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
 
@@ -1095,4 +1105,30 @@ fn a_request_in_the_tree_is_copied_as_code(cx: &mut TestAppContext) {
         code.starts_with("const response = await fetch(\"{{baseUrl}}/health\""),
         "{code}"
     );
+}
+
+#[gpui::test]
+fn the_chosen_environments_color_runs_under_the_header(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let collection = butter_core::collection::Collection::open(&f.root).unwrap();
+    collection
+        .set_environment_color("Staging", Some("#CE4F3B"))
+        .unwrap();
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    let session = cx.read_entity(&w, |w, _| w.session().unwrap());
+    let choose = |name: &str, cx: &mut VisualTestContext| {
+        session.update(cx, |s, cx| s.set_environment(Some(name), cx));
+        cx.run_until_parked();
+    };
+    choose("local", cx);
+    assert!(cx.debug_bounds("environment-line").is_none());
+    choose("Staging", cx);
+    let line = cx.debug_bounds("environment-line").expect("no line");
+    assert_eq!(line.size.width, px(1280.));
+    w.update_in(cx, |w, window, cx| {
+        let off = crate::settings_dialog::Change::EnvironmentLine(false);
+        assert!(w.apply_change(&off, window, cx).is_none());
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("environment-line").is_none());
 }
