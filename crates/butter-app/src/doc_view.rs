@@ -94,6 +94,16 @@ impl DocView {
         &self.doc
     }
 
+    /// Shows another text in place of this one, scrolled as it was.
+    pub fn set_doc(&mut self, doc: Arc<Doc>, cx: &mut Context<Self>) {
+        self.doc = doc;
+        self.folded.clear();
+        self.shown = None;
+        self.find = None;
+        (self.anchor, self.head) = (0, 0);
+        cx.notify();
+    }
+
     // ----- Lines and folds -----
 
     fn shown_count(&self) -> usize {

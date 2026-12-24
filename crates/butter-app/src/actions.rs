@@ -131,6 +131,12 @@ actions!(
         CompareEnvironments,
         /// Compare the response shown with the one of the send before.
         CompareWithLast,
+        /// Save the response shown as an example of its request.
+        SaveAsExample,
+        /// Write an example of the selected request by hand.
+        NewExample,
+        /// Put the request of the selected example in its request's tab.
+        OpenExampleAsRequest,
         /// Run the selected folder, or the folder of the selected request,
         /// in the collection runner.
         RunFolder,

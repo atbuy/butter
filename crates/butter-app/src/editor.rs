@@ -13,9 +13,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use butter_core::collection::{Collection, Node};
+use butter_core::collection::{Collection, Node, RequestFile};
 use butter_core::git::Repo;
-use butter_core::model::{Method, Request};
+use butter_core::model::{ExampleRequest, Method, Request};
 use butter_core::sending::{Owner, Spot};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -29,6 +29,8 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 
+use crate::example_view::{ExampleView, ExampleViewEvent};
+use crate::examples;
 use crate::flight::Target;
 use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
 use crate::git_panel::{self, GitPanel, GitPanelEvent};
@@ -58,11 +60,14 @@ pub enum EditorEvent {
     Notice(String),
     /// The Git panel changed the repository.
     GitChanged,
+    /// A response was saved as the example that goes by this path.
+    ExampleSaved(PathBuf),
 }
 
 /// What a tab shows: a request, the settings of a folder or of the
-/// collection, or a request sent earlier. The first two are files of the
-/// collection, saved the same way; a sent request is only looked at.
+/// collection, a saved example, or a request sent earlier. The first three
+/// are in the collection's files and saved the same way; a sent request is
+/// only looked at.
 #[derive(Clone, PartialEq)]
 pub enum TabView {
     Request(Entity<RequestView>),
@@ -72,6 +77,7 @@ pub enum TabView {
     GitPanel(Entity<GitPanel>),
     Runner(Entity<RunnerView>),
     Together(Entity<TogetherView>),
+    Example(Entity<ExampleView>),
 }
 
 impl TabView {
@@ -86,6 +92,7 @@ impl TabView {
             TabView::GitPanel(_) => PathBuf::from(git_panel::TAB_PATH),
             TabView::Runner(view) => view.read(cx).path(),
             TabView::Together(view) => view.read(cx).path(),
+            TabView::Example(view) => view.read(cx).path(),
         }
     }
 
@@ -102,6 +109,7 @@ impl TabView {
             | TabView::Runner(_)
             | TabView::Together(_) => None,
             TabView::Git(view) => Some(view.read(cx).request_path().to_owned()),
+            TabView::Example(view) => Some(view.read(cx).path()),
         }
     }
 
@@ -114,6 +122,7 @@ impl TabView {
             TabView::GitPanel(_) => "Git".to_owned(),
             TabView::Runner(view) => format!("Run · {}", view.read(cx).name()),
             TabView::Together(view) => view.read(cx).name(),
+            TabView::Example(view) => view.read(cx).name().to_owned(),
         }
     }
 
@@ -128,6 +137,7 @@ impl TabView {
             TabView::GitPanel(view) => view.focus_handle(cx),
             TabView::Runner(view) => view.focus_handle(cx),
             TabView::Together(view) => view.focus_handle(cx),
+            TabView::Example(view) => view.focus_handle(cx),
         }
     }
 
@@ -135,6 +145,9 @@ impl TabView {
     pub fn save_question(&self, cx: &App) -> String {
         match self {
             TabView::Request(view) => format!("Save changes to “{}”?", view.read(cx).name()),
+            TabView::Example(view) => {
+                format!("Save changes to the example “{}”?", view.read(cx).name())
+            }
             TabView::Settings(view) if view.read(cx).is_collection() => {
                 "Save changes to the collection settings?".to_owned()
             }
@@ -156,6 +169,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.read(cx).is_dirty(),
             TabView::Settings(view) => view.read(cx).is_dirty(),
+            TabView::Example(view) => view.read(cx).is_dirty(cx),
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
@@ -178,6 +192,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::save),
             TabView::Settings(view) => view.update(cx, SettingsView::save),
+            TabView::Example(view) => view.update(cx, ExampleView::save),
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
@@ -190,6 +205,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.revert(window, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.revert(window, cx)),
+            TabView::Example(view) => view.update(cx, |view, cx| view.revert(window, cx)),
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
@@ -202,6 +218,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.set_path(path, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.set_path(&path, cx)),
+            TabView::Example(view) => view.update(cx, |view, cx| view.set_path(&path, cx)),
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
@@ -218,6 +235,9 @@ impl TabView {
             TabView::Settings(view) => {
                 view.update(cx, |view, cx| view.set_collection_vars(vars, cx));
             }
+            TabView::Example(view) => {
+                view.update(cx, |view, cx| view.set_collection_vars(vars, cx));
+            }
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
@@ -230,6 +250,7 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::set_missing),
             TabView::Settings(view) => view.update(cx, SettingsView::set_missing),
+            TabView::Example(view) => view.update(cx, ExampleView::set_missing),
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
@@ -247,6 +268,7 @@ impl TabView {
             TabView::GitPanel(view) => view.clone().into_any_element(),
             TabView::Runner(view) => view.clone().into_any_element(),
             TabView::Together(view) => view.clone().into_any_element(),
+            TabView::Example(view) => view.clone().into_any_element(),
         }
     }
 }
@@ -386,7 +408,8 @@ impl Editor {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => None,
+            | TabView::Together(_)
+            | TabView::Example(_) => None,
         }
     }
 
@@ -437,7 +460,16 @@ impl Editor {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => None,
+            | TabView::Together(_)
+            | TabView::Example(_) => None,
+        }
+    }
+
+    /// The example shown, if one is.
+    pub fn active_example(&self) -> Option<&Entity<ExampleView>> {
+        match self.active_tab()? {
+            TabView::Example(view) => Some(view),
+            _ => None,
         }
     }
 
@@ -455,6 +487,9 @@ impl Editor {
     fn can_open(&self, path: &Path, cx: &App) -> bool {
         if let Some(id) = history_view::entry_id(path) {
             return self.session.read(cx).history().iter().any(|s| s.id == id);
+        }
+        if examples::parse(path).is_some() {
+            return examples::find(&self.collection, path).is_some();
         }
         match settings_dir(&self.collection, path) {
             Some(dir) => settings_of(&self.collection, &dir).is_some(),
@@ -502,6 +537,11 @@ impl Editor {
                 Self::on_settings_event(event, cx);
             });
             (TabView::Settings(view), subscription)
+        } else if let Some((request, index)) = examples::parse(path) {
+            let Some(opened) = self.new_example_view(request, index, window, cx) else {
+                return;
+            };
+            opened
         } else {
             let Some((view, subscription)) = self.new_request_view(path, window, cx) else {
                 return;
@@ -551,6 +591,171 @@ impl Editor {
         });
         let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
         Some((view, subscription))
+    }
+
+    /// A view of the example `index` of the request at `request`.
+    fn new_example_view(
+        &self,
+        request: &Path,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(TabView, Subscription)> {
+        let Some(Node::Request(entry)) = self.collection.find(request) else {
+            return None;
+        };
+        let summary = entry.examples.get(index)?;
+        let read_only = entry.read_only.clone();
+        let (vars, session) = (Arc::clone(&self.vars), self.session.clone());
+        let view = cx.new(|cx| {
+            let path = request.to_owned();
+            let mut view = ExampleView::new(vars, session, path, index, summary, window, cx);
+            view.set_read_only(read_only, cx);
+            view
+        });
+        let subscription = cx.subscribe_in(&view, window, Self::on_example_event);
+        Some((TabView::Example(view), subscription))
+    }
+
+    fn on_example_event(
+        &mut self,
+        view: &Entity<ExampleView>,
+        event: &ExampleViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ExampleViewEvent::Changed => cx.notify(),
+            ExampleViewEvent::Engaged => self.keep_tab(&TabView::Example(view.clone()), cx),
+            ExampleViewEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
+            ExampleViewEvent::Gone => self.remove(&TabView::Example(view.clone()), cx),
+            ExampleViewEvent::OpenAsRequest(request) => {
+                let path = view.read(cx).request_path().to_owned();
+                self.use_example(&path, request, window, cx);
+            }
+        }
+    }
+
+    /// Puts an example's request in the tab of the request at `path`, as
+    /// unsaved edits. Edits already there are asked about first.
+    fn use_example(
+        &mut self,
+        path: &Path,
+        request: &ExampleRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(path, true, window, cx);
+        let Some(view) = self.active_view().cloned() else {
+            return;
+        };
+        let request = request.clone();
+        let put = move |view: &Entity<RequestView>, window: &mut Window, cx: &mut App| {
+            view.update(cx, |view, cx| view.use_example(request.clone(), window, cx));
+            window.focus(&view.focus_handle(cx), cx);
+        };
+        if !view.read(cx).is_dirty() {
+            put(&view, window, cx);
+            return;
+        }
+        let tab = TabView::Request(view.clone());
+        confirm_unsaved(
+            &tab.save_question(cx),
+            vec![tab],
+            window,
+            cx,
+            move |saved, window, cx| {
+                if saved {
+                    put(&view, window, cx);
+                }
+            },
+        );
+    }
+
+    /// Opens the example at `path`'s request with the example's values in
+    /// it, reading the example first when it isn't open.
+    pub fn open_example_as_request(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.position(path, cx)
+            && let TabView::Example(view) = self.tabs[ix].view.clone()
+        {
+            view.update(cx, |view, cx| view.open_as_request(cx));
+            return;
+        }
+        let Some((request, index)) = examples::parse(path) else {
+            return;
+        };
+        let (file, request) = (self.collection.root.join(request), request.to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            let read = cx
+                .background_spawn(async move { RequestFile::open(file)?.examples() })
+                .await;
+            this.update_in(cx, |this, window, cx| match read {
+                Ok(all) => {
+                    if let Some(example) = all.get(index) {
+                        this.use_example(&request, &example.request, window, cx);
+                    }
+                }
+                Err(err) => cx.emit(EditorEvent::Notice(crate::sidebar::sentence(
+                    &err.to_string(),
+                ))),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The list of examples of the request at `request` changed: the open
+    /// ones follow to their new places, and one taken out closes.
+    pub fn examples_changed(
+        &mut self,
+        request: &Path,
+        change: examples::Change,
+        cx: &mut Context<Self>,
+    ) {
+        let place = |path: &Path| {
+            examples::parse(path)
+                .filter(|(of, _)| *of == request)
+                .map(|(_, index)| change.place(index).map(|ix| examples::path_of(request, ix)))
+        };
+        let mut gone = Vec::new();
+        for tab in &self.tabs {
+            match place(&tab.view.path(cx)) {
+                Some(Some(path)) => tab.view.set_path(path, cx),
+                Some(None) => gone.push(tab.view.clone()),
+                None => {}
+            }
+        }
+        for list in [&mut self.back, &mut self.forward, &mut self.closed] {
+            list.retain_mut(|path| match place(path) {
+                Some(Some(now)) => {
+                    *path = now;
+                    true
+                }
+                Some(None) => false,
+                None => true,
+            });
+        }
+        for view in gone {
+            self.remove(&view, cx);
+            // Its old place is another example's now.
+            self.closed.pop();
+        }
+        cx.notify();
+    }
+
+    /// Keeps a tab that was only previewed.
+    fn keep_tab(&mut self, view: &TabView, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.view == *view)
+            && tab.preview
+        {
+            tab.preview = false;
+            cx.notify();
+        }
     }
 
     // ----- Sending together -----
@@ -1290,6 +1495,19 @@ impl Editor {
                         None => false,
                     }
                 }
+                TabView::Example(view) => {
+                    match self.collection.find(view.read(cx).request_path()) {
+                        Some(Node::Request(entry)) => {
+                            let read_only = entry.read_only.clone();
+                            view.update(cx, |view, cx| {
+                                view.set_read_only(read_only, cx);
+                                view.read(window, cx);
+                            });
+                            true
+                        }
+                        _ => false,
+                    }
+                }
                 TabView::History(_) | TabView::Together(_) => true,
                 TabView::Git(view) => matches!(
                     self.collection.find(view.read(cx).request_path()),
@@ -1402,17 +1620,13 @@ impl Editor {
         match event {
             RequestViewEvent::Changed => cx.notify(),
             RequestViewEvent::Engaged => {
-                if let Some(tab) = self
-                    .tabs
-                    .iter_mut()
-                    .find(|t| t.view == TabView::Request(view.clone()))
-                    && tab.preview
-                {
-                    tab.preview = false;
-                    cx.notify();
-                }
+                self.keep_tab(&TabView::Request(view.clone()), cx);
             }
             RequestViewEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
+            RequestViewEvent::ExampleSaved(index) => {
+                let path = examples::path_of(view.read(cx).path(), *index);
+                cx.emit(EditorEvent::ExampleSaved(path));
+            }
             RequestViewEvent::Compare(two) => {
                 self.compare_last_two(two.as_ref().clone(), window, cx);
             }
@@ -1533,6 +1747,9 @@ impl Editor {
             TabView::Request(view) => {
                 let method = view.read(cx).method();
                 ui::method_badge(method, method.map_or("—", method_label), cx).into_any_element()
+            }
+            TabView::Example(view) => {
+                ui::status_badge(view.read(cx).status(), cx).into_any_element()
             }
             TabView::Settings(_) => tab_icon("icons/settings-2.svg", colors.text_secondary),
             TabView::History(_) => tab_icon("icons/history.svg", colors.text_secondary),

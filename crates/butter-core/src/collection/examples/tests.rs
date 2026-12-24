@@ -691,3 +691,39 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn an_example_is_shown_as_it_will_be_written() {
+    let example = Example {
+        name: "Gone".to_owned(),
+        response: ExampleResponse {
+            status: Some(410),
+            reason: "Gone".to_owned(),
+            content: ContentKind::Json,
+            body: "{}".to_owned(),
+            ..ExampleResponse::default()
+        },
+        ..Example::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    for (name, start) in [
+        ("a.butter", "name = \"A\"\nurl = \"/a\"\n"),
+        ("a.bru", "meta {\n  name: A\n}\n\nget {\n  url: /a\n}\n"),
+        (
+            "a.yml",
+            "info:\n  name: A\nhttp:\n  method: GET\n  url: /a\n",
+        ),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, start).unwrap();
+        let mut file = RequestFile::open(&path).unwrap();
+        let shown = file.example_text(&example).unwrap();
+        assert!(!shown.contains("/a"), "{shown}");
+        file.insert_example(0, &example).unwrap();
+        file.save().unwrap();
+        let written = fs::read_to_string(file.examples_path()).unwrap();
+        assert!(written.contains(shown.trim()), "{shown}\n---\n{written}");
+        // Those already there aren't shown.
+        assert_eq!(file.example_text(&example).unwrap(), shown);
+    }
+}

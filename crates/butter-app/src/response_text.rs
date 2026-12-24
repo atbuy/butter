@@ -258,6 +258,13 @@ pub fn pretty(body: &[u8], content_type: Option<&str>, secrets: &[String]) -> Op
     Some(doc)
 }
 
+/// `text` as it is, without colors.
+pub fn plain(text: &str) -> Doc {
+    let mut doc = Doc::default();
+    doc.push_text(text);
+    doc
+}
+
 /// The coloured pieces of HTML or XML: tags, attribute names and values,
 /// comments and declarations.
 fn markup_spans(text: &str) -> Vec<(Range<usize>, &'static str)> {

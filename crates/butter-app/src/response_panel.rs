@@ -31,7 +31,9 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
-use crate::actions::{ChooseEnvironment, CompareWithLast, FindInText, RESPONSE_TEXT, WORKSPACE};
+use crate::actions::{
+    ChooseEnvironment, CompareWithLast, FindInText, RESPONSE_TEXT, SaveAsExample, WORKSPACE,
+};
 use crate::doc_view::{CODE_SIZE, DocView};
 use crate::engine::{Outcome, Sent, capitalized};
 use crate::response_text::{self, Doc};
@@ -107,6 +109,8 @@ pub enum ResponsePanelEvent {
     GoTo(Location),
     /// Compare the response with the one of the send before.
     CompareWithLast,
+    /// Keep the response as an example of its request.
+    SaveAsExample,
 }
 
 pub struct ResponsePanel {
@@ -292,6 +296,12 @@ impl ResponsePanel {
     /// Whether the response can be compared with the one of the send before.
     pub fn can_compare_with_last(&self) -> bool {
         self.has_last && self.exchange().is_some()
+    }
+
+    /// Whether there is a response to keep as an example: only where the
+    /// request itself is shown.
+    pub fn can_save_example(&self) -> bool {
+        self.certificate_actions && self.exchange().is_some()
     }
 
     pub fn can_find(&self) -> bool {
@@ -481,7 +491,7 @@ impl ResponsePanel {
         }
     }
 
-    fn show_note(&mut self, note: &str, cx: &mut Context<Self>) {
+    pub fn show_note(&mut self, note: &str, cx: &mut Context<Self>) {
         self.note = Some(note.to_owned().into());
         self.clear_note = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
@@ -901,6 +911,20 @@ impl ResponsePanel {
         )
     }
 
+    fn render_save_example(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.can_save_example().then(|| {
+            ui::button("save-as-example")
+                .debug_selector(|| "save-as-example".to_owned())
+                .ghost()
+                .xsmall()
+                .icon(Icon::empty().path("icons/bookmark.svg"))
+                .tooltip_with_action("Save as example", &SaveAsExample, Some(WORKSPACE))
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                    cx.emit(ResponsePanelEvent::SaveAsExample);
+                }))
+        })
+    }
+
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
         let headers = self.headers().len();
@@ -914,6 +938,7 @@ impl ResponsePanel {
             .pr_2()
             .children(self.note.clone().map(|note| {
                 div()
+                    .ml_3()
                     .mr_1()
                     .max_w(px(260.0))
                     .truncate()
@@ -934,6 +959,7 @@ impl ResponsePanel {
                 )
             })
             .children(self.render_compare(cx))
+            .children(self.render_save_example(cx))
             .when(self.can_copy(), |tools| {
                 tools.child(
                     ui::button("copy-response")

@@ -274,6 +274,7 @@ fn changes_on_disk_show_unless_there_are_edits(cx: &mut TestAppContext) {
             .map(|t| match &t.view {
                 super::TabView::Request(view) => view.read(cx),
                 super::TabView::Settings(_)
+                | super::TabView::Example(_)
                 | super::TabView::History(_)
                 | super::TabView::Git(_)
                 | super::TabView::GitPanel(_)

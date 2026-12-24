@@ -562,19 +562,30 @@ impl Palette {
         match node {
             Some(Node::Folder(folder)) => folder.name.clone().into(),
             Some(Node::Request(entry)) => entry.request.name.clone().into(),
-            None => path
-                .file_stem()
-                .map_or_default(|s| s.to_string_lossy().into_owned())
-                .into(),
+            None => match self
+                .setup
+                .opened
+                .as_ref()
+                .and_then(|o| crate::examples::find(&o.collection, path))
+            {
+                Some(example) => example.name.clone().into(),
+                None => path
+                    .file_stem()
+                    .map_or_default(|s| s.to_string_lossy().into_owned())
+                    .into(),
+            },
         }
     }
 
     fn heading(&self, area: Area) -> SharedString {
         match area {
             Area::Target => match &self.setup.target {
-                Some(Target::Request(path) | Target::Folder(path) | Target::Broken(path)) => {
-                    self.name_of(path)
-                }
+                Some(
+                    Target::Request(path)
+                    | Target::Folder(path)
+                    | Target::Example(path)
+                    | Target::Broken(path),
+                ) => self.name_of(path),
                 Some(Target::Several(paths)) => format!("{} requests", paths.len()).into(),
                 None => SharedString::default(),
             },
@@ -1015,6 +1026,28 @@ impl Palette {
                 v_flex()
                     .child(title(self.name_of(path)))
                     .child(facts(vec![("Contents", contents.into_any_element())], cx))
+                    .into_any_element()
+            }
+            (Area::Target, Some(Target::Example(path))) => {
+                let status = crate::examples::find(&opened.collection, path)
+                    .and_then(|example| example.status);
+                let request = path
+                    .parent()
+                    .map_or_default(|request| self.name_of(request));
+                v_flex()
+                    .child(title(self.name_of(path)))
+                    .child(facts(
+                        vec![
+                            (
+                                "Status",
+                                gpui_component::h_flex()
+                                    .child(crate::ui::status_badge(status, cx))
+                                    .into_any_element(),
+                            ),
+                            ("Request", request.into_any_element()),
+                        ],
+                        cx,
+                    ))
                     .into_any_element()
             }
             (Area::Target, Some(Target::Several(paths))) => v_flex()

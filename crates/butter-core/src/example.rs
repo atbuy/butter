@@ -174,6 +174,47 @@ impl Draft {
     }
 }
 
+/// An example to fill in by hand: `request` as written, without the headers
+/// that hold credentials, answered with an empty body of the kind `content`.
+pub fn by_hand(
+    request: &Request,
+    name: &str,
+    (status, reason): (Option<u16>, &str),
+    content: ContentKind,
+) -> Example {
+    let mut asked = ExampleRequest::of(request);
+    let mut not_saved = Vec::new();
+    asked
+        .headers
+        .retain(|h| keep(&h.name, &h.value, &mut not_saved));
+    Example {
+        name: name.trim().to_owned(),
+        description: None,
+        request: asked,
+        response: ExampleResponse {
+            status,
+            reason: reason.to_owned(),
+            headers: vec![KeyValue::new("Content-Type", content.media())],
+            content,
+            body: String::new(),
+        },
+    }
+}
+
+impl ExampleResponse {
+    /// The bytes of the body; `None` when it says it is binary and isn't
+    /// valid Base64.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        if self.content != ContentKind::Binary {
+            return Some(self.body.clone().into_bytes());
+        }
+        let digits: String = self.body.split_whitespace().collect();
+        base64::engine::general_purpose::STANDARD
+            .decode(digits)
+            .ok()
+    }
+}
+
 fn longest_first(hidden: &mut Vec<(String, String)>) {
     // Named values stay before the same value without a name.
     hidden.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
@@ -558,6 +599,26 @@ mod tests {
     }
 
     const JSON: (&str, &str) = ("Content-Type", "application/json; charset=utf-8");
+
+    #[test]
+    fn one_written_by_hand_starts_from_the_request() {
+        let request = Request {
+            url: "{{host}}/orders".to_owned(),
+            headers: vec![
+                KeyValue::new("Authorization", "Bearer abc"),
+                KeyValue::new("X-Trace", "1"),
+            ],
+            ..Request::default()
+        };
+        let not_found = (Some(404), "Not Found");
+        let example = by_hand(&request, " Missing ", not_found, ContentKind::Json);
+        assert_eq!(example.name, "Missing");
+        assert_eq!(example.request.url, request.url);
+        assert_eq!(example.request.headers, [KeyValue::new("X-Trace", "1")]);
+        assert_eq!(example.response.status, Some(404));
+        assert_eq!(example.response.media(), "application/json");
+        assert_eq!(example.response.body, "");
+    }
 
     #[test]
     fn keeps_what_the_response_says() {

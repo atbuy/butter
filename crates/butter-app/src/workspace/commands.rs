@@ -17,6 +17,7 @@ use crate::actions::{
     DeleteItem, DuplicateItem, ExportFolder, FolderSettings, OpenPalette, RenameItem, RevealItem,
     RunFolder,
 };
+use crate::examples;
 use crate::flight::Target as SendTarget;
 use crate::keymap::{COMMANDS, Command};
 use crate::palette::{self, Area, Offer, Opened, Palette, PaletteEvent, Setup};
@@ -32,6 +33,7 @@ fn icon(id: &str) -> &'static str {
         "copyAsCurl" | "copyAsHttpie" | "copyAsFetch" | "copyAsPython" | "duplicateItem" => {
             "icons/copy.svg"
         }
+        "saveAsExample" | "newExample" => "icons/bookmark.svg",
         "gitHistory" | "commitChanges" => "icons/git-commit-horizontal.svg",
         "showGitPanel" => "icons/git-branch.svg",
         "renameItem" => "icons/pencil.svg",
@@ -124,6 +126,7 @@ impl Workspace {
             .active_request(cx)
             .or_else(|| editor.shown_in_tree(cx));
         let shown = shown.and_then(|path| match open.collection.find(&path) {
+            _ if examples::find(&open.collection, &path).is_some() => Some(Target::Example(path)),
             Some(Node::Request(_)) => Some(Target::Request(path)),
             Some(Node::Folder(_)) => Some(Target::Folder(path)),
             None => None,
@@ -286,13 +289,29 @@ impl Workspace {
                     editor.ask_which_environments(path, window, cx);
                 });
             }
+            ("newExample", Some(Target::Request(path))) => self.new_example(path, window, cx),
+            ("newExample", Some(Target::Example(path))) => {
+                if let Some((request, _)) = examples::parse(path) {
+                    self.new_example(request, window, cx);
+                }
+            }
+            ("openExampleAsRequest", Some(Target::Example(path))) => {
+                self.with_editor(cx, |editor, cx| {
+                    editor.open_example_as_request(path, window, cx);
+                });
+            }
             ("gitHistory", Some(Target::Request(path))) => {
                 self.git_history(Some(path.clone()), window, cx);
             }
             (
                 "renameItem" | "duplicateItem" | "deleteItem" | "revealItem" | "runFolder"
                 | "folderSettings" | "exportFolder",
-                Some(Target::Request(path) | Target::Folder(path) | Target::Broken(path)),
+                Some(
+                    Target::Request(path)
+                    | Target::Folder(path)
+                    | Target::Example(path)
+                    | Target::Broken(path),
+                ),
             ) => self.run_in_tree(id, path, window, cx),
             _ => return false,
         }
@@ -352,10 +371,12 @@ fn offers(state: &State, open: Option<&Open>, cx: &App) -> Vec<Offer> {
     // What is done most, first; the rest as the shortcuts are listed.
     let first = [
         "sendRequest",
+        "openExampleAsRequest",
         "copyAsCurl",
         "copyAsHttpie",
         "copyAsFetch",
         "copyAsPython",
+        "newExample",
         "gitHistory",
         "runFolder",
         "folderSettings",
@@ -388,6 +409,7 @@ fn offer(
     let editor = open.editor.read(cx);
     let on_request = matches!(state.target, Some(Target::Request(_)));
     let on_folder = matches!(state.target, Some(Target::Folder(_)));
+    let on_example = matches!(state.target, Some(Target::Example(_)));
     let tab = if state.tab_is_target {
         Area::Target
     } else {
@@ -412,6 +434,7 @@ fn offer(
         }
         "sendSeveral" | "copyAsCurl" | "copyAsHttpie" | "copyAsFetch" | "copyAsPython"
         | "copyVariables" => (Area::Target, on_request),
+        "newExample" => (Area::Target, on_request || on_example),
         "copySecrets" => (
             Area::Target,
             on_request && crate::copy_code::choices(cx).fill_variables,
@@ -421,20 +444,27 @@ fn offer(
             on_request && !open.collection.environments.is_empty(),
         ),
         "gitHistory" => (Area::Target, on_request && open.git.is_some()),
-        "renameItem" | "duplicateItem" | "deleteItem" => (Area::Target, on_request || on_folder),
+        "openExampleAsRequest" => (Area::Target, on_example),
+        "renameItem" | "duplicateItem" | "deleteItem" => {
+            (Area::Target, on_request || on_folder || on_example)
+        }
         "revealItem" => (
             Area::Target,
-            on_request || on_folder || matches!(state.target, Some(Target::Broken(_))),
+            on_request
+                || on_folder
+                || on_example
+                || matches!(state.target, Some(Target::Broken(_))),
         ),
         "runFolder" | "folderSettings" | "exportFolder" => (Area::Target, on_folder),
         "saveRequest" => (tab, editor.active_tab().is_some_and(|t| t.is_dirty(cx))),
-        "focusUrl" => (tab, view.is_some()),
+        "focusUrl" => (tab, view.is_some() || editor.active_example().is_some()),
         "formatBody" => (tab, view.is_some_and(|v| v.can_format_body(cx))),
         "findInText" => (tab, response.is_some_and(ResponsePanel::can_find)),
         "compareWithLast" => (
             tab,
             response.is_some_and(ResponsePanel::can_compare_with_last),
         ),
+        "saveAsExample" => (tab, response.is_some_and(ResponsePanel::can_save_example)),
         "showPretty" | "showRaw" | "showResponseHeaders" | "showTestResults" | "showTimeline" => {
             (tab, response.is_some_and(|r| r.exchange().is_some()))
         }

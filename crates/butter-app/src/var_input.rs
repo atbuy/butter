@@ -556,7 +556,8 @@ impl Render for VarInput {
                     .snap_to_window_with_margin(px(8.0))
                     .child(Self::render_menu(menu, cx)),
             )
-            .with_priority(2)
+            // Over a dialog the field may be in.
+            .with_priority(gpui_base::POPUP_PRIORITY)
         });
         let card = self
             .hovered
@@ -571,7 +572,7 @@ impl Render for VarInput {
                         .snap_to_window_with_margin(px(8.0))
                         .child(Self::render_card(hovered, scope.read(cx), cx)),
                 )
-                .with_priority(1)
+                .with_priority(gpui_base::POPUP_PRIORITY)
             });
         div()
             .id("var-input")

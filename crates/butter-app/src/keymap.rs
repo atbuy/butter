@@ -31,12 +31,13 @@ use crate::actions::{
     DeleteItem, DuplicateItem, EditEnvironments, ExpandOrChild, ExportCollection, ExportFolder,
     ExtendNext, ExtendPrevious, FindInText, FindNext, FindPrevious, FocusSidebar, FocusUrl,
     FolderSettings, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection,
-    NewFolder, NewRequest, NextTab, OpenCollection, OpenPalette, OpenSettings, PreviousTab, Quit,
-    RenameItem, ReopenClosedTab, RevealItem, RunCollection, RunFolder, SaveRequest, SelectAllText,
-    SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, SendSeveral, ShowAuth,
-    ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw,
-    ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
-    ToggleCopySecrets, ToggleCopyVariables, ToggleFolder, ToggleHistory, ToggleSidebar,
+    NewExample, NewFolder, NewRequest, NextTab, OpenCollection, OpenExampleAsRequest, OpenPalette,
+    OpenSettings, PreviousTab, Quit, RenameItem, ReopenClosedTab, RevealItem, RunCollection,
+    RunFolder, SaveAsExample, SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext,
+    SelectPrevious, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs, ShowGitPanel,
+    ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders, ShowScript, ShowTestResults,
+    ShowTests, ShowTimeline, ShowVars, ToggleCopySecrets, ToggleCopyVariables, ToggleFolder,
+    ToggleHistory, ToggleSidebar,
 };
 use gpui_component::input::ShowCompletions;
 
@@ -432,6 +433,22 @@ pub const COMMANDS: &[Command] = &[
         ["ctrl-enter"]
     ),
     command!(
+        "newExample",
+        "New example",
+        Requests,
+        Window,
+        NewExample,
+        []
+    ),
+    command!(
+        "openExampleAsRequest",
+        "Open the example as a request",
+        Requests,
+        Window,
+        OpenExampleAsRequest,
+        []
+    ),
+    command!(
         "gitHistory",
         "Git history",
         Requests,
@@ -610,6 +627,14 @@ pub const COMMANDS: &[Command] = &[
         Window,
         CompareWithLast,
         ["ctrl-alt-6"]
+    ),
+    command!(
+        "saveAsExample",
+        "Save the response as an example",
+        Response,
+        Window,
+        SaveAsExample,
+        []
     ),
 ];
 

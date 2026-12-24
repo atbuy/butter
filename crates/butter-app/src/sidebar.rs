@@ -1,4 +1,5 @@
-//! The collection tree: folders and requests, with selection, keyboard
+//! The collection tree: folders, requests and their saved examples, with
+//! selection, keyboard
 //! navigation, right-click menus, inline renaming and drag and drop.
 //!
 //! Only the rows on screen are drawn, so a collection with thousands of
@@ -12,9 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use butter_core::collection::{Collection, Kind, Node};
+use butter_core::collection::{Collection, FileError, Kind, Node, RequestFile};
 use butter_core::git;
-use butter_core::model::Method;
+use butter_core::http::status_reason;
+use butter_core::model::{Example, Method};
 use gpui::AnimationExt as _;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -31,15 +33,19 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt, 
 
 use crate::actions::{
     self, CollapseOrParent, CompareEnvironments, DeleteItem, DuplicateItem, ExpandOrChild,
-    ExportFolder, ExtendNext, ExtendPrevious, FolderSettings, GitHistory, ImportFile, NewFolder,
-    NewRequest, RenameItem, RevealItem, RunCollection, RunFolder, SelectFirst, SelectLast,
-    SelectNext, SelectPrevious, SendRequest, SendSeveral, ToggleFolder,
+    ExportFolder, ExtendNext, ExtendPrevious, FolderSettings, GitHistory, ImportFile, NewExample,
+    NewFolder, NewRequest, OpenExampleAsRequest, RenameItem, RevealItem, RunCollection, RunFolder,
+    SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, SendSeveral, ToggleFolder,
 };
+use crate::examples::{self, Change};
+use crate::response_panel::status_text;
 use crate::theme::{self, Colors};
 use crate::ui;
 
 pub(crate) const ROW_HEIGHT: f32 = 28.0;
 const INDENT: f32 = 14.0;
+/// The room for the chevron before a badge.
+const CARET_COLUMN: f32 = 18.0;
 pub(crate) const TOOLBAR_HEIGHT: f32 = 36.0;
 
 /// What the sidebar asks the workspace to do.
@@ -67,6 +73,12 @@ pub enum SidebarEvent {
     SendSeveral(PathBuf),
     /// Compare this request in two environments.
     CompareEnvironments(PathBuf),
+    /// Write an example of this request by hand.
+    NewExample(PathBuf),
+    /// Put the request of the example at this path in its request's tab.
+    OpenExampleAsRequest(PathBuf),
+    /// The list of examples of this request changed: open tabs follow it.
+    ExamplesChanged(PathBuf, examples::Change),
     /// Show the Git history of this request.
     GitHistory(PathBuf),
     /// Copy this request as code.
@@ -80,6 +92,8 @@ pub enum SidebarEvent {
 enum RowKind {
     Folder,
     Request,
+    /// A saved example of the request above it.
+    Example,
     /// A request file that couldn't be read. Shown so the problem is visible
     /// where the file is, but it can't be moved or renamed until fixed.
     Broken,
@@ -91,20 +105,40 @@ struct Row {
     kind: RowKind,
     name: SharedString,
     method: Option<Method>,
-    /// Requests inside a folder, at any depth.
+    /// An example's.
+    status: Option<u16>,
+    /// Requests inside a folder, at any depth, or a request's examples.
     count: usize,
     expanded: bool,
     /// Problems with this file, one per line.
     problems: Option<SharedString>,
 }
 
+impl Row {
+    /// Whether it has something to show under it: a folder, or a request
+    /// with examples.
+    fn opens(&self) -> bool {
+        self.kind == RowKind::Folder || (self.kind == RowKind::Request && self.count > 0)
+    }
+
+    /// The folder it is in, or that it is.
+    fn folder(&self) -> PathBuf {
+        if self.kind == RowKind::Folder {
+            return self.path.clone();
+        }
+        let file = examples::parse(&self.path).map_or(self.path.as_path(), |(request, _)| request);
+        file.parent().map_or_default(Path::to_path_buf)
+    }
+}
+
 /// A row being dragged.
 #[derive(Clone)]
 struct Dragged {
     path: PathBuf,
-    kind: Kind,
+    kind: RowKind,
     name: SharedString,
     method: Option<Method>,
+    status: Option<u16>,
 }
 
 /// Where a drop would go.
@@ -137,6 +171,8 @@ struct Pending {
 pub enum Target {
     Request(PathBuf),
     Folder(PathBuf),
+    /// A saved example.
+    Example(PathBuf),
     /// A request file that can't be read.
     Broken(PathBuf),
     /// Requests selected together, in the tree's order.
@@ -216,11 +252,21 @@ impl Sidebar {
         }
     }
 
-    /// What Git says about the row's file, or the files in its folder.
+    /// What Git says about the row's file, or the files in its folder. A
+    /// request whose examples are kept in a file beside it changes with
+    /// them.
     fn git_state(&self, row: &Row) -> Option<git::FileState> {
-        self.git
-            .as_ref()?
-            .state_of(&row.path, row.kind == RowKind::Folder)
+        let git = self.git.as_ref()?;
+        match row.kind {
+            RowKind::Example => None,
+            RowKind::Request => git.state_of(&row.path, false).or_else(|| {
+                match git.state_of(&examples::file_of(&row.path), false)? {
+                    git::FileState::Conflicted => Some(git::FileState::Conflicted),
+                    _ => Some(git::FileState::Modified),
+                }
+            }),
+            kind => git.state_of(&row.path, kind == RowKind::Folder),
+        }
     }
 
     pub fn set_collection(
@@ -300,6 +346,7 @@ impl Sidebar {
                         kind: RowKind::Folder,
                         name: folder.name.clone().into(),
                         method: None,
+                        status: None,
                         count: count_requests(&folder.items),
                         expanded,
                         problems: problems.on.get(&folder.path).map(|p| p.join("\n").into()),
@@ -308,16 +355,33 @@ impl Sidebar {
                         self.walk(&folder.items, &folder.path, depth + 1, problems, rows);
                     }
                 }
-                Node::Request(entry) => rows.push(Row {
-                    path: entry.path.clone(),
-                    depth,
-                    kind: RowKind::Request,
-                    name: entry.request.name.clone().into(),
-                    method: entry.request.method,
-                    count: 0,
-                    expanded: false,
-                    problems: problems.on.get(&entry.path).map(|p| p.join("\n").into()),
-                }),
+                Node::Request(entry) => {
+                    let count = entry.examples.len();
+                    let expanded = count > 0 && self.expanded.contains(&entry.path);
+                    rows.push(Row {
+                        path: entry.path.clone(),
+                        depth,
+                        kind: RowKind::Request,
+                        name: entry.request.name.clone().into(),
+                        method: entry.request.method,
+                        status: None,
+                        count,
+                        expanded,
+                        problems: problems.on.get(&entry.path).map(|p| p.join("\n").into()),
+                    });
+                    let shown = if expanded { &*entry.examples } else { &[] };
+                    rows.extend(shown.iter().enumerate().map(|(ix, example)| Row {
+                        path: examples::path_of(&entry.path, ix),
+                        depth: depth + 1,
+                        kind: RowKind::Example,
+                        name: example.name.clone().into(),
+                        method: None,
+                        status: example.status,
+                        count: 0,
+                        expanded: false,
+                        problems: None,
+                    }));
+                }
             }
         }
         if let Some(broken) = problems.broken.get(dir) {
@@ -331,6 +395,7 @@ impl Sidebar {
                         .map_or_default(|s| s.to_string_lossy().into_owned())
                         .into(),
                     method: None,
+                    status: None,
                     count: 0,
                     expanded: false,
                     problems: Some(messages.join("\n").into()),
@@ -504,7 +569,7 @@ impl Sidebar {
         let Some(row) = self.rows.get(ix) else {
             return;
         };
-        if row.kind != RowKind::Folder || row.expanded == open {
+        if !row.opens() || row.expanded == open {
             return;
         }
         let path = row.path.clone();
@@ -555,7 +620,7 @@ impl Sidebar {
             return;
         };
         let row = &self.rows[ix];
-        if row.kind == RowKind::Folder && row.expanded {
+        if row.expanded {
             self.set_expanded(ix, false, cx);
         } else if let Some(parent) = row.path.parent().and_then(|p| self.row_of(p)) {
             self.select_row(parent, cx);
@@ -567,7 +632,7 @@ impl Sidebar {
             return;
         };
         let row = &self.rows[ix];
-        if row.kind != RowKind::Folder {
+        if !row.opens() {
             return;
         }
         if row.expanded {
@@ -581,7 +646,7 @@ impl Sidebar {
 
     fn on_toggle_folder(&mut self, _: &ToggleFolder, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected_row() {
-            if self.rows[ix].kind == RowKind::Request {
+            if matches!(self.rows[ix].kind, RowKind::Request | RowKind::Example) {
                 cx.emit(SidebarEvent::Open {
                     path: self.rows[ix].path.clone(),
                     keep: true,
@@ -644,7 +709,7 @@ impl Sidebar {
         self.select_only(path.clone());
         match kind {
             RowKind::Folder if event.click_count() == 1 => self.set_expanded(ix, !open, cx),
-            RowKind::Request => cx.emit(SidebarEvent::Open {
+            RowKind::Request | RowKind::Example => cx.emit(SidebarEvent::Open {
                 path,
                 keep: event.click_count() > 1,
             }),
@@ -709,11 +774,8 @@ impl Sidebar {
     /// The folder new items go in: the selected folder, or the one holding
     /// the selected request.
     pub(crate) fn target_dir(&self) -> PathBuf {
-        match self.selected_row().map(|ix| &self.rows[ix]) {
-            Some(row) if row.kind == RowKind::Folder => row.path.clone(),
-            Some(row) => row.path.parent().map_or_default(Path::to_path_buf),
-            None => PathBuf::new(),
-        }
+        self.selected_row()
+            .map_or_default(|ix| self.rows[ix].folder())
     }
 
     /// Adds a request or folder and starts renaming it.
@@ -771,6 +833,7 @@ impl Sidebar {
         Some(match row.kind {
             RowKind::Request => Target::Request(path),
             RowKind::Folder => Target::Folder(path),
+            RowKind::Example => Target::Example(path),
             RowKind::Broken => Target::Broken(path),
         })
     }
@@ -827,6 +890,22 @@ impl Sidebar {
             return;
         }
         let old = renaming.path;
+        if let Some((request, index)) = examples::parse(&old) {
+            self.edit_examples(
+                request.to_owned(),
+                move |file| {
+                    let mut all = file.examples()?;
+                    if index < all.len() {
+                        let mut example = all.swap_remove(index);
+                        example.name = name;
+                        file.set_example(index, &example)?;
+                    }
+                    Ok((index, None))
+                },
+                cx,
+            );
+            return;
+        }
         let from = old.clone();
         self.run_edit(
             move |c| c.rename(&from, &name),
@@ -855,6 +934,24 @@ impl Sidebar {
         let Some(path) = self.editable_selection() else {
             return;
         };
+        if let Some((request, index)) = examples::parse(&path) {
+            self.edit_examples(
+                request.to_owned(),
+                move |file| {
+                    let mut all = file.examples()?;
+                    if index >= all.len() {
+                        return Ok((index, None));
+                    }
+                    let names: Vec<String> = all.iter().map(|e| e.name.clone()).collect();
+                    let mut copy = all.swap_remove(index);
+                    copy.name = examples::free_name(&format!("{} copy", copy.name), &names);
+                    file.insert_example(index + 1, &copy)?;
+                    Ok((index + 1, Some(Change::Added(index + 1))))
+                },
+                cx,
+            );
+            return;
+        }
         self.run_edit(
             move |c| c.duplicate(&path),
             |this, copy| this.pending.select = Some(copy),
@@ -893,10 +990,10 @@ impl Sidebar {
             .or_else(|| ix.checked_sub(1).map(|i| &self.rows[i]))
             .map(|r| r.path.clone());
         let this = cx.entity().downgrade();
-        let ok = if row.kind == RowKind::Folder {
-            "Delete folder"
-        } else {
-            "Delete request"
+        let ok = match row.kind {
+            RowKind::Folder => "Delete folder",
+            RowKind::Example => "Delete example",
+            RowKind::Request | RowKind::Broken => "Delete request",
         };
         ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
             let this = this.clone();
@@ -909,6 +1006,10 @@ impl Sidebar {
                     let path = path.clone();
                     let next = next.clone();
                     this.update(cx, |this, cx| {
+                        if let Some((request, index)) = examples::parse(&path) {
+                            this.delete_example(request.to_owned(), index, cx);
+                            return;
+                        }
                         let deleted = path.clone();
                         this.run_edit(
                             move |c| c.delete(&path),
@@ -923,6 +1024,110 @@ impl Sidebar {
                     true
                 })
         });
+    }
+
+    /// Changes the examples of the request at `request` on disk. `edit`
+    /// returns the place of the one to select afterwards, and how the list
+    /// changed.
+    fn edit_examples(
+        &mut self,
+        request: PathBuf,
+        edit: impl FnOnce(&mut RequestFile) -> Result<(usize, Option<Change>), FileError>
+        + Send
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let file = request.clone();
+        self.run_edit(
+            move |c| Ok(examples::edit(&c.root, &file, edit)?),
+            move |this, (index, change)| {
+                this.pending.select = Some(examples::path_of(&request, index));
+                if let Some(change) = change {
+                    this.events
+                        .push(SidebarEvent::ExamplesChanged(request, change));
+                }
+            },
+            cx,
+        );
+    }
+
+    fn delete_example(&mut self, request: PathBuf, index: usize, cx: &mut Context<Self>) {
+        let file = request.clone();
+        self.run_edit(
+            move |c| {
+                Ok(examples::edit(&c.root, &file, |file| {
+                    file.remove_example(index)?;
+                    Ok(file.examples()?.len())
+                })?)
+            },
+            move |this, left| {
+                // The one that takes its place, or the last, or the request.
+                this.pending.select = Some(match left {
+                    0 => request.clone(),
+                    left => examples::path_of(&request, index.min(left - 1)),
+                });
+                let change = Change::Removed(index);
+                this.events
+                    .push(SidebarEvent::ExamplesChanged(request, change));
+            },
+            cx,
+        );
+    }
+
+    /// Adds `example` after the others of the request at `request`, and
+    /// shows it.
+    pub fn add_example(&mut self, request: PathBuf, example: Example, cx: &mut Context<Self>) {
+        let file = request.clone();
+        self.run_edit(
+            move |c| {
+                Ok(examples::edit(&c.root, &file, |file| {
+                    let index = file.examples()?.len();
+                    file.insert_example(index, &example)?;
+                    Ok(index)
+                })?)
+            },
+            move |this, index| {
+                this.pending = Pending {
+                    select: Some(examples::path_of(&request, index)),
+                    rename: false,
+                    open: true,
+                };
+            },
+            cx,
+        );
+    }
+
+    /// Opens the request of the example at `path`, so the example is among
+    /// the rows, without selecting it.
+    pub fn show_example(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.reveal(path);
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    fn on_new_example(&mut self, _: &NewExample, _: &mut Window, cx: &mut Context<Self>) {
+        // From an example: another of the same request.
+        if let Some(row) = self.only_row().map(|ix| &self.rows[ix])
+            && let Some((request, _)) = examples::parse(&row.path)
+        {
+            cx.emit(SidebarEvent::NewExample(request.to_owned()));
+            return;
+        }
+        self.on_one_request(SidebarEvent::NewExample, cx);
+    }
+
+    fn on_open_example(
+        &mut self,
+        _: &OpenExampleAsRequest,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.only_row().map(|ix| &self.rows[ix]) {
+            Some(row) if row.kind == RowKind::Example => {
+                cx.emit(SidebarEvent::OpenExampleAsRequest(row.path.clone()));
+            }
+            _ => cx.propagate(),
+        }
     }
 
     pub(crate) fn on_folder_settings(
@@ -967,12 +1172,7 @@ impl Sidebar {
             return;
         };
         let row = &self.rows[ix];
-        let folder = if row.kind == RowKind::Folder {
-            row.path.clone()
-        } else {
-            row.path.parent().map_or_default(Path::to_path_buf)
-        };
-        cx.emit(SidebarEvent::Run(folder));
+        cx.emit(SidebarEvent::Run(row.folder()));
     }
 
     /// Copies the selected request as code, if a request is selected.
@@ -993,7 +1193,11 @@ impl Sidebar {
         if let Some(path) = &self.selected
             && self.picked.is_empty()
         {
-            cx.reveal_path(&self.collection.root.join(path));
+            let file = match examples::parse(path) {
+                Some((request, _)) => examples::file_of(request),
+                None => path.clone(),
+            };
+            cx.reveal_path(&self.collection.root.join(file));
         }
     }
 
@@ -1058,16 +1262,32 @@ impl Sidebar {
             reason = "y is positive and far below usize::MAX rows"
         )]
         let ix = (y / ROW_HEIGHT) as usize;
+        let is_example = dragged.kind == RowKind::Example;
         let Some(row) = self.rows.get(ix) else {
-            return Some(DropTarget::End);
+            return (!is_example).then_some(DropTarget::End);
         };
         #[allow(clippy::cast_precision_loss, reason = "row indexes are small")]
         let within = (y - ix as f32 * ROW_HEIGHT) / ROW_HEIGHT;
+        if is_example {
+            // An example stays with its request: only its place changes.
+            let sibling =
+                row.kind == RowKind::Example && row.path.parent() == dragged.path.parent();
+            return (sibling && row.path != dragged.path).then_some(if within < 0.5 {
+                DropTarget::Before(ix)
+            } else {
+                DropTarget::After(ix)
+            });
+        }
+        if dragged.kind == RowKind::Request && row.kind == RowKind::Example {
+            // Between a request's examples is after the request.
+            let request = row.path.parent().filter(|p| *p != dragged.path)?;
+            return self.row_of(request).map(DropTarget::After);
+        }
         let target = match (dragged.kind, row.kind) {
-            (Kind::Request, RowKind::Request) if within < 0.5 => DropTarget::Before(ix),
-            (Kind::Request, RowKind::Request) => DropTarget::After(ix),
-            (Kind::Folder, RowKind::Folder) if within < 0.25 => DropTarget::Before(ix),
-            (Kind::Folder, RowKind::Folder) if within > 0.75 && !row.expanded => {
+            (RowKind::Request, RowKind::Request) if within < 0.5 => DropTarget::Before(ix),
+            (RowKind::Request, RowKind::Request) => DropTarget::After(ix),
+            (RowKind::Folder, RowKind::Folder) if within < 0.25 => DropTarget::Before(ix),
+            (RowKind::Folder, RowKind::Folder) if within > 0.75 && !row.expanded => {
                 DropTarget::After(ix)
             }
             (_, RowKind::Folder) => DropTarget::Into(ix),
@@ -1078,7 +1298,7 @@ impl Sidebar {
             _ => row.path.parent().unwrap_or(Path::new("")),
         };
         let onto_itself = row.path == dragged.path;
-        let into_itself = dragged.kind == Kind::Folder && dir.starts_with(&dragged.path);
+        let into_itself = dragged.kind == RowKind::Folder && dir.starts_with(&dragged.path);
         (!onto_itself && !into_itself).then_some(target)
     }
 
@@ -1088,6 +1308,15 @@ impl Sidebar {
         cx.notify();
         let Some(target) = target else {
             return;
+        };
+        if let Some((request, from)) = examples::parse(&dragged.path) {
+            self.drop_example(request, from, target, cx);
+            return;
+        }
+        let kind = if dragged.kind == RowKind::Folder {
+            Kind::Folder
+        } else {
+            Kind::Request
         };
         let (dir, index) = match target {
             DropTarget::End => (PathBuf::new(), usize::MAX),
@@ -1100,7 +1329,7 @@ impl Sidebar {
                     .items_in(&dir)
                     .unwrap_or_default()
                     .iter()
-                    .filter(|n| n.kind() == dragged.kind && n.path() != dragged.path)
+                    .filter(|n| n.kind() == kind && n.path() != dragged.path)
                     .map(Node::path)
                     .collect();
                 let at = siblings.iter().position(|p| *p == row.path).unwrap_or(0);
@@ -1124,6 +1353,36 @@ impl Sidebar {
                     this.moved(&old, &new);
                     this.pending.select = Some(new);
                 }
+            },
+            cx,
+        );
+    }
+
+    fn drop_example(
+        &mut self,
+        request: &Path,
+        from: usize,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let (row, after) = match target {
+            DropTarget::Before(row) => (row, 0),
+            DropTarget::After(row) => (row, 1),
+            DropTarget::Into(_) | DropTarget::End => return,
+        };
+        let Some((_, at)) = self.rows.get(row).and_then(|r| examples::parse(&r.path)) else {
+            return;
+        };
+        // Its place once it is taken out from where it was.
+        let to = at + after - usize::from(at > from);
+        if to == from {
+            return;
+        }
+        self.edit_examples(
+            request.to_owned(),
+            move |file| {
+                file.move_example(from, to)?;
+                Ok((to, Some(Change::Moved { from, to })))
             },
             cx,
         );
@@ -1185,7 +1444,7 @@ impl Sidebar {
 
         #[allow(clippy::cast_precision_loss, reason = "depths are small")]
         let indent = px(6.0 + row.depth as f32 * INDENT);
-        let leading = row_leading(row, self.turn(row), theme.muted_foreground, cx);
+        let leading = row_leading(ix, row, self.turn(row), theme.muted_foreground, cx);
 
         let trailing = row_trailing(ix, row, theme.muted_foreground, colors);
         let git_state = self.git_state(row);
@@ -1303,13 +1562,10 @@ impl Sidebar {
         if self.renaming.is_none() && row.kind != RowKind::Broken {
             let dragged = Dragged {
                 path: row.path.clone(),
-                kind: if row.kind == RowKind::Folder {
-                    Kind::Folder
-                } else {
-                    Kind::Request
-                },
+                kind: row.kind,
                 name: row.name.clone(),
                 method: row.method,
+                status: row.status,
             };
             let this = cx.entity().downgrade();
             return element.on_drag(dragged, move |dragged, _, _, cx| {
@@ -1474,16 +1730,7 @@ fn tree_item(
     current: bool,
     git_state: Option<git::FileState>,
 ) -> Stateful<Div> {
-    let description: Option<SharedString> = match (row.kind, row.method) {
-        (RowKind::Broken, _) => Some(
-            row.problems
-                .clone()
-                .unwrap_or_else(|| "Can't be read".into()),
-        ),
-        (RowKind::Request, Some(method)) => Some(method.as_str().into()),
-        _ => None,
-    };
-    let description = match (description, git_state) {
+    let description = match (row_description(row), git_state) {
         (Some(d), Some(state)) => Some(format!("{d}, {}", state.as_str()).into()),
         (None, Some(state)) => Some(state.as_str().into()),
         (d, None) => d,
@@ -1495,14 +1742,36 @@ fn tree_item(
         .aria_level(row.depth + 1)
         .aria_selected(selected)
         .when(current, StatefulInteractiveElement::aria_active_descendant)
-        .when(row.kind == RowKind::Folder, |d| {
-            d.aria_expanded(row.expanded)
-        })
+        .when(row.opens(), |d| d.aria_expanded(row.expanded))
         .when_some(description, StatefulInteractiveElement::aria_description)
 }
 
-/// The chevron and folder icon, or the request's method.
-fn row_leading(row: &Row, turn: Option<u64>, muted: Hsla, cx: &App) -> AnyElement {
+/// What is said of a row after its name: the method, the status, or what is
+/// wrong with its file.
+fn row_description(row: &Row) -> Option<SharedString> {
+    match (row.kind, row.method) {
+        (RowKind::Broken, _) => Some(
+            row.problems
+                .clone()
+                .unwrap_or_else(|| "Can't be read".into()),
+        ),
+        (RowKind::Request, Some(method)) => Some(method.as_str().into()),
+        (RowKind::Example, _) => row
+            .status
+            .map(|status| status_text(status, status_reason(status)).into()),
+        _ => None,
+    }
+}
+
+/// The chevron and folder icon, the request's method after the chevron of
+/// its examples, or an example's status.
+fn row_leading(
+    ix: usize,
+    row: &Row,
+    turn: Option<u64>,
+    muted: Hsla,
+    cx: &Context<Sidebar>,
+) -> AnyElement {
     let colors = theme::colors(cx);
     match row.kind {
         RowKind::Folder => h_flex()
@@ -1519,14 +1788,42 @@ fn row_leading(row: &Row, turn: Option<u64>, muted: Hsla, cx: &App) -> AnyElemen
                 .small(),
             )
             .into_any_element(),
+        RowKind::Example => ui::status_badge(row.status, cx)
+            .w(px(ui::BADGE_COLUMN_WIDTH))
+            .ml(px(CARET_COLUMN))
+            .into_any_element(),
+        RowKind::Request if row.opens() => {
+            let open = row.expanded;
+            let badge = ui::method_badge(row.method, row.method.map_or("—", method_label), cx);
+            h_flex()
+                .flex_none()
+                .child(
+                    h_flex()
+                        .id(("examples", ix))
+                        .debug_selector(move || format!("examples-{ix}"))
+                        .w(px(CARET_COLUMN))
+                        .h(px(ROW_HEIGHT - 4.0))
+                        .text_color(muted)
+                        .hover(|d| d.text_color(cx.theme().foreground))
+                        .child(folder_caret(row, turn))
+                        // The rest of the row opens the request.
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&this.focus, cx);
+                            this.set_expanded(ix, !open, cx);
+                        })),
+                )
+                .child(badge.w(px(ui::BADGE_COLUMN_WIDTH)))
+                .into_any_element()
+        }
         RowKind::Request | RowKind::Broken => match (row.kind, row.method) {
             (RowKind::Request, Some(m)) => ui::method_badge(Some(m), method_label(m), cx)
                 .w(px(ui::BADGE_COLUMN_WIDTH))
-                .ml(px(18.0)),
+                .ml(px(CARET_COLUMN)),
             (kind, _) => div()
                 .flex_none()
                 .w(px(ui::BADGE_COLUMN_WIDTH))
-                .ml(px(18.0))
+                .ml(px(CARET_COLUMN))
                 .text_center()
                 .text_color(if kind == RowKind::Broken {
                     colors.status_client_error
@@ -1641,6 +1938,14 @@ fn row_menu(
     if kind == RowKind::Broken {
         return menu.item(reveal);
     }
+    if kind == RowKind::Example {
+        let menu = menu.item(
+            PopupMenuItem::new("Open as request")
+                .icon(Icon::empty().path("icons/panel-top.svg"))
+                .action(Box::new(OpenExampleAsRequest)),
+        );
+        return changes(menu, reveal);
+    }
     let menu = menu
         .item(
             PopupMenuItem::new("New request")
@@ -1657,6 +1962,13 @@ fn row_menu(
                 .icon(Icon::empty().path("icons/download.svg"))
                 .action(Box::new(ImportFile)),
         )
+        .when(kind == RowKind::Request, |menu| {
+            menu.item(
+                PopupMenuItem::new("New example")
+                    .icon(Icon::empty().path("icons/bookmark.svg"))
+                    .action(Box::new(NewExample)),
+            )
+        })
         .separator();
     let menu = if kind == RowKind::Folder {
         menu.item(
@@ -1694,6 +2006,11 @@ fn row_menu(
             )
         })
     };
+    changes(menu, reveal)
+}
+
+/// The end of a row's menu: what every item of the tree can have done.
+fn changes(menu: PopupMenu, reveal: PopupMenuItem) -> PopupMenu {
     menu.item(
         PopupMenuItem::new("Rename")
             .icon(Icon::empty().path("icons/pencil.svg"))
@@ -1734,12 +2051,13 @@ impl Render for DragPreview {
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
             .map(|d| match (self.0.kind, self.0.method) {
-                (Kind::Folder, _) => d.child(
+                (RowKind::Example, _) => d.child(ui::status_badge(self.0.status, cx)),
+                (RowKind::Folder, _) => d.child(
                     Icon::new(IconName::Folder)
                         .small()
                         .text_color(theme.muted_foreground),
                 ),
-                (Kind::Request, method) => d.child(ui::method_badge(
+                (RowKind::Request | RowKind::Broken, method) => d.child(ui::method_badge(
                     method,
                     method.map_or("—", method_label),
                     cx,
@@ -1899,6 +2217,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::on_export_folder))
             .on_action(cx.listener(Self::on_run_folder))
             .on_action(cx.listener(Self::on_git_history))
+            .on_action(cx.listener(Self::on_new_example))
+            .on_action(cx.listener(Self::on_open_example))
             .on_action(cx.listener(|this, _: &crate::actions::CopyAsCurl, _, cx| {
                 this.copy_as(butter_core::snippet::Language::Curl, cx);
             }))

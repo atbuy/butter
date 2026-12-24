@@ -386,3 +386,33 @@ fn a_small_window_keeps_the_list_and_the_buttons(cx: &mut TestAppContext) {
     );
     assert!(cx.debug_bounds("palette-row-1").is_some());
 }
+
+#[gpui::test]
+fn an_example_shown_has_its_own_commands(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.join("orders/list-orders.butter")), cx);
+    let palette = open_palette(&w, cx);
+    let all = rows(&palette, cx);
+    assert!(has(&all, "New example"), "{all:?}");
+    assert!(!has(&all, "Open the example as a request"), "{all:?}");
+    assert!(!has(&all, "Save the response as an example"), "{all:?}");
+    cx.simulate_input("new example");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("None left");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let palette = open_palette(&w, cx);
+    let all = rows(&palette, cx);
+    assert!(has(&all, "# None left"), "{all:?}");
+    for wanted in [
+        "Open the example as a request",
+        "New example",
+        "Rename",
+        "Delete",
+    ] {
+        assert!(has(&all, wanted), "{wanted}: {all:?}");
+    }
+    assert!(!has(&all, "Send request"), "{all:?}");
+}

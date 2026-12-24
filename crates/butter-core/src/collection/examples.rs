@@ -76,6 +76,22 @@ impl RequestFile {
         }
     }
 
+    /// What `example` alone looks like in this request's format, to show
+    /// before it is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the file can't hold it.
+    pub fn example_text(&self, example: &Example) -> Result<String, FileError> {
+        let mut alone = Self::unsaved(self.path().to_path_buf(), "")?.without_examples();
+        alone.insert_example(0, example)?;
+        let text = match alone.doc {
+            Doc::Butter(_) => alone.examples_text().unwrap_or_default(),
+            Doc::Bru(_) | Doc::Yaml(_) => alone.text()?,
+        };
+        Ok(text.trim().to_owned() + "\n")
+    }
+
     /// Adds an example before the one at `index`, or as the last one.
     ///
     /// # Errors

@@ -10,10 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use butter_core::collection::{RequestFile, parse_tags};
+use butter_core::collection::{Collection, FileError, RequestFile, parse_tags};
+use butter_core::example::Draft;
 use butter_core::history::{Entry, Limits, Store};
 use butter_core::import;
-use butter_core::model::{Auth, Body, KeyValue, Method, Request};
+use butter_core::model::{Auth, Body, ExampleRequest, KeyValue, Method, Request};
+use butter_core::secret_check::{self, Known};
 use butter_core::sending::{self, Owner, Part, Spot};
 use butter_core::url_params::{
     path_params_from_url, query_as_sent, query_from_url, query_pairs, url_with_query,
@@ -39,12 +41,13 @@ use crate::body_editor::{BodyEditor, BodyEditorEvent};
 use crate::code_editor::CodeEditor;
 use crate::docs_editor::{DocsEditor, DocsEditorEvent};
 use crate::engine::{self, Outcome, Sent};
+use crate::example_dialogs::{self, Material};
 use crate::flight::Earlier;
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::response_panel::{ResponsePanel, ResponsePanelEvent};
 use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsEditor};
 use crate::script_help::ScriptPlace;
-use crate::session::Session;
+use crate::session::{OpenSecrets, Session};
 use crate::sidebar::sentence;
 use crate::theme;
 use crate::together_view::LastTwo;
@@ -174,6 +177,8 @@ pub enum RequestViewEvent {
     /// The request was edited, so a preview tab should stay.
     Engaged,
     Notice(String),
+    /// The response was saved as the example at this place.
+    ExampleSaved(usize),
     /// Show the collection's proxy setting.
     ShowProxySettings,
     /// Show a script or assertion of a folder or the collection, such as a
@@ -219,6 +224,10 @@ pub struct RequestView {
     /// The last send that got a response, and the one before it here.
     latest: Option<Earlier>,
     before: Option<Earlier>,
+    /// The request the last response answers, as written when it was sent.
+    answered: Option<Request>,
+    /// An example being made from the response.
+    making_example: Task<()>,
     /// The send before being read from the history.
     reading_last: Task<()>,
     /// The send under way, and how to cancel it and stop its scripts.
@@ -418,6 +427,8 @@ impl RequestView {
             response,
             latest: None,
             before: None,
+            answered: None,
+            making_example: Task::ready(()),
             reading_last: Task::ready(()),
             sending: None,
             reveal: None,
@@ -552,6 +563,10 @@ impl RequestView {
             self.compare_with_last(cx);
             return;
         }
+        if matches!(event, ResponsePanelEvent::SaveAsExample) {
+            self.save_as_example(window, cx);
+            return;
+        }
         if let ResponsePanelEvent::GoTo(location) = event {
             match sending::locate(&self.root, location) {
                 Some(spot) if spot.owner == Owner::Request(self.path.clone()) => {
@@ -587,6 +602,7 @@ impl RequestView {
             ResponsePanelEvent::AddClientCertificate(_)
             | ResponsePanelEvent::ShowProxySettings
             | ResponsePanelEvent::CompareWithLast
+            | ResponsePanelEvent::SaveAsExample
             | ResponsePanelEvent::GoTo(_) => Ok(()),
         });
         match kept {
@@ -667,6 +683,7 @@ impl RequestView {
     fn follow(&mut self, handle: JoinHandle<Sent>, started: Started, cx: &mut Context<Self>) {
         let stop = Arc::clone(&started.stop);
         let (environment, at) = (started.environment.clone(), SystemTime::now());
+        let request = started.request.clone();
         let abort = handle.abort_handle();
         self.response.update(cx, ResponsePanel::set_sending);
         let task = cx.spawn(async move |this, cx| {
@@ -690,6 +707,7 @@ impl RequestView {
                         cut: false,
                     };
                     this.before = this.latest.replace(latest);
+                    this.answered = Some(request);
                     this.update_has_last(cx);
                 }
                 this.response.update(cx, |r, cx| r.set_shared(sent, cx));
@@ -778,6 +796,76 @@ impl RequestView {
                 });
             }
         }
+    }
+
+    /// Asks for a name and keeps the response shown as an example of the
+    /// request it answered. What is secret is looked for first, off the UI
+    /// thread: the keyring may take a moment.
+    pub fn save_as_example(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.response.read(cx).can_save_example() {
+            return;
+        }
+        let Some((request, latest)) = self.answered.clone().zip(self.latest.as_ref()) else {
+            return;
+        };
+        let sent = Arc::clone(&latest.sent);
+        let (root, path) = (self.root.clone(), self.path.clone());
+        let session = self.session.read(cx);
+        let (open_secrets, collection) = (session.open_secrets(), session.collection().clone());
+        self.making_example = cx.spawn_in(window, async move |this, cx| {
+            let made = cx
+                .background_spawn(async move {
+                    let known = known_secrets(&collection, open_secrets);
+                    let Outcome::Response(exchange) = &sent.outcome else {
+                        return Ok(None);
+                    };
+                    let draft = Draft::new(&request, exchange.response(), &known, &sent.secrets);
+                    let all = RequestFile::open(root.join(&path))?.examples()?;
+                    Ok::<_, FileError>(Some(Material {
+                        names: all.into_iter().map(|e| e.name).collect(),
+                        root,
+                        request: path,
+                        draft,
+                    }))
+                })
+                .await;
+            this.update_in(cx, |_, window, cx| match made {
+                Ok(Some(material)) => {
+                    let this = cx.entity().downgrade();
+                    example_dialogs::save(material, window, cx, move |index, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.response
+                                .update(cx, |r, cx| r.show_note("Example saved", cx));
+                            cx.emit(RequestViewEvent::ExampleSaved(index));
+                        })
+                        .ok();
+                    });
+                }
+                Ok(None) => {}
+                Err(err) => cx.emit(RequestViewEvent::Notice(sentence(&err.to_string()))),
+            })
+            .ok();
+        });
+    }
+
+    /// Puts an example's request in the editor, as unsaved edits. What
+    /// examples don't hold, such as auth and scripts, stays.
+    pub fn use_example(
+        &mut self,
+        example: ExampleRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = Request {
+            method: example.method,
+            url: example.url,
+            query: example.query,
+            path_params: example.path_params,
+            headers: example.headers,
+            body: example.body,
+            ..self.draft.clone()
+        };
+        self.restore(request, window, cx);
     }
 
     /// Stops the send under way.
@@ -1560,6 +1648,21 @@ impl RequestView {
                 .into_any_element(),
         }
     }
+}
+
+/// The values of the collection's secret variables. The store is only
+/// opened when there are any, since opening the keyring can ask for a
+/// password.
+fn known_secrets(collection: &Collection, open: OpenSecrets) -> Vec<Known> {
+    let mut variables = collection.environments.iter().flat_map(|e| &e.variables);
+    if !variables.any(|v| v.secret) {
+        return Vec::new();
+    }
+    let (known, problems) = secret_check::known_secrets(&collection.environments, &*open());
+    for problem in problems {
+        log::warn!("a secret's value can't be read, so it isn't looked for: {problem}");
+    }
+    known
 }
 
 /// `request` with the parameters its file writes only in the URL in its query

@@ -64,6 +64,15 @@ impl Harness {
                     this.events.push(format!("send several {}", path.display()));
                 }
                 SidebarEvent::CompareEnvironments(_) => {}
+                SidebarEvent::NewExample(path) => {
+                    this.events.push(format!("new example {}", path.display()));
+                }
+                SidebarEvent::OpenExampleAsRequest(path) => {
+                    this.events.push(format!("as request {}", path.display()));
+                }
+                SidebarEvent::ExamplesChanged(path, change) => {
+                    this.events.push(format!("{} {change:?}", path.display()));
+                }
                 SidebarEvent::SendTogether(paths) => {
                     let paths: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();
                     this.events.push(format!("send {}", paths.join(" ")));
@@ -719,4 +728,175 @@ fn requests_no_longer_shown_are_no_longer_selected(cx: &mut TestAppContext) {
     sidebar.update_in(cx, |s, window, cx| s.set_collection(collection, window, cx));
     assert_eq!(f.picked(cx), Vec::<String>::new());
     assert_eq!(f.selected(cx).as_deref(), Some(Path::new("health.butter")));
+}
+
+// Saved examples.
+
+const LIST: &str = "orders/list-orders.butter";
+
+/// Gives "List orders" examples with these names, and opens it in the tree.
+fn with_examples<'a>(
+    names: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Fixture, &'a mut VisualTestContext) {
+    let (f, cx) = open(cx);
+    add_examples(&f.root, names);
+    let sidebar = f.sidebar(cx);
+    let collection = Arc::new(Collection::open(&f.root).unwrap());
+    cx.update(|window, cx| sidebar.update(cx, |s, cx| s.set_collection(collection, window, cx)));
+    cx.run_until_parked();
+    // Closed until asked for.
+    assert_eq!(f.rows(cx), START);
+    cx.simulate_click(row_point(4, 0.5), Modifiers::none());
+    cx.simulate_keystrokes("right");
+    assert_eq!(f.rows(cx).len(), START.len() + names.len());
+    (f, cx)
+}
+
+fn add_examples(root: &Path, names: &[&str]) {
+    crate::examples::edit(root, Path::new(LIST), |file| {
+        for (ix, name) in names.iter().enumerate() {
+            let request = file.request();
+            let json = butter_core::model::ContentKind::Json;
+            let status = Some(200 + u16::try_from(ix).unwrap());
+            let example = butter_core::example::by_hand(&request, name, (status, ""), json);
+            file.insert_example(ix, &example)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn example_names(root: &Path) -> Vec<String> {
+    let file = butter_core::collection::RequestFile::open(root.join(LIST)).unwrap();
+    let all = file.examples().unwrap();
+    all.into_iter().map(|e| e.name).collect()
+}
+
+#[gpui::test]
+fn a_request_opens_to_its_examples(cx: &mut TestAppContext) {
+    let (f, cx) = with_examples(&["Two orders", "None"], cx);
+    assert_eq!(f.rows(cx)[5..7], ["    Two orders", "    None"]);
+    cx.simulate_keystrokes("right");
+    let first = PathBuf::from("orders/list-orders.butter/example:0");
+    assert_eq!(f.selected(cx), Some(first));
+    // Left goes to the request, then closes it.
+    cx.simulate_keystrokes("left");
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new(LIST)));
+    cx.simulate_keystrokes("left");
+    assert_eq!(f.rows(cx), START);
+
+    // The chevron opens it without opening the request's tab.
+    let before = f.events(cx);
+    let caret = cx.debug_bounds("examples-4").expect("no chevron");
+    cx.simulate_click(caret.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(f.rows(cx).len(), START.len() + 2);
+    assert_eq!(f.events(cx), before);
+}
+
+#[gpui::test]
+fn examples_are_renamed_duplicated_and_deleted(cx: &mut TestAppContext) {
+    let (f, cx) = with_examples(&["Two orders", "None"], cx);
+    cx.simulate_keystrokes("right f2");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Some orders");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(example_names(&f.root), ["Some orders", "None"]);
+    assert_eq!(f.rows(cx)[5], "    Some orders");
+
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    let names = ["Some orders", "Some orders copy", "None"];
+    assert_eq!(example_names(&f.root), names);
+    let copy = PathBuf::from("orders/list-orders.butter/example:1");
+    assert_eq!(f.selected(cx), Some(copy.clone()));
+
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert_eq!(example_names(&f.root), names, "deleted without asking");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(example_names(&f.root), ["Some orders", "None"]);
+    // The one that took its place.
+    assert_eq!(f.selected(cx), Some(copy));
+    let events = f.events(cx);
+    assert!(events.contains(&format!("{LIST} Added(1)")), "{events:?}");
+    assert!(events.contains(&format!("{LIST} Removed(1)")), "{events:?}");
+
+    // The request with the last one.
+    for _ in 0..2 {
+        // The dialog gives the focus back once it has faded out.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+    assert_eq!(example_names(&f.root), Vec::<String>::new());
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new(LIST)));
+    assert_eq!(f.notices(cx), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn dragging_reorders_a_request_s_examples_only(cx: &mut TestAppContext) {
+    let (f, cx) = with_examples(&["A", "B", "C"], cx);
+    drag(cx, row_point(5, 0.5), row_point(7, 0.8));
+    assert_eq!(example_names(&f.root), ["B", "C", "A"]);
+    drag(cx, row_point(7, 0.5), row_point(6, 0.2));
+    assert_eq!(example_names(&f.root), ["B", "A", "C"]);
+    // Not out of its request.
+    drag(cx, row_point(5, 0.5), row_point(0, 0.5));
+    assert_eq!(example_names(&f.root), ["B", "A", "C"]);
+    // A request dropped on an example goes after the example's request.
+    drag(cx, row_point(9, 0.5), row_point(6, 0.5));
+    let folder = "  Health check";
+    assert_eq!(f.rows(cx)[8], folder, "{:?}", f.rows(cx));
+}
+
+#[gpui::test]
+fn an_example_s_row_says_its_status_and_offers_its_commands(cx: &mut TestAppContext) {
+    let (f, cx) = with_examples(&["Two orders"], cx);
+    let sidebar = f.sidebar(cx);
+    let said = cx.read_entity(&sidebar, |s, _| super::row_description(&s.rows[5]));
+    assert_eq!(said.as_deref(), Some("200 OK"));
+
+    cx.simulate_mouse_down(row_point(5, 0.5), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(row_point(5, 0.5), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let events = f.events(cx);
+    let wanted = format!("as request {LIST}/example:0");
+    assert!(events.contains(&wanted), "{events:?}");
+
+    // A new request goes in the folder of the example's request.
+    sidebar.update(cx, |s, cx| s.new_item(Kind::Request, cx));
+    cx.run_until_parked();
+    let selected = f.selected(cx).unwrap();
+    assert_eq!(selected.parent(), Some(Path::new("orders")));
+}
+
+#[gpui::test]
+fn a_change_to_the_examples_marks_the_request(cx: &mut TestAppContext) {
+    use butter_core::git::{FileState, Status};
+
+    let (f, cx) = with_examples(&["Two orders"], cx);
+    let mut git = Status::default();
+    git.files.insert(
+        PathBuf::from("orders/list-orders.examples.toml"),
+        FileState::New,
+    );
+    let sidebar = f.sidebar(cx);
+    cx.update(|_, cx| {
+        sidebar.update(cx, |s, cx| s.set_git_status(Some(Arc::new(git)), cx));
+    });
+    let state = |ix: usize, cx: &mut VisualTestContext| {
+        cx.read_entity(&sidebar, |s, _| s.git_state(&s.rows[ix]))
+    };
+    assert_eq!(state(4, cx), Some(FileState::Modified));
+    assert_eq!(state(5, cx), None);
 }

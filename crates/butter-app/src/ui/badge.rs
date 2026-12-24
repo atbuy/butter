@@ -1,5 +1,6 @@
 //! Badges: short monospace labels on a faint chip of their colour. Request
-//! methods use them everywhere a request is listed or chosen.
+//! methods use them everywhere a request is listed or chosen, and statuses
+//! where a saved example is.
 
 use butter_core::model::Method;
 use gpui::{App, Div, FontWeight, Hsla, ParentElement as _, SharedString, Styled as _, div, px};
@@ -45,4 +46,17 @@ pub fn method_badge(method: Option<Method>, label: impl Into<SharedString>, cx: 
         label,
         cx,
     )
+}
+
+/// The badge of a saved example: its status, in the color responses with it
+/// have.
+pub fn status_badge(status: Option<u16>, cx: &App) -> Div {
+    match status {
+        Some(status) => badge(
+            crate::response_panel::status_color(status, cx),
+            status.to_string(),
+            cx,
+        ),
+        None => badge(theme::colors(cx).text_secondary, "—", cx),
+    }
 }

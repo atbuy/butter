@@ -26,15 +26,17 @@ use crate::actions::{
     self, ChooseEnvironment, CloseTab, CollectionSettings, CompareEnvironments, CompareWithLast,
     ConvertCollection, CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance,
     EditEnvironments, ExportCollection, FocusSidebar, FocusUrl, GitHistory, GoBack, GoForward,
-    ImportFile, NewCollection, NewFolder, NewRequest, NextTab, OpenCollection, OpenSettings,
-    PreviousTab, Quit, ReopenClosedTab, RunCollection, SaveRequest, SendRequest, SendSeveral,
-    ShowAuth, ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowHistory, ShowParams, ShowPretty,
-    ShowRaw, ShowRequests, ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests,
-    ShowTimeline, ShowVars, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
+    ImportFile, NewCollection, NewExample, NewFolder, NewRequest, NextTab, OpenCollection,
+    OpenExampleAsRequest, OpenSettings, PreviousTab, Quit, ReopenClosedTab, RunCollection,
+    SaveAsExample, SaveRequest, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs,
+    ShowGitPanel, ShowHeaders, ShowHistory, ShowParams, ShowPretty, ShowRaw, ShowRequests,
+    ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
+    ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
 };
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
 use crate::env_switcher::EnvSwitcher;
+use crate::example_view::Answered;
 use crate::flight::Target;
 use crate::history_list::{HistoryList, HistoryListEvent};
 use crate::palette::Palette;
@@ -668,6 +670,17 @@ impl Workspace {
                     editor.ask_which_environments(path, window, cx);
                 });
             }
+            SidebarEvent::NewExample(path) => self.new_example(path, window, cx),
+            SidebarEvent::OpenExampleAsRequest(path) => {
+                self.with_editor(cx, |editor, cx| {
+                    editor.open_example_as_request(path, window, cx);
+                });
+            }
+            SidebarEvent::ExamplesChanged(request, change) => {
+                self.with_editor(cx, |editor, cx| {
+                    editor.examples_changed(request, *change, cx);
+                });
+            }
             SidebarEvent::GitHistory(path) => self.git_history(Some(path.clone()), window, cx),
             SidebarEvent::CopyAs { path, language } => {
                 self.copy_as(*language, Some(path.clone()), window, cx);
@@ -787,6 +800,13 @@ impl Workspace {
                 crate::toast::show(crate::toast::Toast::error_message(message), cx);
                 cx.notify();
             }
+            EditorEvent::ExampleSaved(path) => {
+                if let Screen::Collection(open) = &self.screen {
+                    open.sidebar
+                        .update(cx, |sidebar, cx| sidebar.show_example(path, cx));
+                }
+                self.reload(window, cx);
+            }
             EditorEvent::GitChanged => {
                 self.refresh_git(window, cx);
                 if let Screen::Collection(open) = &self.screen {
@@ -880,6 +900,8 @@ impl Workspace {
         let editor = open.editor.read(cx);
         if let Some(view) = editor.active_view().cloned() {
             view.update(cx, |view, cx| view.show_section(section, cx));
+        } else if let Some(example) = editor.active_example().cloned() {
+            example.update(cx, |view, cx| view.show_labelled(section.label(), cx));
         } else if let Some(settings) = editor.active_settings().cloned() {
             settings.update(cx, |settings, cx| {
                 settings.show_labelled(section.label(), cx);
@@ -889,6 +911,17 @@ impl Workspace {
 
     /// Shows a view of the shown request's response.
     fn show_response(&mut self, view: View, cx: &mut Context<Self>) {
+        if let Screen::Collection(open) = &self.screen
+            && let Some(example) = open.editor.read(cx).active_example().cloned()
+        {
+            let part = match view {
+                View::Pretty | View::Raw => Answered::Body,
+                View::Headers => Answered::Headers,
+                View::Tests | View::Timeline => return,
+            };
+            example.update(cx, |view, cx| view.show_answered(part, cx));
+            return;
+        }
         if let Screen::Collection(open) = &self.screen
             && let Some(request) = open.editor.read(cx).active_view().cloned()
         {
@@ -902,6 +935,72 @@ impl Workspace {
             && let Some(view) = open.editor.read(cx).active_view().cloned()
         {
             view.update(cx, |view, cx| view.focus_url(window, cx));
+        }
+        if let Screen::Collection(open) = &self.screen
+            && let Some(view) = open.editor.read(cx).active_example().cloned()
+        {
+            view.update(cx, |view, cx| view.focus_url(window, cx));
+        }
+    }
+
+    /// Keeps the response shown as an example of its request.
+    fn on_save_as_example(
+        &mut self,
+        _: &SaveAsExample,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Screen::Collection(open) = &self.screen
+            && let Some(view) = open.editor.read(cx).active_view().cloned()
+        {
+            view.update(cx, |view, cx| view.save_as_example(window, cx));
+        }
+    }
+
+    /// Writes an example of the request shown, or of the one the example
+    /// shown is of.
+    fn on_new_example(&mut self, _: &NewExample, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let editor = open.editor.read(cx);
+        let request = editor.active_request(cx).or_else(|| {
+            let example = editor.active_example()?.read(cx);
+            Some(example.request_path().to_owned())
+        });
+        if let Some(request) = request {
+            self.new_example(&request, window, cx);
+        }
+    }
+
+    /// Asks for what a new example of the request at `path` is, then makes
+    /// it and shows it.
+    fn new_example(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let Some(butter_core::collection::Node::Request(entry)) = open.collection.find(path) else {
+            return;
+        };
+        let (sidebar, path) = (open.sidebar.downgrade(), path.to_owned());
+        crate::example_dialogs::new(entry.request.clone(), window, cx, move |example, _, cx| {
+            let path = path.clone();
+            sidebar
+                .update(cx, |sidebar, cx| sidebar.add_example(path, example, cx))
+                .ok();
+        });
+    }
+
+    fn on_open_example(
+        &mut self,
+        _: &OpenExampleAsRequest,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Screen::Collection(open) = &self.screen
+            && let Some(view) = open.editor.read(cx).active_example().cloned()
+        {
+            view.update(cx, |view, cx| view.open_as_request(cx));
         }
     }
 
@@ -2108,6 +2207,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_send_several))
             .on_action(cx.listener(Self::on_compare_environments))
             .on_action(cx.listener(Self::on_compare_with_last))
+            .on_action(cx.listener(Self::on_save_as_example))
+            .on_action(cx.listener(Self::on_new_example))
+            .on_action(cx.listener(Self::on_open_example))
             .on_action(cx.listener(Self::on_choose_environment))
             .on_action(cx.listener(Self::on_edit_environments))
             .on_action(cx.listener(Self::on_collection_settings))

@@ -521,7 +521,7 @@ impl Render for ToastStack {
                     .ok();
                 }),
         )
-        .with_priority(3)
+        .with_priority(gpui_base::POPUP_PRIORITY + 1)
     }
 }
 
