@@ -216,6 +216,10 @@ impl RunSummary {
     }
 }
 
+fn one() -> usize {
+    1
+}
+
 /// Everything kept about a collection run: how it was set up and how each
 /// request went. The sends themselves are history entries of their own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +229,9 @@ pub struct RunRecord {
     pub iterations: usize,
     #[serde(default)]
     pub delay_ms: u64,
+    /// How many requests were on their way at the same time.
+    #[serde(default = "one")]
+    pub at_once: usize,
     /// Whether the run stopped on the first failure.
     #[serde(default)]
     pub bail: bool,

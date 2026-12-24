@@ -80,6 +80,8 @@ Tags are set on the request's Docs tab in the app, or in its file: `tags = ["smo
 
 `--iterations 5` runs the requests five times. `--data rows.csv` runs them once for each row of a CSV file, whose first line names the columns, or of a JSON file holding a list of objects. A row's values fill `{{placeholders}}` and are there for scripts as iteration data. `--delay 200ms` waits between requests, and `--bail` stops at the first failure.
 
+`--at-once 8` keeps up to eight requests on their way at the same time, across rounds too, which makes a long run much shorter. Each request then starts from the values known when the run starts: what one captures or a script sets isn't there for the others, and scripts can't choose the next request. Leave it out for requests that need a token or an id from an earlier one. Reports list the requests in the usual order either way. With `--bail`, no more requests are sent after a failure, and those already on their way finish.
+
 ## Exit codes
 
 | Code | Meaning                                                                                                     |

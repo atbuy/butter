@@ -591,6 +591,7 @@ fn run_record(id: &str, time: u64, entries: &[&str]) -> RunRecord {
         },
         iterations: 1,
         delay_ms: 0,
+        at_once: 1,
         bail: false,
         data_file: None,
         partial: false,

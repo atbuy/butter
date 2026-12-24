@@ -487,6 +487,7 @@ Examples:
   butter test . --env staging --tag smoke --bail
   butter test . --env ci --env-var token -r html=report.html -r json=report.json
   butter test orders --data orders.csv --delay 200ms
+  butter test . --tag smoke --at-once 8
   butter test . --include 'orders/**' --exclude '**/*-slow.butter'
 
 What runs:
@@ -524,6 +525,12 @@ Rounds and data files:
   (a list of objects). A row's values fill {{placeholders}}, winning over
   the environment, folder and request variables, and scripts read them as
   iteration data. --delay waits between two requests.
+
+Several at once:
+  --at-once N keeps up to N requests on their way at the same time, across
+  rounds too. Each then starts from the values known when the run starts:
+  what one request captures or sets isn't there for the others, and scripts
+  can't choose the next request. Reports keep the usual order.
 
 Secrets in CI:
   There is no keyring in CI, so give secret values with --env-var NAME,
@@ -873,6 +880,16 @@ struct TestArgs {
     /// Wait this long between requests, such as 200ms or 1s
     #[arg(long, value_name = "TIME", value_parser = parse_delay, help_heading = "Rounds")]
     delay: Option<Duration>,
+
+    /// Send up to this many requests at the same time
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u32).range(1..),
+        help_heading = "Rounds"
+    )]
+    at_once: u32,
 
     /// Run the requests once for each row of this CSV or JSON file
     #[arg(long, value_name = "FILE", help_heading = "Rounds")]

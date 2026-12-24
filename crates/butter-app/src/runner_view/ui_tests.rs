@@ -364,7 +364,7 @@ fn stopping_ends_the_run_and_settings_are_checked(cx: &mut TestAppContext) {
     view.update_in(cx, RunnerView::request_start);
     for _ in 0..500 {
         cx.run_until_parked();
-        if cx.read_entity(&view, |v, _| v.sending == Some((0, 1))) {
+        if cx.read_entity(&view, |v, _| v.sending.contains_key(&(0, 1))) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -436,4 +436,88 @@ fn a_kept_run_opens_from_the_history(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let open: Vec<PathBuf> = cx.read_entity(&f.editor, Editor::open_paths);
     assert_eq!(open, [PathBuf::from(".butter/run")]);
+}
+
+#[gpui::test]
+fn several_at_once_are_listed_in_the_runs_order(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    // List is never answered; Buy and Check are, in both rounds.
+    fs::write(
+        f.root.join("shop/list.butter"),
+        "name = \"List\"\norder = 1\nmethod = \"GET\"\nurl = \"{{base}}/slow\"\n",
+    )
+    .unwrap();
+    let collection = Arc::new(Collection::open(&f.root).unwrap());
+    let (editor, session) = (f.editor.clone(), f.session.clone());
+    cx.update(|window, cx| {
+        session.update(cx, |s, cx| s.set_collection(Arc::clone(&collection), cx));
+        editor.update(cx, |e, cx| e.set_collection(collection, window, cx));
+    });
+    let view = f.runner("shop", cx);
+    let (iterations, at_once) =
+        cx.read_entity(&view, |v, _| (v.iterations.clone(), v.at_once.clone()));
+    at_once.update_in(cx, |input, window, cx| input.set_value("0", window, cx));
+    view.update_in(cx, RunnerView::request_start);
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.problem.clone()).unwrap(),
+        "At once must be a whole number, 1 or more."
+    );
+    at_once.update_in(cx, |input, window, cx| input.set_value("3", window, cx));
+    iterations.update_in(cx, |input, window, cx| input.set_value("2", window, cx));
+    view.update_in(cx, RunnerView::request_start);
+    let lines = |v: &RunnerView| -> Vec<String> {
+        v.lines
+            .iter()
+            .map(|line| match line {
+                Line::Round(n) => format!("round {n}"),
+                Line::Done(ix) => v.done[*ix].result.name.clone(),
+                Line::Sending(_, ix) => format!("{}…", v.run_items[*ix].name),
+                Line::NotRun(n) => format!("{n} not run"),
+                Line::Planned(_) => "planned".to_owned(),
+            })
+            .collect()
+    };
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if cx.read_entity(&view, |v, _| v.done.len()) == 4 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        cx.read_entity(&view, |v, _| lines(v)),
+        [
+            "round 0", "List…", "Buy", "Check", "round 1", "List…", "Buy", "Check"
+        ]
+    );
+    view.update(cx, RunnerView::stop);
+    Fixture::wait(&view, cx);
+    assert_eq!(
+        cx.read_entity(&view, |v, _| lines(v)),
+        [
+            "round 0",
+            "Buy",
+            "Check",
+            "round 1",
+            "Buy",
+            "Check",
+            "2 not run"
+        ]
+    );
+
+    // The kept run has the setting, and the same order.
+    let run = cx.read_entity(&f.session, |s, _| s.runs()[0].clone());
+    let editor = f.editor.clone();
+    cx.update(|window, cx| editor.update(cx, |e, cx| e.open_past_run(&run.id, window, cx)));
+    let past = cx.read_entity(&f.editor, |e, _| e.active_runner().unwrap().clone());
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.read_entity(&past, |v, _| v.done.len()) == 4 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(results(&past, cx), results(&view, cx));
+    let kept = cx.read_entity(&past, |v, cx| v.at_once.read(cx).value().to_string());
+    assert_eq!(kept, "3");
 }

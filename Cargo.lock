@@ -981,6 +981,7 @@ dependencies = [
  "des",
  "dotenvy",
  "flate2",
+ "futures-util",
  "hmac 0.13.0",
  "http",
  "http-body-util",

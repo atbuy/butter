@@ -496,3 +496,80 @@ fn python_scripts_run_once_they_are_allowed() {
         "{out}"
     );
 }
+
+#[test]
+fn several_at_once_are_reported_in_the_usual_order() {
+    // Answers the four requests in the opposite order: none before all four
+    // are there.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        loop {
+            let mut group = Vec::new();
+            while group.len() < 4 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let first = line.clone();
+                while line.trim() != "" {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                }
+                group.push((first, reader.into_inner()));
+            }
+            // The first of the run last.
+            group.sort_by_key(|(line, _)| line.contains("/orders"));
+            for (_, mut stream) in group {
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                    .unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        }
+    });
+    let dir = collection(&base);
+    fs::remove_file(dir.path().join("orders/list.test.js")).unwrap();
+    fs::remove_file(dir.path().join("items/get.test.js")).unwrap();
+    let args = [
+        "test",
+        ".",
+        "--env",
+        "ci",
+        "--env-var",
+        "token=t",
+        "--env-var",
+        "sku=1",
+        "-n",
+        "2",
+        "--at-once",
+        "4",
+        "--color",
+        "never",
+        "-r",
+        "json",
+        "-r",
+        "junit=out.xml",
+    ];
+    let output = butter(dir.path(), &args);
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let ran: Vec<String> = json["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| format!("{} {}", r["round"], r["name"].as_str().unwrap()))
+        .collect();
+    let names = ["List orders", "Missing <order>", "Get item", "Health"];
+    let expected: Vec<String> = [1, 2]
+        .iter()
+        .flat_map(|round| names.map(|name| format!("{round} {name}")))
+        .collect();
+    assert_eq!(ran, expected);
+
+    let output = butter(dir.path(), &["test", ".", "--at-once", "0"]);
+    assert_eq!(output.status.code(), Some(2));
+}

@@ -7,6 +7,7 @@
 //! The same view shows a run kept in the history: its results as they
 //! were, each response read back from the history when clicked.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -71,6 +72,8 @@ pub enum RunnerEvent {
 
 /// A request that finished, and what to show for it.
 struct Done {
+    /// Its place in its round.
+    index: usize,
     result: RunResult,
     /// What the response panel shows: there from a live run, read from the
     /// history for a kept one.
@@ -92,7 +95,8 @@ enum Line {
     Round(usize),
     Done(usize),
     Planned(usize),
-    Sending,
+    /// On its way: the request at this round and place.
+    Sending(usize, usize),
     NotRun(usize),
 }
 
@@ -112,6 +116,7 @@ pub struct RunnerView {
     store: Option<Store>,
     iterations: Entity<InputState>,
     delay: Entity<InputState>,
+    at_once: Entity<InputState>,
     bail: bool,
     data: Option<DataFile>,
     /// A data file kept with a past run: only its name is known.
@@ -126,8 +131,11 @@ pub struct RunnerView {
     run_items: Vec<Planned>,
     done: Vec<Done>,
     lines: Vec<Line>,
-    /// The request on its way: round, place, name and method.
-    sending: Option<(usize, usize)>,
+    /// The requests on their way, by round and place, and when each started.
+    sending: BTreeMap<(usize, usize), Instant>,
+    /// Whether the run under way, or last run, sends several at once: they
+    /// finish in any order and are listed in the run's.
+    several: bool,
     running: Option<RunHandle>,
     started: Option<Instant>,
     /// How many rounds the run has, and requests a round.
@@ -204,6 +212,7 @@ impl RunnerView {
     ) -> Self {
         let iterations = cx.new(|cx| InputState::new(window, cx).default_value("1"));
         let delay = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+        let at_once = cx.new(|cx| InputState::new(window, cx).default_value("1"));
         let response = cx.new(|_| ResponsePanel::new().read_only());
         let subscriptions = vec![
             cx.subscribe_in(&response, window, Self::on_response_event),
@@ -223,6 +232,7 @@ impl RunnerView {
             store: None,
             iterations,
             delay,
+            at_once,
             bail: false,
             data: None,
             past_data: None,
@@ -232,7 +242,8 @@ impl RunnerView {
             run_items: Vec::new(),
             done: Vec::new(),
             lines: Vec::new(),
-            sending: None,
+            sending: BTreeMap::new(),
+            several: false,
             running: None,
             started: None,
             rounds: 1,
@@ -325,6 +336,9 @@ impl RunnerView {
         self.delay.update(cx, |input, cx| {
             input.set_value(settings.delay.as_millis().to_string(), window, cx);
         });
+        self.at_once.update(cx, |input, cx| {
+            input.set_value(settings.at_once.to_string(), window, cx);
+        });
         self.bail = settings.bail;
         cx.notify();
     }
@@ -334,6 +348,7 @@ impl RunnerView {
             &Settings {
                 iterations: record.iterations,
                 delay: Duration::from_millis(record.delay_ms),
+                at_once: record.at_once,
                 bail: record.bail,
                 ..Settings::default()
             },
@@ -345,9 +360,11 @@ impl RunnerView {
         self.done = record
             .results
             .into_iter()
-            .map(|result| {
+            .enumerate()
+            .map(|(index, result)| {
                 let folders = below(&collection.folders_of(Path::new(&result.path)), &self.start);
                 Done {
+                    index,
                     result,
                     sent: None,
                     folders,
@@ -443,9 +460,11 @@ impl RunnerView {
     fn settings(&self, only: Option<Vec<PathBuf>>, cx: &App) -> Result<Settings, String> {
         let iterations = parse_iterations(&self.iterations.read(cx).value())?;
         let delay = parse_delay(&self.delay.read(cx).value())?;
+        let at_once = parse_at_once(&self.at_once.read(cx).value())?;
         Ok(Settings {
             iterations,
             delay,
+            at_once,
             bail: self.bail,
             data: self.data.as_ref().map_or_default(|d| d.rows.clone()),
             only,
@@ -490,7 +509,8 @@ impl RunnerView {
         self.done.clear();
         self.selected = None;
         self.totals = None;
-        self.sending = None;
+        self.sending.clear();
+        self.several = settings.at_once > 1;
         self.rounds = settings.rounds();
         self.rows = settings.data;
         self.per_round = per_round;
@@ -537,23 +557,44 @@ impl RunnerView {
     fn apply(&mut self, update: RunUpdate, cx: &mut Context<Self>) {
         match update {
             RunUpdate::Sending { iteration, index } => {
-                self.sending = Some((iteration, index));
+                self.sending.insert((iteration, index), Instant::now());
             }
-            RunUpdate::Done { sent, result } => {
-                self.sending = None;
+            RunUpdate::Done {
+                index,
+                sent,
+                result,
+            } => {
+                self.sending.remove(&(result.iteration, index));
                 self.session
                     .update(cx, |s, cx| s.remember(&sent.report, cx));
                 let collection = Arc::clone(self.session.read(cx).collection());
                 let folders = below(&collection.folders_of(Path::new(&result.path)), &self.start);
-                self.done.push(Done {
-                    result: *result,
-                    sent: Some(sent),
-                    folders,
-                });
+                let at = if self.several {
+                    let place = (result.iteration, index);
+                    self.done
+                        .partition_point(|d| (d.result.iteration, d.index) < place)
+                } else {
+                    self.done.len()
+                };
+                self.done.insert(
+                    at,
+                    Done {
+                        index,
+                        result: *result,
+                        sent: Some(sent),
+                        folders,
+                    },
+                );
+                // The one selected stays selected.
+                if let Some(selected) = &mut self.selected
+                    && *selected >= at
+                {
+                    *selected += 1;
+                }
             }
             RunUpdate::Warning(message) => self.warnings.push(message),
             RunUpdate::Finished(totals) => {
-                self.sending = None;
+                self.sending.clear();
                 self.running = None;
                 self.totals = Some(totals);
                 self.session.update(cx, Session::refresh_history);
@@ -720,18 +761,26 @@ impl RunnerView {
         } else {
             let many = self.rounds > 1;
             let mut round = None;
-            for (ix, done) in self.done.iter().enumerate() {
-                if many && round != Some(done.result.iteration) {
-                    round = Some(done.result.iteration);
-                    lines.push(Line::Round(done.result.iteration));
-                }
-                lines.push(Line::Done(ix));
+            let mut placed: Vec<((usize, usize), Line)> = self
+                .done
+                .iter()
+                .enumerate()
+                .map(|(ix, done)| ((done.result.iteration, done.index), Line::Done(ix)))
+                .collect();
+            placed.extend(
+                self.sending
+                    .keys()
+                    .map(|place| (*place, Line::Sending(place.0, place.1))),
+            );
+            if self.several {
+                placed.sort_by_key(|(place, _)| *place);
             }
-            if let Some((iteration, _)) = self.sending {
+            for ((iteration, _), line) in placed {
                 if many && round != Some(iteration) {
+                    round = Some(iteration);
                     lines.push(Line::Round(iteration));
                 }
-                lines.push(Line::Sending);
+                lines.push(line);
             }
             let not_run = self
                 .totals
@@ -796,9 +845,10 @@ impl RunnerView {
                     .child(name_cell(&planned.name, &planned.folders, cx))
                     .into_any_element()
             }
-            Line::Sending => {
-                let index = self.sending.map_or(0, |(_, index)| index);
-                let (name, method, folders) = self.run_items.get(index).map_or_else(
+            Line::Sending(round, index) => {
+                let started = self.sending.get(&(*round, *index));
+                let time = started.map_or_default(|s| format_duration(s.elapsed()));
+                let (name, method, folders) = self.run_items.get(*index).map_or_else(
                     || (String::new(), "GET".to_owned(), String::new()),
                     |p| (p.name.clone(), p.method.clone(), p.folders.clone()),
                 );
@@ -808,7 +858,7 @@ impl RunnerView {
                     .child(mark("icons/loader-circle.svg", colors.accent_text))
                     .child(method_cell(&method, cx))
                     .child(name_cell(&name, &folders, cx))
-                    .child(mono(11.0, colors.text_secondary).child(self.elapsed_text()))
+                    .child(mono(11.0, colors.text_secondary).child(time))
                     .into_any_element()
             }
             Line::NotRun(count) => {
@@ -1120,6 +1170,17 @@ impl RunnerView {
                             .number(0..=MAX_DELAY_MS)
                             .unit("ms")
                             .error(parse_delay(&self.delay.read(cx).value()).is_err())
+                            .inactive(locked),
+                    ),
+                ),
+            )
+            .child(
+                h_flex().gap_2().child(label("At once")).child(
+                    div().w(px(72.0)).child(
+                        ui::input(&self.at_once)
+                            .small()
+                            .number(1..=u64::MAX)
+                            .error(parse_at_once(&self.at_once.read(cx).value()).is_err())
                             .inactive(locked),
                     ),
                 ),
@@ -1544,6 +1605,18 @@ fn parse_iterations(text: &str) -> Result<usize, String> {
             "Iterations must be a whole number from 1 to {}.",
             group_digits(MAX_ITERATIONS)
         )),
+    }
+}
+
+/// How many requests at once was typed: from 1; blank is 1.
+fn parse_at_once(text: &str) -> Result<usize, String> {
+    match text.trim() {
+        "" => Ok(1),
+        text => text
+            .parse()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| "At once must be a whole number, 1 or more.".to_owned()),
     }
 }
 

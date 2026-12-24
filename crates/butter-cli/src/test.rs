@@ -1,6 +1,7 @@
 //! `butter test`: a collection's tests, for CI. The same runner as the app,
 //! with reports in several formats at once, filters, rounds and data files.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -194,19 +195,23 @@ pub async fn test(args: TestArgs) -> Outcome {
         python: python.access(),
     };
     let mut memory = Memory::new();
+    let mut done = |ran: &Ran| {
+        outcome = outcome.max(run::outcome(ran));
+        reporter.request(ran);
+        if keep_cases {
+            cases.push(Case::new(ran, keep_bodies));
+        }
+    };
+    let mut in_order = InOrder::new(items.len());
     let totals = runner
         .run(&mut memory, |event| match event {
             Event::Sending { .. } => {}
-            Event::Done(ran) => {
-                outcome = outcome.max(run::outcome(&ran));
-                reporter.request(&ran);
-                if keep_cases {
-                    cases.push(Case::new(&ran, keep_bodies));
-                }
-            }
+            Event::Done(ran) if settings.at_once > 1 => in_order.add(ran, &mut done),
+            Event::Done(ran) => done(&ran),
             Event::Warning(message) => report::warning(&message),
         })
         .await;
+    in_order.rest(&mut done);
     let summary = Summary::new(&totals, plan.broken.len(), started.elapsed());
     let document = reporter.finish(&summary);
 
@@ -224,6 +229,47 @@ pub async fn test(args: TestArgs) -> Outcome {
         &summary,
         document.as_ref(),
     ))
+}
+
+/// Requests sent at once finish in any order: holds each back until those
+/// before it are reported, so a report always reads the same way.
+struct InOrder {
+    /// How many requests a round has.
+    per_round: usize,
+    /// The round and place reported next.
+    next: (usize, usize),
+    waiting: BTreeMap<(usize, usize), Box<Ran>>,
+}
+
+impl InOrder {
+    fn new(per_round: usize) -> Self {
+        Self {
+            per_round,
+            next: (0, 0),
+            waiting: BTreeMap::new(),
+        }
+    }
+
+    fn add(&mut self, ran: Box<Ran>, report: &mut impl FnMut(&Ran)) {
+        self.waiting.insert((ran.iteration, ran.index), ran);
+        while let Some(ran) = self.waiting.remove(&self.next) {
+            report(&ran);
+            let (round, index) = self.next;
+            self.next = if index + 1 < self.per_round {
+                (round, index + 1)
+            } else {
+                (round + 1, 0)
+            };
+        }
+    }
+
+    /// Reports what finished after a request that never did, in a run that
+    /// stopped early.
+    fn rest(self, report: &mut impl FnMut(&Ran)) {
+        for ran in self.waiting.values() {
+            report(ran);
+        }
+    }
 }
 
 /// How the run goes: the requests the filters take, the rounds and the
@@ -265,6 +311,7 @@ fn settings(args: &TestArgs, plan: &Plan) -> Result<Settings, String> {
     Ok(Settings {
         iterations: args.iterations as usize,
         delay: args.delay.unwrap_or_default(),
+        at_once: args.at_once as usize,
         bail: args.bail,
         data,
         only,

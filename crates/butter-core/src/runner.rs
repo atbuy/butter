@@ -8,25 +8,33 @@
 //! round to the next, in the [`Memory`] the caller passes. Scripts can skip
 //! a request, stop the run, or choose the request that runs next.
 //!
-//! Scripts block while they run: on a runtime with other work, run this
-//! on a thread of its own.
+//! With several requests at once, each starts from the values known when
+//! the run started, so how one goes never depends on which other finished
+//! first.
+//!
+//! Scripts block while they run, and so does a run of several requests at
+//! once: on a runtime with other work, run this on a thread of its own.
 
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::task::Poll;
+use std::thread::Scope;
 use std::time::{Duration, Instant};
 
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use serde_json::Value as Json;
+use tokio::sync::{Semaphore, oneshot};
 
 use crate::collection::{Collection, Folder, RequestEntry};
 use crate::http::{Client, Exchange, HttpRequest, Options, SendError};
 use crate::model::Environment;
 use crate::script::Limits;
 use crate::secrets::SecretStore;
-use crate::sending::{Iteration, Memory, NotReady, PythonAccess, Report, Send};
+use crate::sending::{Iteration, Memory, NotReady, PythonAccess, Ready, Report, Scripts, Send};
 use crate::vars::Layer;
 
 /// One row of a data file: column names and values.
@@ -36,13 +44,21 @@ pub type Row = Vec<(String, String)>;
 /// a script sending the run back to an earlier request can't go forever.
 pub const MAX_SENDS: usize = 10_000;
 
+/// The most requests of one run whose scripts run at the same time.
+const SCRIPTS_AT_ONCE: usize = 64;
+
 /// How a run goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// How many rounds, when there is no data file.
     pub iterations: usize,
-    /// How long to wait between two requests.
+    /// How long to wait between two requests; from one start to the next
+    /// when several are sent at once.
     pub delay: Duration,
+    /// How many requests are on their way at the same time. Above 1, each
+    /// starts from the values known when the run started, whatever the
+    /// others set, and scripts can't choose the next request.
+    pub at_once: usize,
     /// Stop at the first request that doesn't pass.
     pub bail: bool,
     /// A data file's rows: one round for each.
@@ -56,6 +72,7 @@ impl Default for Settings {
         Self {
             iterations: 1,
             delay: Duration::ZERO,
+            at_once: 1,
             bail: false,
             data: Vec::new(),
             only: None,
@@ -382,8 +399,12 @@ impl Runner<'_> {
     }
 
     /// Sends every request, each round, telling `on` as it goes, and
-    /// returns the counts. What scripts set lands in `memory`.
+    /// returns the counts. What scripts set lands in `memory`. Requests sent
+    /// at once are told of as they finish, in any order.
     pub async fn run(&self, memory: &mut Memory, mut on: impl FnMut(Event)) -> Totals {
+        if self.settings.at_once > 1 {
+            return self.run_at_once(memory, on);
+        }
         let started = Instant::now();
         let items = self.requests();
         let rounds = self.settings.rounds();
@@ -423,7 +444,13 @@ impl Runner<'_> {
                     iteration: round,
                     index: i,
                 });
-                let Some(ran) = self.send_one(folders, entry, i, iteration, memory).await else {
+                let place = Place {
+                    folders,
+                    entry,
+                    index: i,
+                    iteration,
+                };
+                let Some(ran) = self.send_one(place, memory).await else {
                     totals.not_run += left;
                     totals.stopped = Some(Stopped::Cancelled);
                     break 'rounds;
@@ -457,37 +484,207 @@ impl Runner<'_> {
         totals
     }
 
+    /// The run with several requests on their way at once. They are sent
+    /// from a thread of their own, and their scripts run on others, so a slow
+    /// script or `on` doesn't hold up, or add to the time of, the rest.
+    fn run_at_once(&self, memory: &mut Memory, mut on: impl FnMut(Event)) -> Totals {
+        let started = Instant::now();
+        let items = self.requests();
+        let known = memory.clone();
+        let environment = self.environment.map(|e| e.name.as_str());
+        let mut totals = Totals::default();
+        let mut finished = 0;
+        let mut warned = false;
+        let (tell, events) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let (items, known) = (&items, &known);
+            let sender = scope.spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                match runtime {
+                    Ok(runtime) => runtime.block_on(self.send_all(scope, items, known, &tell)),
+                    Err(err) => {
+                        let why = format!("the run can't start: {err}");
+                        tell.send(Event::Warning(why)).ok();
+                        Some(Stopped::Cancelled)
+                    }
+                }
+            });
+            for event in events {
+                let Event::Done(ran) = &event else {
+                    on(event);
+                    continue;
+                };
+                finished += 1;
+                totals.count(ran);
+                memory.record(&ran.report, environment);
+                let named = ran.report.control.next_request.clone();
+                on(event);
+                if let Some(name) = named.filter(|_| !warned) {
+                    warned = true;
+                    on(Event::Warning(format!(
+                        "a script asked to run `{name}` next: with several requests at once, the run goes on in order"
+                    )));
+                }
+            }
+            totals.stopped = sender
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        });
+        totals.not_run = items.len() * self.settings.rounds() - finished;
+        totals.elapsed = started.elapsed();
+        totals
+    }
+
+    /// Keeps as many requests on their way as asked until all are sent, or
+    /// the run stops: then no more are, and those on their way finish.
+    async fn send_all<'scope, 'env>(
+        &'env self,
+        scope: &'scope Scope<'scope, 'env>,
+        items: &'env [(Vec<&'env Folder>, &'env RequestEntry)],
+        known: &'env Memory,
+        tell: &mpsc::Sender<Event>,
+    ) -> Option<Stopped> {
+        let count = self.settings.rounds();
+        let mut places = (0..count)
+            .flat_map(|round| (0..items.len()).map(move |i| (round, i)))
+            .peekable();
+        let scripts = Semaphore::new(SCRIPTS_AT_ONCE);
+        let mut going = FuturesUnordered::new();
+        let mut next_start = tokio::time::Instant::now();
+        let mut stopped = None;
+        loop {
+            if places.peek().is_some() && self.cancel.load(Ordering::Relaxed) {
+                stopped = stopped.or(Some(Stopped::Cancelled));
+            }
+            let room =
+                stopped.is_none() && places.peek().is_some() && going.len() < self.settings.at_once;
+            let now = tokio::time::Instant::now();
+            if room
+                && now >= next_start
+                && let Some((round, index)) = places.next()
+            {
+                next_start = now + self.settings.delay;
+                let iteration = Iteration {
+                    index: round,
+                    count,
+                    data: self.settings.data.get(round).map_or(&[], Vec::as_slice),
+                };
+                tell.send(Event::Sending {
+                    iteration: round,
+                    index,
+                })
+                .ok();
+                let (folders, entry) = &items[index];
+                let place = Place {
+                    folders,
+                    entry,
+                    index,
+                    iteration,
+                };
+                going.push(self.send_among_others(scope, &scripts, place, known.clone()));
+                continue;
+            }
+            if going.is_empty() && !room {
+                return stopped;
+            }
+            // Looks at the cancel flag now and then while waiting to start.
+            let wake = next_start.min(now + Duration::from_millis(50));
+            let ran = tokio::select! {
+                Some(ran) = going.next() => ran,
+                () = tokio::time::sleep_until(wake), if room => continue,
+            };
+            let Some(ran) = ran else {
+                stopped = stopped.or(Some(Stopped::Cancelled));
+                continue;
+            };
+            if ran.report.control.stop {
+                stopped = stopped.or(Some(Stopped::Script));
+            } else if self.settings.bail
+                && matches!(ran.verdict(), Verdict::Failed | Verdict::Unreachable)
+            {
+                stopped = stopped.or(Some(Stopped::Failure));
+            }
+            tell.send(Event::Done(Box::new(ran))).ok();
+        }
+    }
+
+    /// Sends one request with its scripts, those on threads of their own.
+    /// `None` when the run was cancelled while it was on its way.
+    async fn send_among_others<'scope, 'env>(
+        &'env self,
+        scope: &'scope Scope<'scope, 'env>,
+        scripts: &Semaphore,
+        place: Place<'env>,
+        mut memory: Memory,
+    ) -> Option<Ran> {
+        let (begun, mut memory) = {
+            let _permit = scripts.acquire().await.ok()?;
+            on_thread(scope, move || {
+                let begun = self.begin(place, &mut memory);
+                (begun, memory)
+            })
+            .await?
+        };
+        let begun = match begun? {
+            Begun::Over(ran) => return Some(*ran),
+            Begun::Ready(begun) => begun,
+        };
+        match self.transmit(&begun).await? {
+            Ok(exchange) => {
+                let _permit = scripts.acquire().await.ok()?;
+                on_thread(scope, move || {
+                    self.finish(place, *begun, exchange, &mut memory)
+                })
+                .await
+            }
+            Err(err) => Some(begun.not_sent(err)),
+        }
+    }
+
     /// Sends one request with its scripts. `None` when the run was
     /// cancelled while it was on its way.
-    async fn send_one(
-        &self,
-        folders: &[&Folder],
-        entry: &RequestEntry,
-        index: usize,
-        iteration: Iteration<'_>,
-        memory: &mut Memory,
-    ) -> Option<Ran> {
-        let request = &entry.request;
-        let send = Send {
+    async fn send_one(&self, place: Place<'_>, memory: &mut Memory) -> Option<Ran> {
+        let begun = match self.begin(place, memory)? {
+            Begun::Over(ran) => return Some(*ran),
+            Begun::Ready(begun) => begun,
+        };
+        Some(match self.transmit(&begun).await? {
+            Ok(exchange) => self.finish(place, *begun, exchange, memory),
+            Err(err) => begun.not_sent(err),
+        })
+    }
+
+    fn send<'s>(&'s self, place: Place<'s>) -> Send<'s> {
+        Send {
             collection: self.collection,
-            folders,
-            path: &entry.path,
-            request,
+            folders: place.folders,
+            path: &place.entry.path,
+            request: &place.entry.request,
             environment: self.environment,
             secrets: self.secrets,
             overrides: self.overrides,
             limits: self.limits,
             cancel: self.cancel,
-            iteration: Some(iteration),
+            iteration: Some(place.iteration),
             python: self.python,
-        };
+        }
+    }
+
+    /// Runs a request's pre-request scripts and prepares it. `None` when the
+    /// run was cancelled meanwhile.
+    fn begin(&self, place: Place<'_>, memory: &mut Memory) -> Option<Begun> {
+        let request = &place.entry.request;
+        let send = self.send(place);
         let mut ran = Ran {
-            iteration: iteration.index,
-            index,
+            iteration: place.iteration.index,
+            index: place.index,
             name: request.name.clone(),
-            file: entry.path.clone(),
+            file: place.entry.path.clone(),
             method: request.method.map_or("GET", |m| m.as_str()).to_owned(),
-            folders: folders
+            folders: place
+                .folders
                 .iter()
                 .filter(|f| !self.start.starts_with(&f.path))
                 .map(|f| f.name.clone())
@@ -502,20 +699,18 @@ impl Runner<'_> {
         let scripts = send.scripts();
         let ready = match send.before(&scripts, memory, &mut ran.report) {
             Ok(ready) => ready,
-            Err(NotReady::Skipped) => {
-                ran.result = RanResult::Skipped;
-                return Some(ran);
-            }
             // A script stopped by the cancel flag fails; the run is over.
             Err(NotReady::Script(_)) if self.cancel.load(Ordering::Relaxed) => return None,
-            Err(NotReady::Script(_)) => {
-                // The report has the error and where it is.
-                ran.result = RanResult::NotPrepared("the pre-request script failed".to_owned());
-                return Some(ran);
-            }
-            Err(other) => {
-                ran.result = RanResult::NotPrepared(other.to_string());
-                return Some(ran);
+            Err(why) => {
+                ran.result = match why {
+                    NotReady::Skipped => RanResult::Skipped,
+                    // The report has the error and where it is.
+                    NotReady::Script(_) => {
+                        RanResult::NotPrepared("the pre-request script failed".to_owned())
+                    }
+                    other => RanResult::NotPrepared(other.to_string()),
+                };
+                return Some(Begun::Over(Box::new(ran)));
             }
         };
         let prepared = &ready.prepared;
@@ -524,27 +719,88 @@ impl Runner<'_> {
         ran.secrets.extend(self.client.proxies().secrets());
         ran.method.clone_from(&prepared.request.method);
         ran.request = Some(prepared.request.clone());
-
-        let options = ready.options(self.options);
-        let sending = self.client.send(&prepared.request, &options);
-        let result = unless_cancelled(sending, self.cancel).await?;
-        ran.result = match result {
-            Ok(exchange) => {
-                let warnings = send.after(
-                    &scripts,
-                    &ready.request,
-                    exchange.response(),
-                    exchange.total_time(),
-                    memory,
-                    &mut ran.report,
-                );
-                ran.warnings.extend(warnings);
-                RanResult::Response(exchange)
-            }
-            Err(err) => RanResult::NotSent(err),
-        };
-        Some(ran)
+        Some(Begun::Ready(Box::new(OnItsWay {
+            ran,
+            scripts,
+            ready,
+        })))
     }
+
+    /// Sends a prepared request. `None` when the run was cancelled
+    /// meanwhile.
+    async fn transmit(&self, begun: &OnItsWay) -> Option<Result<Exchange, SendError>> {
+        let options = begun.ready.options(self.options);
+        let sending = self.client.send(&begun.ready.prepared.request, &options);
+        unless_cancelled(sending, self.cancel).await
+    }
+
+    /// Captures values from the response, and runs the scripts after it.
+    fn finish(
+        &self,
+        place: Place<'_>,
+        begun: OnItsWay,
+        exchange: Exchange,
+        memory: &mut Memory,
+    ) -> Ran {
+        let OnItsWay {
+            mut ran,
+            scripts,
+            ready,
+        } = begun;
+        let warnings = self.send(place).after(
+            &scripts,
+            &ready.request,
+            exchange.response(),
+            exchange.total_time(),
+            memory,
+            &mut ran.report,
+        );
+        ran.warnings.extend(warnings);
+        ran.result = RanResult::Response(exchange);
+        ran
+    }
+}
+
+/// A request's place in the run.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    folders: &'a [&'a Folder],
+    entry: &'a RequestEntry,
+    index: usize,
+    iteration: Iteration<'a>,
+}
+
+/// A request after its pre-request scripts.
+enum Begun {
+    /// It won't be sent: skipped, or it can't be.
+    Over(Box<Ran>),
+    Ready(Box<OnItsWay>),
+}
+
+struct OnItsWay {
+    ran: Ran,
+    scripts: Scripts,
+    ready: Ready,
+}
+
+impl OnItsWay {
+    fn not_sent(self, err: SendError) -> Ran {
+        Ran {
+            result: RanResult::NotSent(err),
+            ..self.ran
+        }
+    }
+}
+
+/// `work`'s result, done on a thread of its own; `None` when it panicked,
+/// which `scope` passes on.
+async fn on_thread<'scope, T: std::marker::Send + 'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    work: impl FnOnce() -> T + std::marker::Send + 'scope,
+) -> Option<T> {
+    let (done, result) = oneshot::channel();
+    scope.spawn(move || done.send(work()).ok());
+    result.await.ok()
 }
 
 /// Where a round goes after request `i`: the request a script named, or

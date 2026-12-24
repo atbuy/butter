@@ -309,6 +309,8 @@ pub enum RunUpdate {
     /// A request finished: what to show, and how it went. The result names
     /// the send's history entry when it was kept.
     Done {
+        /// Its place in its round.
+        index: usize,
         sent: Arc<Sent>,
         result: Box<RunResult>,
     },
@@ -415,9 +417,11 @@ fn run_on_this_thread(
             Event::Warning(message) => RunUpdate::Warning(capitalized(&message)),
             Event::Done(ran) => {
                 let entry = keep(job, &ran);
+                let index = ran.index;
                 let result = Box::new(RunResult::new(&ran, entry));
-                results.push((*result).clone());
+                results.push((index, (*result).clone()));
                 RunUpdate::Done {
+                    index,
                     sent: Arc::new(Sent::from_ran(*ran)),
                     result,
                 }
@@ -425,6 +429,10 @@ fn run_on_this_thread(
         };
         tx.send_blocking(update).ok();
     }));
+    if job.settings.at_once > 1 {
+        // They finished in any order.
+        results.sort_by_key(|(index, result)| (result.iteration, *index));
+    }
     if let Some(store) = &job.history
         && !results.is_empty()
     {
@@ -440,10 +448,11 @@ fn run_on_this_thread(
             ),
             iterations: job.settings.iterations,
             delay_ms: u64::try_from(job.settings.delay.as_millis()).unwrap_or(u64::MAX),
+            at_once: job.settings.at_once,
             bail: job.settings.bail,
             data_file: job.data_file.clone(),
             partial: job.settings.only.is_some(),
-            results,
+            results: results.into_iter().map(|(_, result)| result).collect(),
         };
         if let Err(err) = store.add_run(&record, &collection.root) {
             log::warn!("can't keep the run in the history: {err}");
