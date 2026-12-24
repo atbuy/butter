@@ -277,7 +277,8 @@ fn changes_on_disk_show_unless_there_are_edits(cx: &mut TestAppContext) {
                 | super::TabView::History(_)
                 | super::TabView::Git(_)
                 | super::TabView::GitPanel(_)
-                | super::TabView::Runner(_) => unreachable!(),
+                | super::TabView::Runner(_)
+                | super::TabView::Together(_) => unreachable!(),
             })
             .collect();
         (views[0].url().to_owned(), views[1].has_conflict())

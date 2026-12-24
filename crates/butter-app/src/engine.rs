@@ -18,6 +18,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use butter_core::collection::{Collection, Node};
 use butter_core::history::{Record, RunRecord, RunResult, RunSummary, Store};
@@ -130,23 +131,52 @@ fn client() -> &'static Client {
 /// Starts sending. Abort the handle to cancel, and set the job's cancel
 /// flag to stop its scripts.
 pub fn send(job: Job) -> JoinHandle<Sent> {
-    send_together(vec![job]).remove(0)
+    send_together(vec![job]).remove(0).handle
+}
+
+/// One of the requests sent together.
+pub struct Sending {
+    /// Works as [`send`]'s does.
+    pub handle: JoinHandle<Sent>,
+    pub moments: Arc<Moments>,
+}
+
+/// When a request left and when its response, or the lack of one, was
+/// known, to draw requests sent together on one clock. Neither is set for a
+/// request that couldn't be prepared.
+#[derive(Default)]
+pub struct Moments {
+    left: OnceLock<Instant>,
+    back: OnceLock<Instant>,
+}
+
+impl Moments {
+    pub fn left(&self) -> Option<Instant> {
+        self.left.get().copied()
+    }
+
+    pub fn back(&self) -> Option<Instant> {
+        self.back.get().copied()
+    }
 }
 
 /// Starts sending `jobs` together: all are prepared first, then those that
 /// could be are released at the same moment. One that can't be prepared, or
 /// is cancelled, doesn't hold up the others.
 ///
-/// The handles are in the order of `jobs`; each works as [`send`]'s does.
-pub fn send_together(jobs: Vec<Job>) -> Vec<JoinHandle<Sent>> {
+/// The result is in the order of `jobs`.
+pub fn send_together(jobs: Vec<Job>) -> Vec<Sending> {
     let (preparing, prepared) = watch::channel(());
     jobs.into_iter()
         .map(|job| {
-            runtime().spawn(send_when_all_are_ready(
+            let moments = Arc::<Moments>::default();
+            let handle = runtime().spawn(send_when_all_are_ready(
                 job,
+                Arc::clone(&moments),
                 preparing.clone(),
                 prepared.clone(),
-            ))
+            ));
+            Sending { handle, moments }
         })
         .collect()
 }
@@ -157,6 +187,7 @@ pub fn send_together(jobs: Vec<Job>) -> Vec<JoinHandle<Sent>> {
 /// aborted, whichever way its task ends; `prepared` closes with the last.
 async fn send_when_all_are_ready(
     job: Job,
+    moments: Arc<Moments>,
     preparing: watch::Sender<()>,
     mut prepared: watch::Receiver<()>,
 ) -> Sent {
@@ -167,11 +198,11 @@ async fn send_when_all_are_ready(
     };
     drop(preparing);
     while prepared.changed().await.is_ok() {}
-    send_prepared(ready).await
+    send_prepared(ready, &moments).await
 }
 
 /// Sends a prepared request, then runs what follows its response.
-async fn send_prepared(prepared: Prepared) -> Sent {
+async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
     let Prepared {
         mut job,
         scripts,
@@ -179,10 +210,12 @@ async fn send_prepared(prepared: Prepared) -> Sent {
         client,
         mut sent,
     } = prepared;
-    let exchange = match client
+    moments.left.get_or_init(Instant::now);
+    let result = client
         .send(&ready.prepared.request, &ready.options(&Options::default()))
-        .await
-    {
+        .await;
+    moments.back.get_or_init(Instant::now);
+    let exchange = match result {
         Ok(exchange) => exchange,
         Err(err) => {
             sent.outcome = Outcome::NotSent(err);
@@ -739,9 +772,9 @@ mod tests {
         }
     }
 
-    fn finish(handle: JoinHandle<Sent>) -> Sent {
+    fn finish(sending: Sending) -> Sent {
         runtime()
-            .block_on(async { tokio::time::timeout(PATIENCE, handle).await })
+            .block_on(async { tokio::time::timeout(PATIENCE, sending.handle).await })
             .expect("still sending")
             .unwrap()
     }
@@ -764,12 +797,16 @@ mod tests {
         ]);
         // The quick one is long prepared by now.
         assert!(arrivals.recv_timeout(Duration::from_millis(300)).is_err());
+        let opened = Instant::now();
         store.open();
         let mut paths = [(); 2].map(|()| arrivals.recv_timeout(PATIENCE).unwrap());
         paths.sort();
         assert_eq!(paths, ["/quick", "/slow"]);
-        for sent in handles.into_iter().map(finish) {
-            assert_answered(&sent);
+        for sending in handles {
+            let moments = Arc::clone(&sending.moments);
+            assert_answered(&finish(sending));
+            assert!(moments.left().unwrap() >= opened, "it left too early");
+            assert!(moments.back() > moments.left());
         }
     }
 
@@ -803,7 +840,7 @@ mod tests {
             jobs.slow(format!("{url}/cancelled"), &store),
         ]);
         assert!(arrivals.recv_timeout(Duration::from_millis(100)).is_err());
-        handles.remove(1).abort();
+        handles.remove(1).handle.abort();
         assert_answered(&finish(handles.remove(0)));
         store.open();
         assert_eq!(arrivals.recv_timeout(PATIENCE).as_deref(), Ok("/kept"));

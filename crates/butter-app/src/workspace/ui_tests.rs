@@ -18,6 +18,7 @@ use crate::response_panel::View;
 use crate::session::Session;
 use crate::settings::{Appearance, Settings};
 use crate::sidebar::ui_tests::copy_dir;
+use crate::together_view::TogetherView;
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -1163,32 +1164,63 @@ fn session(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Session>
     })
 }
 
-/// The open requests: each one's path and its response in short, once all
-/// have come.
-fn responses(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
-    let views: Vec<_> = cx.read_entity(w, |w, cx| {
-        let Screen::Collection(open) = &w.screen else {
-            panic!("no collection open");
-        };
-        let editor = open.editor.read(cx);
-        editor
-            .open_paths(cx)
-            .iter()
-            .filter_map(|path| editor.request_view(path, cx).cloned())
-            .collect()
-    });
-    views
-        .into_iter()
-        .map(|view| {
-            wait_for_response(&view, cx);
-            cx.read_entity(&view, |v, cx| {
-                (
-                    v.path().display().to_string(),
-                    v.response().read(cx).summary(),
-                )
-            })
-        })
-        .collect()
+/// The results shown.
+fn results(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<TogetherView> {
+    cx.read_entity(w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.editor.read(cx).active_results().cloned(),
+        _ => None,
+    })
+    .expect("no results shown")
+}
+
+/// The rows of the results shown, once `done` holds for them.
+fn rows_when(
+    w: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+    done: impl Fn(&TogetherView) -> bool,
+) -> Vec<String> {
+    let view = results(w, cx);
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if cx.read_entity(&view, |v, _| done(v)) {
+            return cx.read_entity(&view, |v, _| v.lines());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!(
+        "still waiting after 5 seconds: {:?}",
+        cx.read_entity(&view, |v, _| v.lines())
+    );
+}
+
+/// The rows of the results shown, once all have ended.
+fn finished(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    rows_when(w, cx, |v| !v.is_sending())
+}
+
+fn tab_names(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.read_entity(w, |w, cx| match &w.screen {
+        Screen::Collection(open) => {
+            let editor = open.editor.read(cx);
+            editor
+                .open_paths(cx)
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect()
+        }
+        _ => Vec::new(),
+    })
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let button = cx.debug_bounds(selector).expect("no such button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Answers everything but `/health`.
+fn all_but_health(head: &str) -> Option<Vec<u8>> {
+    (!head.starts_with("GET /health")).then(|| json_reply("{}"))
 }
 
 /// The start lines of the requests `server` got, sorted.
@@ -1205,7 +1237,7 @@ fn received(server: &TestServer) -> Vec<String> {
 }
 
 #[gpui::test]
-fn requests_selected_in_the_list_are_sent_together_in_their_tabs(cx: &mut TestAppContext) {
+fn requests_selected_in_the_list_are_sent_together_in_one_tab(cx: &mut TestAppContext) {
     let server = serve(|_| Some(json_reply("{}")));
     let f = fixture(cx);
     let (w, cx) = open_with_server(&f, server.port, cx);
@@ -1214,34 +1246,183 @@ fn requests_selected_in_the_list_are_sent_together_in_their_tabs(cx: &mut TestAp
     cx.simulate_input("?deep=1");
     focus_tree(&w, cx);
     cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
-    cx.run_until_parked();
-    let ok = "200 OK · 2 B".to_owned();
-    assert_eq!(
-        responses(&w, cx),
-        [
-            ("health.butter".into(), ok.clone()),
-            ("orders/list-orders.butter".into(), ok.clone()),
-            ("orders/create-order.butter".into(), ok),
-        ]
-    );
-    assert_eq!(
-        received(&server),
-        [
-            "GET /health?deep=1 HTTP/1.1",
-            "GET /orders?status=open HTTP/1.1",
-            "POST /orders HTTP/1.1",
-        ]
-    );
-    // The request shown stays shown, and its edit stays unsaved.
-    let view = shown(&w, cx).unwrap();
-    let path = cx.read_entity(&view, |v, _| v.path().to_owned());
-    assert_eq!(path, Path::new("health.butter"));
+    let rows = [
+        "List orders: 200 OK",
+        "Create order: 200 OK",
+        "Health check: 200 OK",
+    ];
+    assert_eq!(finished(&w, cx), rows);
+    // The edit was sent, and stays unsaved in its own tab.
+    let sent = [
+        "GET /health?deep=1 HTTP/1.1",
+        "GET /orders?status=open HTTP/1.1",
+        "POST /orders HTTP/1.1",
+    ];
+    assert_eq!(received(&server), sent);
     assert_eq!(unsaved(&w, cx), 1);
-    // They are still selected: the same keys send them again.
+    let tabs = ["health.butter", ".butter/together/1"];
+    assert_eq!(tab_names(&w, cx), tabs);
+    wait_for_history(&w, 3, cx);
+    assert_eq!(history_len(&w, cx), 3);
+
+    // The same keys send them again, in the same tab.
+    cx.simulate_keystrokes("ctrl-enter");
+    assert_eq!(finished(&w, cx), rows);
+    assert_eq!(received(&server).len(), 6);
+    assert_eq!(tab_names(&w, cx), tabs);
+    wait_for_history(&w, 6, cx);
+    // So does sending them from the list.
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("ctrl-enter");
+    assert_eq!(finished(&w, cx), rows);
+    assert_eq!(received(&server).len(), 9);
+    assert_eq!(tab_names(&w, cx), tabs);
+}
+
+#[gpui::test]
+fn the_row_selected_shows_its_response_and_opens_its_request(cx: &mut TestAppContext) {
+    let server = serve(|head| {
+        Some(json_reply(if head.starts_with("GET /health") {
+            "[1]"
+        } else {
+            "{}"
+        }))
+    });
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
+    finished(&w, cx);
+    let view = results(&w, cx);
+    let shown_response = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.read_entity(&view, |v, cx| v.response().read(cx).summary())
+    };
+    assert_eq!(shown_response(cx), "200 OK · 2 B");
+    cx.simulate_keystrokes("end");
+    assert_eq!(shown_response(cx), "200 OK · 3 B");
+    cx.simulate_keystrokes("up");
+    assert_eq!(shown_response(cx), "200 OK · 2 B");
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    let request = shown(&w, cx).expect("the request didn't open");
+    let path = cx.read_entity(&request, |v, _| v.path().to_owned());
+    assert_eq!(path, Path::new("health.butter"));
+}
+
+#[gpui::test]
+fn one_or_all_of_those_on_their_way_can_be_cancelled(cx: &mut TestAppContext) {
+    let server = serve(|head| head.starts_with("POST").then(|| json_reply("{}")));
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
+    rows_when(&w, cx, |v| {
+        v.lines()
+            == [
+                "List orders: Sending",
+                "Create order: 200 OK",
+                "Health check: Sending",
+            ]
+    });
+    let view = results(&w, cx);
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.summary_text()),
+        ["1 of 3 finished"]
+    );
+    // Sending again waits for them.
     cx.simulate_keystrokes("ctrl-enter");
     cx.run_until_parked();
-    responses(&w, cx);
-    assert_eq!(received(&server).len(), 6);
+    view.update(cx, |v, cx| v.cancel(2, cx));
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.lines()),
+        [
+            "List orders: Sending",
+            "Create order: 200 OK",
+            "Health check: Cancelled"
+        ]
+    );
+    click("cancel-all", cx);
+    assert_eq!(finished(&w, cx)[0], "List orders: Cancelled");
+    assert_eq!(received(&server).len(), 3);
+    let summary = cx.read_entity(&view, |v, _| v.summary_text());
+    assert_eq!(summary[0], "2 cancelled");
+    // Only the one that was answered is kept.
+    wait_for_history(&w, 1, cx);
+    assert_eq!(history_len(&w, cx), 1);
+}
+
+#[gpui::test]
+fn results_on_their_way_are_not_replaced(cx: &mut TestAppContext) {
+    let server = serve(all_but_health);
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
+    rows_when(&w, cx, |v| v.lines()[2] == "Health check: Sending");
+    let busy = results(&w, cx);
+    // Others sent meanwhile get a tab of their own.
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    assert_ne!(results(&w, cx), busy);
+    assert_eq!(
+        tab_names(&w, cx),
+        [".butter/together/1", ".butter/together/2"]
+    );
+    assert!(cx.read_entity(&busy, |v, _| v.is_sending()));
+}
+
+#[gpui::test]
+fn one_that_cannot_be_sent_says_why(cx: &mut TestAppContext) {
+    let server = serve(|head| {
+        Some(if head.starts_with("POST") {
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".to_vec()
+        } else {
+            json_reply("{}")
+        })
+    });
+    let f = fixture(cx);
+    let file = f.root.join("health.butter");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str("\n[body]\ntype = \"file\"\nfiles = [{ path = \"missing.bin\" }]\n");
+    fs::write(&file, text).unwrap();
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
+    let rows = finished(&w, cx);
+    assert_eq!(rows[1], "Create order: 500 Internal Server Error");
+    assert!(rows[2].starts_with("Health check: Not sent ("), "{rows:?}");
+    assert!(rows[2].contains("missing.bin"), "{rows:?}");
+    let view = results(&w, cx);
+    let summary = cx.read_entity(&view, |v, _| v.summary_text());
+    assert_eq!(summary[..2], ["1 error", "1 not sent"]);
+    assert_eq!(received(&server).len(), 2);
+}
+
+#[gpui::test]
+fn closing_the_results_leaves_the_requests_on_their_way(cx: &mut TestAppContext) {
+    let server = serve(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        Some(json_reply("{}"))
+    });
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
+    cx.run_until_parked();
+    assert!(results(&w, cx).read_with(cx, |v, _| v.is_sending()));
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert_eq!(tab_names(&w, cx), Vec::<String>::new());
+    wait_for_history(&w, 3, cx);
+    assert_eq!(history_len(&w, cx), 3);
+}
+
+#[gpui::test]
+fn the_results_have_names_for_screen_readers(cx: &mut TestAppContext) {
+    let server = serve(all_but_health);
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
+    rows_when(&w, cx, |v| v.summary_text() == ["2 of 3 finished"]);
+    let missing = unnamed("results", &a11y_tree(cx));
+    assert_eq!(missing, Vec::<String>::new());
 }
 
 #[gpui::test]
@@ -1256,7 +1437,7 @@ fn sending_several_asks_once_when_the_environment_wants_it(cx: &mut TestAppConte
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(received(&server), Vec::<String>::new());
-    assert!(responses(&w, cx).is_empty(), "no tab was opened");
+    assert_eq!(tab_names(&w, cx), Vec::<String>::new());
 
     focus_tree(&w, cx);
     cx.simulate_keystrokes("ctrl-enter");
@@ -1264,12 +1445,21 @@ fn sending_several_asks_once_when_the_environment_wants_it(cx: &mut TestAppConte
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
-    assert_eq!(responses(&w, cx).len(), 3);
+    assert_eq!(finished(&w, cx).len(), 3);
     assert_eq!(received(&server).len(), 3);
+
+    // Sending them again asks again.
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(finished(&w, cx).len(), 3);
+    assert_eq!(received(&server).len(), 6);
+    assert_eq!(tab_names(&w, cx), [".butter/together/1"]);
 }
 
 #[gpui::test]
-fn without_tabs_every_response_still_arrives(cx: &mut TestAppContext) {
+fn without_tabs_the_results_stay_to_come_back_to(cx: &mut TestAppContext) {
     let server = serve(|_| Some(json_reply("{}")));
     let f = fixture(cx);
     let (w, cx) = open_with_server(&f, server.port, cx);
@@ -1278,9 +1468,16 @@ fn without_tabs_every_response_still_arrives(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
     cx.run_until_parked();
-    let responses = responses(&w, cx);
-    assert_eq!(responses.len(), 3, "{responses:?}");
-    assert!(responses.iter().all(|(_, r)| r == "200 OK · 2 B"));
+    let rows = finished(&w, cx);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    // Open one of them, then go back.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown(&w, cx).is_some());
+    w.update_in(cx, |w, window, cx| {
+        w.with_editor(cx, |e, cx| e.go_back(window, cx));
+    });
+    assert_eq!(finished(&w, cx), rows);
 }
 
 #[gpui::test]
@@ -1299,6 +1496,6 @@ fn sending_several_asks_once_about_python_scripts(cx: &mut TestAppContext) {
     cx.simulate_click(refuse.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
-    assert_eq!(responses(&w, cx).len(), 3);
+    assert_eq!(finished(&w, cx).len(), 3);
     assert_eq!(received(&server).len(), 3);
 }

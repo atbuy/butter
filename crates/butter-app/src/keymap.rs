@@ -538,6 +538,11 @@ fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNext, Some(actions::RUNNER)),
         KeyBinding::new("home", SelectFirst, Some(actions::RUNNER)),
         KeyBinding::new("end", SelectLast, Some(actions::RUNNER)),
+        KeyBinding::new("up", SelectPrevious, Some(actions::TOGETHER)),
+        KeyBinding::new("down", SelectNext, Some(actions::TOGETHER)),
+        KeyBinding::new("home", SelectFirst, Some(actions::TOGETHER)),
+        KeyBinding::new("end", SelectLast, Some(actions::TOGETHER)),
+        KeyBinding::new("enter", ToggleFolder, Some(actions::TOGETHER)),
     ]
 }
 

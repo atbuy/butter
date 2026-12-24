@@ -15,7 +15,7 @@ use butter_core::model::Request;
 use butter_core::python;
 use butter_core::secrets::SecretStore;
 use butter_core::sending::{Memory, Report};
-use gpui::{AppContext as _, Context, EventEmitter};
+use gpui::{AppContext as _, Context, EventEmitter, Task};
 
 use crate::engine::{Job, Outcome, PythonRun, RunJob, Sent};
 
@@ -42,6 +42,8 @@ pub struct Session {
     history: Option<Store>,
     /// Whether new sends are kept; those kept already stay either way.
     recording: bool,
+    /// The reading of the history under way.
+    reading: Task<()>,
     /// The requests sent, newest first.
     sent: Vec<Summary>,
     /// The collection runs kept, newest first.
@@ -80,6 +82,7 @@ impl Session {
             local_error,
             history: None,
             recording: true,
+            reading: Task::ready(()),
             sent: Vec::new(),
             runs: Vec::new(),
             // Tests never reach this computer's keyring.
@@ -108,11 +111,13 @@ impl Session {
     /// Keeps sent requests in `store`, and reads the ones kept before.
     pub fn keep_history(&mut self, store: Store, cx: &mut Context<Self>) {
         self.history = Some(store.clone());
-        Self::reload_history(store, cx);
+        self.reload_history(store, cx);
     }
 
-    fn reload_history(store: Store, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+    /// Reads the history off the UI thread. A newer reading takes the place
+    /// of one under way, so an older list never replaces a newer one.
+    fn reload_history(&mut self, store: Store, cx: &mut Context<Self>) {
+        self.reading = cx.spawn(async move |this, cx| {
             let (list, runs) = cx
                 .background_spawn(async move { (store.list(), store.runs()) })
                 .await;
@@ -122,14 +127,13 @@ impl Session {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
     }
 
     /// Reads the history again, as after a run kept its sends.
     pub fn refresh_history(&mut self, cx: &mut Context<Self>) {
         if let Some(store) = self.history.clone() {
-            Self::reload_history(store, cx);
+            self.reload_history(store, cx);
         }
     }
 
@@ -187,12 +191,13 @@ impl Session {
         }
         let root = self.collection.root.clone();
         cx.spawn(async move |this, cx| {
-            let list = cx
+            let reader = store.clone();
+            let kept = cx
                 .background_spawn(async move {
                     let outcome = match &sent.outcome {
                         Outcome::Response(exchange) => Ok(exchange),
                         Outcome::NotSent(err) => Err(err),
-                        Outcome::NotPrepared(_) => return None,
+                        Outcome::NotPrepared(_) => return false,
                     };
                     let record = Record {
                         path: &path,
@@ -206,17 +211,14 @@ impl Session {
                     };
                     if let Err(err) = store.add(&record, &root) {
                         log::warn!("can't keep the request in the history: {err}");
-                        return None;
+                        return false;
                     }
-                    Some(store.list())
+                    true
                 })
                 .await;
-            if let Some(list) = list {
-                this.update(cx, |this, cx| {
-                    this.sent = list;
-                    cx.notify();
-                })
-                .ok();
+            if kept {
+                this.update(cx, |this, cx| this.reload_history(reader, cx))
+                    .ok();
             }
         })
         .detach();
@@ -245,6 +247,8 @@ impl Session {
         };
         self.sent.clear();
         self.runs.clear();
+        // What is being read is from before.
+        self.reading = Task::ready(());
         cx.notify();
         cx.background_spawn(async move {
             if let Err(err) = store.clear() {

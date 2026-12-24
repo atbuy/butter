@@ -135,9 +135,12 @@ impl ResponsePanel {
     }
 
     pub fn set_sending(&mut self, cx: &mut Context<Self>) {
-        self.state = State::Sending {
-            started: Instant::now(),
-        };
+        self.set_sending_since(Instant::now(), cx);
+    }
+
+    /// Shows a send that started earlier.
+    pub fn set_sending_since(&mut self, started: Instant, cx: &mut Context<Self>) {
+        self.state = State::Sending { started };
         // Count the time up while waiting.
         self.work = cx.spawn(async move |this, cx| {
             loop {
@@ -161,12 +164,15 @@ impl ResponsePanel {
 
     pub fn set_cancelled(&mut self, cx: &mut Context<Self>) {
         if let State::Sending { started } = self.state {
-            self.state = State::Cancelled {
-                after: started.elapsed(),
-            };
-            self.work = Task::ready(());
-            cx.notify();
+            self.set_cancelled_after(started.elapsed(), cx);
         }
+    }
+
+    /// Shows a send cancelled after this long.
+    pub fn set_cancelled_after(&mut self, after: Duration, cx: &mut Context<Self>) {
+        self.state = State::Cancelled { after };
+        self.work = Task::ready(());
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -1631,7 +1637,7 @@ fn remove_old_pages(folder: &std::path::Path) {
 }
 
 /// `200 OK`, or `200` in HTTP/2, which has no reason phrases.
-fn status_text(status: u16, reason: &str) -> String {
+pub(crate) fn status_text(status: u16, reason: &str) -> String {
     if reason.is_empty() {
         status.to_string()
     } else {

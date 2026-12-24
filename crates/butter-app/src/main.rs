@@ -51,6 +51,7 @@ mod settings_view;
 mod sidebar;
 mod theme;
 mod toast;
+mod together_view;
 mod ui;
 mod var_input;
 mod var_scope;

@@ -37,6 +37,10 @@ pub const LOGO: &[u8] = include_bytes!("../assets/logo.svg");
 const FILES: &[(&str, &[u8])] = &[
     ("logo.svg", LOGO),
     (
+        "icons/chart-gantt.svg",
+        include_bytes!("../assets/icons/chart-gantt.svg"),
+    ),
+    (
         "icons/git-branch.svg",
         include_bytes!("../assets/icons/git-branch.svg"),
     ),
@@ -209,6 +213,23 @@ mod tests {
             assert!(
                 bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml"),
                 "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_icon_file_is_served() {
+        use std::path::Path;
+
+        let icons = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons");
+        for file in std::fs::read_dir(icons).unwrap() {
+            let name = file.unwrap().file_name();
+            let path = format!("icons/{}", name.to_str().unwrap());
+            // Their licence is there too.
+            let icon = Path::new(&path).extension().is_some_and(|e| e == "svg");
+            assert!(
+                !icon || FILES.iter().any(|(name, _)| *name == path),
+                "{path}"
             );
         }
     }

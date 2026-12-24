@@ -184,6 +184,8 @@ pub const RESPONSE_TEXT: &str = "ResponseText";
 pub const GIT_PANEL: &str = "GitPanel";
 /// The key context of the collection runner.
 pub const RUNNER: &str = "Runner";
+/// The key context of the results of requests sent together.
+pub const TOGETHER: &str = "Together";
 
 /// Binds the shortcuts, the user's own once read (see [`crate::keymap`]),
 /// and handles the commands that work without a window.

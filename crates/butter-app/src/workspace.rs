@@ -45,6 +45,7 @@ use crate::settings::{Appearance, Settings};
 use crate::settings_dialog::{Change, Section, SettingsDialog, SettingsDialogEvent};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
+use crate::together_view::TogetherView;
 use crate::ui::{self, Inactive as _};
 use crate::vim_mode;
 
@@ -609,7 +610,7 @@ impl Workspace {
             }
             SidebarEvent::SendTogether(paths) => {
                 self.with_editor(cx, |editor, cx| {
-                    editor.request_send_together(paths.clone(), window, cx);
+                    editor.request_send_together(paths.clone(), None, window, cx);
                 });
             }
             SidebarEvent::GitHistory(path) => self.git_history(Some(path.clone()), window, cx),
@@ -849,8 +850,15 @@ impl Workspace {
         }
     }
 
-    /// Sends the shown request, wherever the focus is.
+    /// Sends the shown request, or the requests whose results are shown,
+    /// wherever the focus is.
     fn on_send(&mut self, _: &SendRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::Collection(open) = &self.screen
+            && let Some(view) = open.editor.read(cx).active_results().cloned()
+        {
+            view.update(cx, TogetherView::send_again);
+            return;
+        }
         if let Screen::Collection(open) = &self.screen
             && let Some(view) = open.editor.read(cx).active_view().cloned()
         {

@@ -42,6 +42,7 @@ use crate::settings_view::{
 };
 use crate::sidebar::method_label;
 use crate::theme;
+use crate::together_view::{TogetherEvent, TogetherView};
 use crate::ui;
 use crate::var_scope::{CollectionVars, VarScope};
 
@@ -70,6 +71,7 @@ pub enum TabView {
     Git(Entity<GitHistoryView>),
     GitPanel(Entity<GitPanel>),
     Runner(Entity<RunnerView>),
+    Together(Entity<TogetherView>),
 }
 
 impl TabView {
@@ -83,6 +85,7 @@ impl TabView {
             TabView::Git(view) => git_history::tab_path(view.read(cx).request_path()),
             TabView::GitPanel(_) => PathBuf::from(git_panel::TAB_PATH),
             TabView::Runner(view) => view.read(cx).path(),
+            TabView::Together(view) => view.read(cx).path(),
         }
     }
 
@@ -94,7 +97,10 @@ impl TabView {
                 let view = view.read(cx);
                 (!view.is_collection()).then(|| view.dir().to_owned())
             }
-            TabView::History(_) | TabView::GitPanel(_) | TabView::Runner(_) => None,
+            TabView::History(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_)
+            | TabView::Together(_) => None,
             TabView::Git(view) => Some(view.read(cx).request_path().to_owned()),
         }
     }
@@ -107,6 +113,7 @@ impl TabView {
             TabView::Git(view) => view.read(cx).name().to_owned(),
             TabView::GitPanel(_) => "Git".to_owned(),
             TabView::Runner(view) => format!("Run · {}", view.read(cx).name()),
+            TabView::Together(view) => view.read(cx).name(),
         }
     }
 
@@ -123,9 +130,11 @@ impl TabView {
                     view.read(cx).name()
                 )
             }
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {
-                String::new()
-            }
+            TabView::History(_)
+            | TabView::Git(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_)
+            | TabView::Together(_) => String::new(),
         }
     }
 
@@ -133,23 +142,33 @@ impl TabView {
         match self {
             TabView::Request(view) => view.read(cx).is_dirty(),
             TabView::Settings(view) => view.read(cx).is_dirty(),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {
-                false
-            }
+            TabView::History(_)
+            | TabView::Git(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_)
+            | TabView::Together(_) => false,
         }
     }
 
-    pub fn is_sending(&self, cx: &App) -> bool {
-        matches!(self, TabView::Request(view) if view.read(cx).is_sending())
+    /// Whether it stays open out of sight when there are no tabs: with
+    /// unsaved edits, a request on its way, or results to come back to.
+    fn stays(&self, cx: &App) -> bool {
+        match self {
+            TabView::Request(view) => view.read(cx).is_dirty() || view.read(cx).is_sending(),
+            TabView::Together(_) => true,
+            view => view.is_dirty(cx),
+        }
     }
 
     pub fn save(&self, cx: &mut App) -> Task<bool> {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::save),
             TabView::Settings(view) => view.update(cx, SettingsView::save),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {
-                Task::ready(true)
-            }
+            TabView::History(_)
+            | TabView::Git(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_)
+            | TabView::Together(_) => Task::ready(true),
         }
     }
 
@@ -157,7 +176,11 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.revert(window, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.revert(window, cx)),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {}
+            TabView::History(_)
+            | TabView::Git(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_)
+            | TabView::Together(_) => {}
         }
     }
 
@@ -165,7 +188,11 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, |view, cx| view.set_path(path, cx)),
             TabView::Settings(view) => view.update(cx, |view, cx| view.set_path(&path, cx)),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {}
+            TabView::History(_)
+            | TabView::Git(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_)
+            | TabView::Together(_) => {}
         }
     }
 
@@ -177,7 +204,11 @@ impl TabView {
             TabView::Settings(view) => {
                 view.update(cx, |view, cx| view.set_collection_vars(vars, cx));
             }
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {}
+            TabView::History(_)
+            | TabView::Git(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_)
+            | TabView::Together(_) => {}
         }
     }
 
@@ -185,7 +216,11 @@ impl TabView {
         match self {
             TabView::Request(view) => view.update(cx, RequestView::set_missing),
             TabView::Settings(view) => view.update(cx, SettingsView::set_missing),
-            TabView::History(_) | TabView::Git(_) | TabView::GitPanel(_) | TabView::Runner(_) => {}
+            TabView::History(_)
+            | TabView::Git(_)
+            | TabView::GitPanel(_)
+            | TabView::Runner(_)
+            | TabView::Together(_) => {}
         }
     }
 
@@ -197,6 +232,7 @@ impl TabView {
             TabView::Git(view) => view.clone().into_any_element(),
             TabView::GitPanel(view) => view.clone().into_any_element(),
             TabView::Runner(view) => view.clone().into_any_element(),
+            TabView::Together(view) => view.clone().into_any_element(),
         }
     }
 }
@@ -332,7 +368,8 @@ impl Editor {
             | TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
-            | TabView::Runner(_) => None,
+            | TabView::Runner(_)
+            | TabView::Together(_) => None,
         }
     }
 
@@ -344,7 +381,8 @@ impl Editor {
             | TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
-            | TabView::Runner(_) => None,
+            | TabView::Runner(_)
+            | TabView::Together(_) => None,
         }
     }
 
@@ -464,10 +502,12 @@ impl Editor {
 
     /// Sends the requests at `paths` together, first asking when the chosen
     /// environment wants that or they have Python scripts not allowed yet:
-    /// one question for all of them.
+    /// one question for all of them. The results show in `tab`, when they
+    /// are sent again from there.
     pub fn request_send_together(
         &mut self,
         paths: Vec<PathBuf>,
+        tab: Option<Entity<TogetherView>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -484,14 +524,14 @@ impl Editor {
         {
             crate::python_prompt::ask(&self.session, window, cx, move |window, cx| {
                 this.update(cx, |this, cx| {
-                    this.request_send_together(paths.clone(), window, cx);
+                    this.request_send_together(paths.clone(), tab.clone(), window, cx);
                 })
                 .ok();
             });
             return;
         }
         let Some(environment) = session.environment().filter(|e| session.confirms(e)) else {
-            self.send_together(&paths, window, cx);
+            self.send_together(&paths, tab.as_ref(), window, cx);
             return;
         };
         let title = format!(
@@ -513,7 +553,7 @@ impl Editor {
             })
             .collect();
         ui::open_alert_dialog(window, cx, move |alert, _, cx| {
-            let (this, paths) = (this.clone(), paths.clone());
+            let (this, paths, tab) = (this.clone(), paths.clone(), tab.clone());
             alert
                 .title(title.clone())
                 .description(
@@ -534,8 +574,10 @@ impl Editor {
                 .width(ui::dialog::FORM)
                 .footer(ui::dialog::buttons(ui::dialog::ok("Send"), cx))
                 .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.send_together(&paths, window, cx))
-                        .ok();
+                    this.update(cx, |this, cx| {
+                        this.send_together(&paths, tab.as_ref(), window, cx);
+                    })
+                    .ok();
                     true
                 })
         });
@@ -552,30 +594,84 @@ impl Editor {
         }
     }
 
-    /// Sends the requests at `paths` together, each in its tab, which opens
-    /// when it isn't yet. The tab shown stays when it is one of them.
-    fn send_together(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        let mut views = Vec::new();
-        for path in paths {
-            if let Some(ix) = self.position(path, cx) {
-                self.tabs[ix].preview = false;
-            } else if let Some((view, subscription)) = self.new_request_view(path, window, cx) {
-                self.tabs.push(OpenTab {
-                    view: TabView::Request(view),
-                    preview: false,
-                    _subscription: subscription,
-                });
-            }
-            views.extend(self.request_view(path, cx).cloned());
+    /// Sends the requests at `paths` together and shows the results: in
+    /// `tab` when they are sent again from there, or else in a results tab
+    /// that isn't busy, or a new one.
+    fn send_together(
+        &mut self,
+        paths: &[PathBuf],
+        tab: Option<&Entity<TogetherView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let requests: Vec<_> = paths
+            .iter()
+            .filter_map(|path| Some((path.clone(), self.request_as_edited(path, cx)?)))
+            .collect();
+        if requests.is_empty() {
+            return;
         }
-        RequestView::send_together(&views, cx);
-        let shown = self.active_path(cx).filter(|path| paths.contains(path));
-        if let Some(ix) = shown
-            .as_ref()
-            .or(paths.first())
-            .and_then(|path| self.position(path, cx))
+        let free = self
+            .tabs
+            .iter()
+            .filter_map(|t| match &t.view {
+                TabView::Together(view) if !view.read(cx).is_sending() => Some(view),
+                _ => None,
+            })
+            .max_by_key(|view| tab == Some(view))
+            .cloned();
+        let view = free.unwrap_or_else(|| self.new_results(window, cx));
+        view.update(cx, |view, cx| view.send(requests, cx));
+        if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|t| t.view == TabView::Together(view.clone()))
         {
             self.activate(ix, true, cx);
+            window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
+        }
+    }
+
+    /// A results tab next to the active one.
+    fn new_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TogetherView> {
+        let last = self.tabs.iter().filter_map(|t| match &t.view {
+            TabView::Together(view) => Some(view.read(cx).number()),
+            _ => None,
+        });
+        let number = last.max().unwrap_or(0) + 1;
+        let session = self.session.clone();
+        let view = cx.new(|cx| TogetherView::new(session, number, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
+                TogetherEvent::Open(path) if this.can_open(path, cx) => {
+                    this.open(path, true, window, cx);
+                }
+                TogetherEvent::Open(_) => cx.emit(EditorEvent::Notice(
+                    "This request is no longer in the collection.".to_owned(),
+                )),
+                TogetherEvent::SendAgain(paths) => {
+                    this.request_send_together(paths.clone(), Some(view.clone()), window, cx);
+                }
+                TogetherEvent::GoTo(spot) => this.go_to(spot, window, cx),
+                TogetherEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
+            });
+        let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
+        self.tabs.insert(
+            ix,
+            OpenTab {
+                view: TabView::Together(view.clone()),
+                preview: false,
+                _subscription: subscription,
+            },
+        );
+        view
+    }
+
+    /// The results shown, if results are.
+    pub fn active_results(&self) -> Option<&Entity<TogetherView>> {
+        match self.active_tab()? {
+            TabView::Together(view) => Some(view),
+            _ => None,
         }
     }
 
@@ -857,15 +953,13 @@ impl Editor {
         self.active_tab().and_then(|t| t.tree_path(cx))
     }
 
-    /// Without tabs, only the request shown, those with unsaved edits and
-    /// those being sent stay open.
+    /// Without tabs, only what is shown stays open, and what can't be lost.
     fn drop_hidden_clean(&mut self, cx: &App) {
         let Some(active) = self.active else {
             return;
         };
         let shown = self.tabs[active].view.clone();
-        self.tabs
-            .retain(|t| t.view == shown || t.view.is_dirty(cx) || t.view.is_sending(cx));
+        self.tabs.retain(|t| t.view == shown || t.view.stays(cx));
         self.active = self.tabs.iter().position(|t| t.view == shown);
     }
 
@@ -1032,7 +1126,7 @@ impl Editor {
                         None => false,
                     }
                 }
-                TabView::History(_) => true,
+                TabView::History(_) | TabView::Together(_) => true,
                 TabView::Git(view) => matches!(
                     self.collection.find(view.read(cx).request_path()),
                     Some(Node::Request(_))
@@ -1076,6 +1170,9 @@ impl Editor {
                 && let Some(path) = remap(view.read(cx).request_path())
             {
                 view.update(cx, |view, cx| view.set_request_path(path, cx));
+            }
+            if let TabView::Together(view) = &tab.view {
+                view.update(cx, |view, _| view.moved(old, new));
             }
             if let TabView::Runner(view) = &tab.view
                 && view.read(cx).past_id().is_none()
@@ -1275,6 +1372,7 @@ impl Editor {
             TabView::Git(_) => tab_icon("icons/git-commit-horizontal.svg", colors.text_secondary),
             TabView::GitPanel(_) => tab_icon("icons/git-branch.svg", colors.text_secondary),
             TabView::Runner(_) => tab_icon("icons/play.svg", colors.text_secondary),
+            TabView::Together(_) => tab_icon("icons/chart-gantt.svg", colors.text_secondary),
         };
         let group: gpui::SharedString = format!("tab-{ix}").into();
         let element = h_flex()
