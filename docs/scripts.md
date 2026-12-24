@@ -1,0 +1,93 @@
+# Scripts and tests
+
+## Checks without code
+
+An assertion compares part of the response with what you expect. Add them on a request's Tests tab, or in its file:
+
+```toml
+assertions = [
+  { check = "res.status", expect = "eq 200" },
+  { check = "res.body.orders", expect = "length 3" },
+]
+```
+
+A request can also keep part of its response in a variable, such as a token for the requests that follow:
+
+```toml
+captures = [
+  { name = "token", from = "res.body.token" },
+]
+```
+
+## Scripts
+
+Scripts are JavaScript or Python, with the same API in both. They run before the request, after the response or as tests, and can belong to the collection, a folder or a single request.
+
+In a `.butter` collection they are files beside the request:
+
+| File                   | When it runs                 |
+|------------------------|------------------------------|
+| `create-order.pre.js`  | Before the request is sent   |
+| `create-order.post.js` | After the response           |
+| `create-order.test.js` | After the response, as tests |
+
+Python scripts end in `.py` instead. For example, `create-order.pre.js`:
+
+```js
+req.setHeader("X-Request-Id", vars.interpolate("{{$guid}}"));
+```
+
+`create-order.test.js`:
+
+```js
+test("creates an open order", () => {
+  expect(res.status).to.equal(201);
+  expect(res.body.status).to.equal("open");
+});
+
+test("charges for every item", () => {
+  const { quantity, total } = res.body;
+  expect(total).to.equal(quantity * 24.5);
+});
+```
+
+The same tests in Python, `create-order.test.py`:
+
+```python
+@test("creates an open order")
+def _():
+    assert res.status == 201
+    assert res.body["status"] == "open"
+
+@test("charges for every item")
+def _():
+    assert res.body["total"] == res.body["quantity"] * 24.5
+```
+
+`expect` works in Python too: `expect(res.status).to.equal(201)`.
+
+## Python
+
+Python scripts can run in Butter's own environment, the project's `.venv`, the system's Python, a pyenv version, a conda environment or any interpreter you pick. They aren't sandboxed, so Butter asks before it runs a collection's Python scripts for the first time.
+
+## Help while you type
+
+The editors complete and explain Butter's API and your variables. For everything else they use a language server you already have, such as Pyright, python-lsp-server or typescript-language-server. Butter never downloads one.
+
+## The collection runner
+
+Press `Ctrl+Shift+Enter`, or choose **Run** in a folder's menu, to run requests in the sidebar's order with their scripts and tests. You can:
+
+- repeat the run, wait between requests, or send several at once
+- stop at the first failure
+- run once for each row of a CSV or JSON file, whose values fill `{{placeholders}}`
+- open any result for its response, tests and logs
+- run only the requests that failed again
+
+To run the same tests from a terminal or a CI job, see [running tests in CI](ci.md).
+
+## Sending several requests at once
+
+Select requests in the sidebar with `Ctrl` or `Shift` and a click, or with `Shift+Down`, then press `Ctrl+Enter`. They are sent at the same time, and one tab shows each request's status, time and size, with bars that show what overlapped and what was slowest. Select a row for its response.
+
+`Ctrl+Alt+Enter` sends the current request several times at once.

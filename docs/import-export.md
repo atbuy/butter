@@ -1,0 +1,55 @@
+# Import, export and convert
+
+## Import
+
+Choose **Import…** on the start screen or press `Ctrl+Alt+I`. From the command line:
+
+```sh
+butter import openapi.yaml --into shop-api
+butter import capture.har --into shop-api --host api.example.com
+```
+
+Butter reads:
+
+- OpenAPI 3.0 and 3.1, and Swagger 2.0 descriptions
+- cURL commands, which you can also paste into the URL field
+- HAR files
+- collections, environments and workspaces exported from other API clients
+
+It reports anything it couldn't convert, and `butter import` then exits with an error. Add `--dry-run` to see what would be imported without writing anything.
+
+Import a newer version of an API description into the same collection to add its new operations and keep your edits.
+
+## Export
+
+```sh
+butter export shop-api --to openapi --out shop.yaml
+```
+
+A collection, or one folder of it, exports to:
+
+| `--to`           | What you get                                      |
+|------------------|---------------------------------------------------|
+| `openapi`        | An OpenAPI 3.1 description                        |
+| `collection`     | A collection file, format 2.1                     |
+| `workspace`      | A workspace export, version 5                     |
+| `bru`            | A folder of `.bru` files                          |
+| `opencollection` | A folder of [OpenCollection](https://www.opencollection.com) files |
+
+Secret values are left out unless you add `--include-secrets`.
+
+## Copy as code
+
+A request can be copied as cURL, HTTPie, JavaScript `fetch` or Python code from the copy button beside Send. `butter run --print` does the same from the command line.
+
+## File formats
+
+Butter stores a collection as `.butter` files, `.bru` files or OpenCollection YAML. It edits each format in place and changes only the lines you changed.
+
+To move a collection to another of these formats:
+
+```sh
+butter convert shop-api --to butter --dry-run
+```
+
+This lists anything that can't go across. Run it again without `--dry-run` to convert.

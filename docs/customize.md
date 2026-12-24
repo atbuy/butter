@@ -1,0 +1,31 @@
+# Themes, shortcuts and history
+
+## Themes
+
+Butter comes with four themes, Butter, Slate, Sage and Plum, each in light and dark. Choose one in Settings (`Ctrl+,`).
+
+To add your own, put a JSON file in `~/.config/butter/themes`. It needs only the colours you want to change; the rest come from the Butter theme. The [built-in themes](../crates/butter-app/assets/themes) show every colour's name.
+
+## Shortcuts
+
+Change any shortcut in Settings by pressing the new keys. These are some of the defaults:
+
+| Keys               | What they do                        |
+|--------------------|-------------------------------------|
+| `Ctrl+Enter`       | Send the request                    |
+| `Ctrl+S`           | Save                                |
+| `Ctrl+N`           | New request                         |
+| `Ctrl+L`           | Go to the URL                       |
+| `Ctrl+E`           | Choose an environment               |
+| `Ctrl+H`           | Show the history or the requests    |
+| `Ctrl+B`           | Show or hide the sidebar            |
+| `Ctrl+Shift+G`     | Open the Git panel                  |
+| `Ctrl+Shift+Enter` | Run the collection                  |
+
+Settings also has Vim keys for the editors, and lets you choose between tabs, a preview tab or no tabs.
+
+## History
+
+Every request you send is kept on your computer with its response, grouped by day and searchable. Open an entry to see what came back, or restore it into the request's editor. A collection run is kept as one entry.
+
+Secret values are masked before anything is written. You can switch history off in Settings.
