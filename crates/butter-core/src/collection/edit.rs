@@ -22,10 +22,16 @@ use crate::butter;
 use crate::model::{Auth, Defaults, Method, Request};
 use crate::secrets::LOCAL_DIR;
 
-/// The kinds of script files that sit next to a request file and belong to
-/// it, as in `get-user.pre.js`.
-const SIDECARS: [&str; 6] = [
-    "pre.js", "post.js", "test.js", "pre.py", "post.py", "test.py",
+/// The files that sit next to a request file and belong to it: its scripts,
+/// as in `get-user.pre.js`, and its examples.
+const SIDECARS: [&str; 7] = [
+    "pre.js",
+    "post.js",
+    "test.js",
+    "pre.py",
+    "post.py",
+    "test.py",
+    super::examples::SUFFIX,
 ];
 
 /// Why a change to the tree couldn't be made.

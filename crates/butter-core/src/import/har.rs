@@ -499,13 +499,13 @@ fn by_host(kept: Vec<(String, Request)>) -> Vec<Item> {
                 items: kept
                     .iter()
                     .filter(|(h, _)| h == host)
-                    .map(|(_, r)| Item::Request(Box::new(r.clone())))
+                    .map(|(_, r)| Item::Request(Box::new(r.clone()), Vec::new()))
                     .collect(),
             })
             .collect()
     } else {
         kept.into_iter()
-            .map(|(_, r)| Item::Request(Box::new(r)))
+            .map(|(_, r)| Item::Request(Box::new(r), Vec::new()))
             .collect()
     }
 }

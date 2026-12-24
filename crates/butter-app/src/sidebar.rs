@@ -1821,12 +1821,19 @@ fn attribute_problems(collection: &Collection) -> Problems {
     problems
 }
 
-/// The request a script file such as `get-user.pre.js` belongs to.
+/// The request a file beside it belongs to: a script, such as
+/// `get-user.pre.js`, or its examples.
 fn script_owner(path: &Path, ext: &str) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let (stem, rest) = name.split_once('.')?;
     let known = [
-        "pre.js", "post.js", "test.js", "pre.py", "post.py", "test.py",
+        "pre.js",
+        "post.js",
+        "test.js",
+        "pre.py",
+        "post.py",
+        "test.py",
+        "examples.toml",
     ];
     known
         .contains(&rest)
@@ -1970,6 +1977,10 @@ mod tests {
     fn scripts_belong_to_their_request() {
         assert_eq!(
             script_owner(Path::new("a/get-user.pre.js"), "butter"),
+            Some(PathBuf::from("a/get-user.butter"))
+        );
+        assert_eq!(
+            script_owner(Path::new("a/get-user.examples.toml"), "butter"),
             Some(PathBuf::from("a/get-user.butter"))
         );
         assert_eq!(script_owner(Path::new("a/notes.txt"), "butter"), None);

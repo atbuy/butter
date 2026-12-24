@@ -90,7 +90,7 @@ fn an_openapi_description_reads_back_with_every_request() {
         names(orders),
         ["Mark as shipped", "List orders", "Create order"]
     );
-    let Item::Request(login) = &folder(&back.items, "Authentication")[0] else {
+    let Item::Request(login, _) = &folder(&back.items, "Authentication")[0] else {
         panic!()
     };
     assert_eq!(login.method, Some(Method::Post));
@@ -103,7 +103,7 @@ fn an_openapi_description_reads_back_with_every_request() {
             KeyValue::new("password", "{{password}}"),
         ])
     );
-    let Item::Request(create) = &orders[2] else {
+    let Item::Request(create, _) = &orders[2] else {
         panic!()
     };
     assert!(matches!(&create.body, Body::Json(t) if t.contains("\"sku\": \"TPS-001\"")));
@@ -202,7 +202,7 @@ fn a_collection_file_reads_back_with_inherited_headers_in_each_request() {
         ]
     );
     let orders = folder(&back.items, "Orders");
-    let Item::Request(list) = &orders[1] else {
+    let Item::Request(list, _) = &orders[1] else {
         panic!()
     };
     assert_eq!(list.url, "{{baseUrl}}/orders?status=open");
@@ -224,7 +224,7 @@ fn a_collection_file_reads_back_with_inherited_headers_in_each_request() {
         ]
     );
     assert_eq!(list.auth, Auth::Inherit);
-    let Item::Request(shipped) = &folder(orders, "fulfilment")[0] else {
+    let Item::Request(shipped, _) = &folder(orders, "fulfilment")[0] else {
         panic!()
     };
     let Body::Multipart(parts) = &shipped.body else {
@@ -335,7 +335,7 @@ fn a_workspace_export_reads_back_with_its_environments() {
     assert!(matches!(defaults.auth, Auth::Basic { .. }));
     assert_eq!(names(items), ["Authentication", "Orders", "Health check"]);
     let orders = folder(items, "Orders");
-    let Item::Request(list) = &orders[1] else {
+    let Item::Request(list, _) = &orders[1] else {
         panic!()
     };
     assert_eq!(list.url, "{{baseUrl}}/orders?status=open");
@@ -409,7 +409,7 @@ fn a_folder_goes_out_with_what_it_inherits() {
         names(&back.items),
         ["fulfilment", "List orders", "Create order"]
     );
-    let Item::Request(create) = &back.items[2] else {
+    let Item::Request(create, _) = &back.items[2] else {
         panic!()
     };
     assert_eq!(

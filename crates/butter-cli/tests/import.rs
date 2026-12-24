@@ -434,7 +434,7 @@ fn an_api_description_and_then_a_newer_one() {
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         json["update"],
-        serde_json::json!({ "added": 1, "unchanged": 8, "review": 0 })
+        serde_json::json!({ "added": 1, "unchanged": 8, "review": 0, "examples": 0 })
     );
     assert_eq!(json["written"], serde_json::json!(["ping"]));
     assert!(dir.path().join("shop-api/ping/ping.butter").is_file());

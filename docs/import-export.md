@@ -20,6 +20,10 @@ It reports anything it couldn't convert, and `butter import` then exits with an 
 
 Import a newer version of an API description into the same collection to add its new operations and keep your edits.
 
+### Examples
+
+Example responses come along. From an API description, each response of an operation becomes an example of its request. When the description gives no example body, Butter makes one from the schema and says so in the example's description. A newer version adds examples for responses that had none and leaves yours alone.
+
 ## Export
 
 ```sh
@@ -38,6 +42,8 @@ A collection, or one folder of it, exports to:
 
 Secret values are left out unless you add `--include-secrets`.
 
+Examples are exported to every format except `workspace`, which has no place for them.
+
 ## Copy as code
 
 A request can be copied as cURL, HTTPie, JavaScript `fetch` or Python code from the copy button beside Send. `butter run --print` does the same from the command line.
@@ -53,3 +59,5 @@ butter convert shop-api --to butter --dry-run
 ```
 
 This lists anything that can't go across. Run it again without `--dry-run` to convert.
+
+Examples are kept where each format has a place for them: in `example` blocks of a `.bru` file, in the `examples` list of an OpenCollection file, and in a file beside the request in Butter's own format, such as `create-order.examples.toml` beside `create-order.butter`.

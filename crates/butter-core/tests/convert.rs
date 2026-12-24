@@ -252,14 +252,14 @@ fn what_doesnt_carry_over_is_reported() {
     .unwrap();
     let health = root.join("health.bru");
     let mut text = fs::read_to_string(&health).unwrap();
-    text.push_str("\nauth:bearer {\n  token: old\n}\n\nexample {\n  name: Fine\n}\n");
+    text.push_str("\nauth:bearer {\n  token: old\n}\n\nlater {\n  name: Fine\n}\n");
     fs::write(&health, text).unwrap();
     let collection = Collection::open(&root).unwrap();
     let report = collection.convert(Format::Butter, None).unwrap().report;
     assert_eq!(
         notes(&report),
         [
-            r#"not imported: Blocks Butter doesn't read aren't carried over: example. ["health.bru"]"#,
+            r#"not imported: Blocks Butter doesn't read aren't carried over: later. ["health.bru"]"#,
             "left out: Settings in bruno.json that Butter doesn't use are left out: presets, scripts. []",
             r#"left out: Settings that aren't used, for another body or auth than the one chosen, are left out: auth:bearer. ["health.bru"]"#,
         ]
@@ -290,6 +290,24 @@ fn what_bru_cant_hold_is_reported() {
         .apply(&MemoryStore::new(), &MemoryStore::new())
         .unwrap();
     assert!(root.join("health.pre.py").is_file());
+}
+
+#[test]
+fn tags_carry_over_without_a_note() {
+    for to in [Format::Bru, Format::OpenCollection] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = copy_fixture("shop-butter", dir.path());
+        let health = root.join("health.butter");
+        let text = fs::read_to_string(&health).unwrap();
+        fs::write(&health, format!("tags = [\"smoke\", \"fast\"]\n{text}")).unwrap();
+        let collection = Collection::open(&root).unwrap();
+        let report = collection.convert(to, None).unwrap().report;
+        assert!(report.is_complete(), "{:?}", notes(&report));
+        let (before, after) = convert_in_place(&root, to);
+        assert_eq!(before, after);
+        let tagged = |c: &Contents| c.requests.iter().any(|(_, r)| r.tags == ["smoke", "fast"]);
+        assert!(tagged(&after));
+    }
 }
 
 #[test]

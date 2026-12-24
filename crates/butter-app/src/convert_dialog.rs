@@ -622,7 +622,7 @@ mod tests {
         let (f, cx) = form("shop", cx);
         let health = f.root.join("health.bru");
         let text = std::fs::read_to_string(&health).unwrap();
-        std::fs::write(&health, format!("{text}\nexample {{\n  name: Fine\n}}\n")).unwrap();
+        std::fs::write(&health, format!("{text}\nlater {{\n  name: Fine\n}}\n")).unwrap();
         cx.update(|_, cx| {
             f.form.update(cx, ConvertForm::work_out);
         });

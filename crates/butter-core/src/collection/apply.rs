@@ -55,7 +55,7 @@ impl RequestFile {
 
 // ----- .bru -----
 
-/// The order Bruno writes blocks in, used to place a block a file doesn't
+/// The order `.bru` files usually have their blocks in, used to place a block a file doesn't
 /// have yet. `auth:` blocks share one place.
 const BRU_ORDER: &[&str] = &[
     "meta",
@@ -85,6 +85,10 @@ const BRU_ORDER: &[&str] = &[
 ];
 
 fn bru_rank(name: &str) -> usize {
+    if name.is_empty() {
+        // The loose lines at the top of an example's request.
+        return 0;
+    }
     if super::bru_map::METHOD_BLOCKS.contains(&name) {
         return 1;
     }
@@ -94,7 +98,7 @@ fn bru_rank(name: &str) -> usize {
         .unwrap_or(BRU_ORDER.len())
 }
 
-/// Adds a block where Bruno would put it: before the first block that
+/// Adds a block in its usual place: before the first block that
 /// comes after it.
 pub(super) fn insert_bru_block(doc: &mut Document, block: Block) {
     let rank = bru_rank(block.name());
@@ -223,7 +227,7 @@ fn bru(doc: &mut Document, old: &Request, new: &Request) {
     }
 }
 
-fn body_mode(body: &Body) -> &str {
+pub(super) fn body_mode(body: &Body) -> &str {
     match body {
         Body::None => "none",
         Body::Json(_) => "json",
@@ -257,7 +261,7 @@ pub(super) fn auth_mode(auth: &Auth) -> &str {
 /// The body's own block. Blocks of other body types stay in the file, as
 /// they do when the body type is switched in other tools, so switching back
 /// finds them again.
-fn bru_body(doc: &mut Document, body: &Body) {
+pub(super) fn bru_body(doc: &mut Document, body: &Body) {
     match body {
         Body::None | Body::Unknown(_) => {}
         Body::Json(text) => sync_text(doc, "body:json", text),
@@ -543,7 +547,7 @@ pub(super) fn copy_parts(doc: &mut DocumentMut, canonical: &DocumentMut, parts: 
 
 /// Keeps what is around a replaced item: the comments and blank lines
 /// before it, and where a table sits in the file.
-fn keep_place(existing: &Item, replacement: &mut Item) {
+pub(super) fn keep_place(existing: &Item, replacement: &mut Item) {
     match (existing, replacement) {
         (Item::Table(old), Item::Table(new)) => {
             *new.decor_mut() = old.decor().clone();

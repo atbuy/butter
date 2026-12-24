@@ -249,6 +249,138 @@ pub struct Request {
     pub settings: Vec<KeyValue>,
 }
 
+/// A named response kept with a request, and the request that gives it.
+/// Kept to show what an API answers; sending never changes it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Example {
+    pub name: String,
+    pub description: Option<String>,
+    pub request: ExampleRequest,
+    pub response: ExampleResponse,
+}
+
+impl ExampleRequest {
+    /// The parts of a request that an example of it keeps.
+    pub fn of(request: &Request) -> Self {
+        Self {
+            method: request.method,
+            url: request.url.clone(),
+            query: request.query.clone(),
+            path_params: request.path_params.clone(),
+            headers: request.headers.clone(),
+            body: request.body.clone(),
+        }
+    }
+}
+
+/// The request of an [`Example`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExampleRequest {
+    pub method: Option<Method>,
+    pub url: String,
+    pub query: Vec<KeyValue>,
+    pub path_params: Vec<KeyValue>,
+    pub headers: Vec<KeyValue>,
+    pub body: Body,
+}
+
+/// The response of an [`Example`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExampleResponse {
+    pub status: Option<u16>,
+    /// The text after the status, such as `Not Found`.
+    pub reason: String,
+    pub headers: Vec<KeyValue>,
+    pub content: ContentKind,
+    /// The body as text; Base64 when `content` is binary.
+    pub body: String,
+}
+
+impl ExampleResponse {
+    /// The media type its headers give, or the usual one for its body.
+    pub fn media(&self) -> &str {
+        self.headers
+            .iter()
+            .find(|h| h.enabled && h.name.eq_ignore_ascii_case("content-type"))
+            .map(|h| h.value.split(';').next().unwrap_or_default().trim())
+            .filter(|media| !media.is_empty())
+            .unwrap_or_else(|| self.content.media())
+    }
+}
+
+/// What the body of an example's response is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ContentKind {
+    Json,
+    #[default]
+    Text,
+    Xml,
+    Html,
+    /// Bytes, kept as Base64.
+    Binary,
+    /// A kind this version of Butter doesn't know. Kept so it isn't lost.
+    Other(String),
+}
+
+impl ContentKind {
+    /// The name every file format has for it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            ContentKind::Json => "json",
+            ContentKind::Text => "text",
+            ContentKind::Xml => "xml",
+            ContentKind::Html => "html",
+            ContentKind::Binary => "binary",
+            ContentKind::Other(kind) => kind,
+        }
+    }
+
+    /// The kind a media type such as `application/json; charset=utf-8` has.
+    pub fn of_media(media: &str) -> Self {
+        let media = media.split(';').next().unwrap_or_default().trim();
+        let media = media.to_ascii_lowercase();
+        if media.contains("/json") || media.ends_with("+json") {
+            ContentKind::Json
+        } else if media == "text/html" || media == "application/xhtml+xml" {
+            ContentKind::Html
+        } else if media.ends_with("/xml") || media.ends_with("+xml") {
+            ContentKind::Xml
+        } else if media.is_empty()
+            || media.starts_with("text/")
+            || ["javascript", "yaml", "x-www-form-urlencoded", "graphql"]
+                .iter()
+                .any(|text| media.contains(text))
+        {
+            ContentKind::Text
+        } else {
+            ContentKind::Binary
+        }
+    }
+
+    /// The media type a body of this kind has when nothing says otherwise.
+    pub fn media(&self) -> &'static str {
+        match self {
+            ContentKind::Json => "application/json",
+            ContentKind::Text | ContentKind::Other(_) => "text/plain",
+            ContentKind::Xml => "application/xml",
+            ContentKind::Html => "text/html",
+            ContentKind::Binary => "application/octet-stream",
+        }
+    }
+
+    /// The kind with this name; text when it is empty.
+    pub fn from_name(name: &str) -> Self {
+        match name.trim() {
+            "json" => ContentKind::Json,
+            "" | "text" => ContentKind::Text,
+            "xml" => ContentKind::Xml,
+            "html" => ContentKind::Html,
+            "binary" => ContentKind::Binary,
+            other => ContentKind::Other(other.to_owned()),
+        }
+    }
+}
+
 /// Settings a collection or folder passes down to the requests inside it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Defaults {

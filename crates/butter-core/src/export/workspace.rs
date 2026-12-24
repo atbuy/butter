@@ -91,7 +91,17 @@ impl Writer {
             .iter()
             .enumerate()
             .map(|(i, item)| match item {
-                Item::Request(request) => self.request(request, &place(parent, &request.name), i),
+                Item::Request(request, examples) => {
+                    let at = place(parent, &request.name);
+                    if !examples.is_empty() {
+                        self.report.add(
+                            Level::Lost,
+                            "Examples are left out: the format has no place for them.",
+                            &at,
+                        );
+                    }
+                    self.request(request, &at, i)
+                }
                 Item::Folder {
                     name,
                     defaults,

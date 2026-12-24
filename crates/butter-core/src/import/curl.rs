@@ -73,7 +73,7 @@ pub fn read(text: &str) -> Result<Import, ImportError> {
             continue;
         }
         for request in convert(&words[1..], &mut report) {
-            items.push(Item::Request(Box::new(request)));
+            items.push(Item::Request(Box::new(request), Vec::new()));
         }
     }
     if items.is_empty() {

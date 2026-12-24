@@ -42,9 +42,10 @@ use std::str::FromStr;
 
 use crate::collection::{
     Collection, EditError, Format as FileKind, ImportSettings, Node, OpenError, Problem,
+    RequestEntry, RequestFile,
 };
 use crate::import::{Import, Item, Level, Report, Source};
-use crate::model::{Auth, Defaults, Environment, KeyValue, Request};
+use crate::model::{Auth, Defaults, Environment, Example, KeyValue, Request};
 use crate::secrets::SecretStore;
 
 /// A format Butter exports to.
@@ -469,7 +470,8 @@ impl Tree {
                 Node::Request(entry) => {
                     let at = place(parent, &entry.request.name);
                     self.note_python(&entry.path, &at);
-                    Item::Request(Box::new(entry.request.clone()))
+                    let examples = self.examples(entry, &at);
+                    Item::Request(Box::new(entry.request.clone()), examples)
                 }
                 Node::Folder(folder) => {
                     let at = place(parent, &folder.name);
@@ -482,6 +484,22 @@ impl Tree {
                 }
             })
             .collect()
+    }
+
+    /// A request's examples, read whole.
+    fn examples(&mut self, entry: &RequestEntry, at: &str) -> Vec<Example> {
+        if entry.examples.is_empty() {
+            return Vec::new();
+        }
+        let read = RequestFile::open(self.root.join(&entry.path)).and_then(|f| f.examples());
+        read.unwrap_or_else(|err| {
+            self.report.add(
+                Level::Lost,
+                format!("The examples couldn't be read: {err}."),
+                at,
+            );
+            Vec::new()
+        })
     }
 
     /// Notes Python scripts beside the file at `path`: none of the formats
@@ -559,7 +577,9 @@ impl Tree {
         fn walk<'a>(items: &'a [Item], parent: &str, out: &mut Vec<(String, &'a Request)>) {
             for item in items {
                 match item {
-                    Item::Request(request) => out.push((place(parent, &request.name), request)),
+                    Item::Request(request, _) => {
+                        out.push((place(parent, &request.name), request));
+                    }
                     Item::Folder { name, items, .. } => walk(items, &place(parent, name), out),
                 }
             }

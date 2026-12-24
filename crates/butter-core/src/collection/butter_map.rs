@@ -30,7 +30,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn problem(&mut self, item: Option<&Item>, message: String) {
+    pub(super) fn problem(&mut self, item: Option<&Item>, message: String) {
         let line = item
             .and_then(Item::span)
             .map(|span| line_at(self.text, span.start));
@@ -44,7 +44,7 @@ impl<'a> Reader<'a> {
 
     /// A text value. Multi-line strings lose the line break before their
     /// closing quotes, which the writer adds.
-    fn string(&mut self, table: &dyn TableLike, key: &str) -> Option<String> {
+    pub(super) fn string(&mut self, table: &dyn TableLike, key: &str) -> Option<String> {
         let item = table.get(key)?;
         if let Some(value) = item.as_value() {
             self.value_string(value, key)
@@ -115,7 +115,11 @@ impl<'a> Reader<'a> {
 
     /// The entries of a list such as `headers = [ { … }, … ]`. `[[headers]]`
     /// tables are accepted too.
-    fn entries<'d>(&mut self, table: &'d dyn TableLike, key: &str) -> Vec<&'d dyn TableLike> {
+    pub(super) fn entries<'d>(
+        &mut self,
+        table: &'d dyn TableLike,
+        key: &str,
+    ) -> Vec<&'d dyn TableLike> {
         let Some(item) = table.get(key) else {
             return Vec::new();
         };
@@ -142,8 +146,27 @@ impl<'a> Reader<'a> {
         entries
     }
 
+    /// A table inside another, such as an example's `[example.request]`.
+    pub(super) fn part<'d>(
+        &mut self,
+        table: &'d dyn TableLike,
+        key: &str,
+    ) -> Option<&'d dyn TableLike> {
+        let item = table.get(key)?;
+        let part = item.as_table_like();
+        if part.is_none() {
+            self.problem(Some(item), format!("`{key}` must be a table"));
+        }
+        part
+    }
+
     /// `[ { name = "…", <value_key> = "…", enabled = false } ]`.
-    fn pairs(&mut self, table: &dyn TableLike, key: &str, value_key: &str) -> Vec<KeyValue> {
+    pub(super) fn pairs(
+        &mut self,
+        table: &dyn TableLike,
+        key: &str,
+        value_key: &str,
+    ) -> Vec<KeyValue> {
         let mut pairs = Vec::new();
         for entry in self.entries(table, key) {
             let Some(name) = self.string(entry, "name") else {
@@ -193,7 +216,7 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
-    fn body(&mut self, root: &Table) -> Body {
+    pub(super) fn body(&mut self, root: &dyn TableLike) -> Body {
         let Some(item) = root.get("body") else {
             return Body::None;
         };

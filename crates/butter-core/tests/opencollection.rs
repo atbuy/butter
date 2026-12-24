@@ -510,7 +510,7 @@ fn what_the_format_holds_beyond_butter_is_reported_when_converting() {
     let (_dir, root) = copy_of("shop-opencollection");
     let path = root.join("health.yml");
     let mut text = fs::read_to_string(&path).unwrap();
-    text.push_str("\nexamples:\n  - name: OK\n");
+    text.push_str("\nlater:\n  - name: OK\n");
     text = text.replace("  method: GET\n", "  method: GET # always\n");
     fs::write(&path, text).unwrap();
     let collection = Collection::open(&root).unwrap();
@@ -523,7 +523,7 @@ fn what_the_format_holds_beyond_butter_is_reported_when_converting() {
         .collect();
     assert!(
         notes.iter().any(|n| n
-            .contains("Settings Butter doesn't read aren't carried over: examples.")
+            .contains("Settings Butter doesn't read aren't carried over: later.")
             && n.contains("health.yml")),
         "{notes:?}"
     );

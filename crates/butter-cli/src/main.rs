@@ -29,7 +29,7 @@ struct Cli {
     #[command(subcommand)]
     command: Command,
 
-    /// When to use colours
+    /// When to use colors
     #[arg(long, value_enum, default_value_t = ColorWhen::Auto, global = true)]
     color: ColorWhen,
 }
@@ -167,7 +167,7 @@ Examples:
   pbpaste | butter import - --into my-api
   butter import calls.sh --into my-api --report import-report.txt
 
-What is read (each file is recognised by what it holds):
+What is read (each file is recognized by what it holds):
   cURL commands     one or more, as copied from a browser or written for
                     bash, Windows' cmd or PowerShell; each URL becomes a
                     request. Shell variables become {{process.env.NAME}}.
@@ -500,7 +500,7 @@ Reports:
   FORMAT=FILE to a file (its folder is made when needed). Give it several
   times for several reports. Readable lines are printed while the run goes,
   unless another report goes to standard output.
-  pretty  readable lines, coloured on a terminal, and the failures again at
+  pretty  readable lines, colored on a terminal, and the failures again at
           the end
   json    one JSON document: every request with its response, checks and
           script output, and the totals
@@ -968,7 +968,7 @@ enum ColorWhen {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Format {
-    /// Readable, coloured lines
+    /// Readable, colored lines
     Pretty,
     /// One JSON document, for scripts
     Json,

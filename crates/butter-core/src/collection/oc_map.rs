@@ -104,13 +104,13 @@ impl Reader {
         }
     }
 
-    fn problem(&mut self, node: &Node, message: impl Into<String>) {
+    pub(super) fn problem(&mut self, node: &Node, message: impl Into<String>) {
         let line = (node.line() > 0).then_some(node.line());
         self.problems.push((line, message.into()));
     }
 
     /// A text value. Numbers and booleans are read as their text.
-    fn text(&mut self, node: Option<&Node>, what: &str) -> Option<String> {
+    pub(super) fn text(&mut self, node: Option<&Node>, what: &str) -> Option<String> {
         let node = node?;
         if node.is_null() {
             return None;
@@ -125,7 +125,7 @@ impl Reader {
 
     /// A value that may be typed, `{type, data}`, as the format writes
     /// numbers and objects in variables.
-    fn value_text(&mut self, node: Option<&Node>, what: &str) -> String {
+    pub(super) fn value_text(&mut self, node: Option<&Node>, what: &str) -> String {
         match node {
             Some(n) if n.is_map() && n.get("data").is_some() => {
                 self.text(n.get("data"), what).unwrap_or_default()
@@ -134,7 +134,7 @@ impl Reader {
         }
     }
 
-    fn flag(&mut self, node: Option<&Node>, what: &str) -> Option<bool> {
+    pub(super) fn flag(&mut self, node: Option<&Node>, what: &str) -> Option<bool> {
         let node = node?;
         if node.is_null() {
             return None;
@@ -146,7 +146,7 @@ impl Reader {
         flag
     }
 
-    fn seq(&mut self, node: Option<&Node>, what: &str) -> Vec<Node> {
+    pub(super) fn seq(&mut self, node: Option<&Node>, what: &str) -> Vec<Node> {
         match node {
             None => Vec::new(),
             Some(n) if n.is_null() => Vec::new(),
@@ -168,7 +168,7 @@ impl Reader {
     }
 
     /// `name`/`value`/`disabled` items, such as headers and variables.
-    fn pairs(&mut self, node: Option<&Node>, what: &str) -> Vec<KeyValue> {
+    pub(super) fn pairs(&mut self, node: Option<&Node>, what: &str) -> Vec<KeyValue> {
         self.seq(node, what)
             .iter()
             .map(|item| KeyValue {
@@ -190,7 +190,7 @@ impl Reader {
     }
 
     /// Text that is either a string or `{content: …}`, as docs are.
-    fn docs(&mut self, node: Option<&Node>) -> Option<String> {
+    pub(super) fn docs(&mut self, node: Option<&Node>) -> Option<String> {
         match node {
             Some(n) if n.is_map() => self.text(n.get("content"), "docs"),
             other => self.text(other, "docs"),
@@ -246,21 +246,7 @@ pub(super) fn request(doc: &Document, reader: &mut Reader, fallback_name: &str) 
             }
         });
 
-    let mut query = Vec::new();
-    let mut path_params = Vec::new();
-    for item in reader.seq(get("params"), "params") {
-        let pair = KeyValue {
-            name: reader.text(item.get("name"), "name").unwrap_or_default(),
-            value: reader.value_text(item.get("value"), "value"),
-            enabled: !reader
-                .flag(item.get("disabled"), "disabled")
-                .unwrap_or(false),
-        };
-        match item.get("type").and_then(Node::as_str) {
-            Some("path") => path_params.push(pair),
-            _ => query.push(pair),
-        }
-    }
+    let (query, path_params) = params(reader, get("params"));
 
     let runtime = root.get("runtime");
     let rget = |key: &str| runtime.and_then(|r| r.get(key));
@@ -293,6 +279,26 @@ pub(super) fn request(doc: &Document, reader: &mut Reader, fallback_name: &str) 
         docs: reader.docs(root.get("docs")),
         settings: settings(reader, root.get("settings")),
     }
+}
+
+/// The query parameters and the path parameters of a `params` list.
+pub(super) fn params(reader: &mut Reader, node: Option<&Node>) -> (Vec<KeyValue>, Vec<KeyValue>) {
+    let mut query = Vec::new();
+    let mut path_params = Vec::new();
+    for item in reader.seq(node, "params") {
+        let pair = KeyValue {
+            name: reader.text(item.get("name"), "name").unwrap_or_default(),
+            value: reader.value_text(item.get("value"), "value"),
+            enabled: !reader
+                .flag(item.get("disabled"), "disabled")
+                .unwrap_or(false),
+        };
+        match item.get("type").and_then(Node::as_str) {
+            Some("path") => path_params.push(pair),
+            _ => query.push(pair),
+        }
+    }
+    (query, path_params)
 }
 
 /// `before-request`, `after-response` and `tests` scripts.
@@ -385,7 +391,7 @@ fn settings(reader: &mut Reader, node: Option<&Node>) -> Vec<KeyValue> {
         .collect()
 }
 
-fn body(reader: &mut Reader, node: Option<&Node>, kind: RequestKind) -> Body {
+pub(super) fn body(reader: &mut Reader, node: Option<&Node>, kind: RequestKind) -> Body {
     let Some(node) = node.filter(|n| !n.is_null()) else {
         return Body::None;
     };
@@ -728,16 +734,16 @@ pub(super) fn environment(doc: &Document, reader: &mut Reader, name: &str) -> En
 
 // ----- Writing -----
 
-fn s(text: &str) -> Value {
+pub(super) fn s(text: &str) -> Value {
     Value::str(text)
 }
 
-fn push(entries: &mut Vec<(String, Value)>, key: &str, value: Value) {
+pub(super) fn push(entries: &mut Vec<(String, Value)>, key: &str, value: Value) {
     entries.push((key.to_owned(), value));
 }
 
 /// `name`/`value` items, with `disabled: true` on those switched off.
-fn pairs_value(pairs: &[KeyValue]) -> Value {
+pub(super) fn pairs_value(pairs: &[KeyValue]) -> Value {
     Value::Seq(
         pairs
             .iter()
@@ -845,7 +851,7 @@ fn setting_value(value: &str) -> Value {
     }
 }
 
-fn body_value(body: &Body) -> Option<Value> {
+pub(super) fn body_value(body: &Body) -> Option<Value> {
     let typed = |kind: &str, data: Value| Value::map([("type", s(kind)), ("data", data)]);
     Some(match body {
         Body::None => return None,
@@ -1080,7 +1086,22 @@ fn http_value(request: &Request, graphql: bool) -> Vec<(String, Value)> {
     if !request.headers.is_empty() {
         push(&mut http, "headers", pairs_value(&request.headers));
     }
-    let params: Vec<Value> = [(&request.query, "query"), (&request.path_params, "path")]
+    let params = params_value(&request.query, &request.path_params);
+    if let Some(params) = params {
+        push(&mut http, "params", params);
+    }
+    if let Some(body) = body_value(&request.body) {
+        push(&mut http, "body", body);
+    }
+    if let Some(auth) = auth_value(&request.auth) {
+        push(&mut http, "auth", auth);
+    }
+    http
+}
+
+/// Query and path parameters in one list, as the format keeps them.
+pub(super) fn params_value(query: &[KeyValue], path: &[KeyValue]) -> Option<Value> {
+    let params: Vec<Value> = [(query, "query"), (path, "path")]
         .into_iter()
         .flat_map(|(pairs, kind)| {
             pairs.iter().map(move |p| {
@@ -1096,16 +1117,7 @@ fn http_value(request: &Request, graphql: bool) -> Vec<(String, Value)> {
             })
         })
         .collect();
-    if !params.is_empty() {
-        push(&mut http, "params", Value::Seq(params));
-    }
-    if let Some(body) = body_value(&request.body) {
-        push(&mut http, "body", body);
-    }
-    if let Some(auth) = auth_value(&request.auth) {
-        push(&mut http, "auth", auth);
-    }
-    http
+    (!params.is_empty()).then_some(Value::Seq(params))
 }
 
 /// The `runtime` block of a request file: variables, scripts, assertions

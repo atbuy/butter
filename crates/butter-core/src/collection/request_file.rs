@@ -83,6 +83,9 @@ pub struct RequestFile {
     pub(super) scripts: Option<[Option<String>; 6]>,
     /// Why an edit to a YAML file couldn't be made; saving reports it.
     pub(super) edit_error: Option<String>,
+    /// A `.butter` file's examples, from the file beside it, once they are
+    /// edited. `None` leaves that file as it is.
+    pub(super) examples: Option<TomlFile>,
 }
 
 /// The files beside a `.butter` file that hold its scripts: JavaScript, then
@@ -175,6 +178,7 @@ impl RequestFile {
             saved: text.to_owned(),
             scripts: None,
             edit_error: None,
+            examples: None,
         })
     }
 
@@ -384,7 +388,7 @@ impl RequestFile {
             save_scripts(&self.path, scripts)?;
             self.scripts = None;
         }
-        Ok(())
+        self.save_examples()
     }
 
     /// The `.bru` document. Only called on `.bru` files.

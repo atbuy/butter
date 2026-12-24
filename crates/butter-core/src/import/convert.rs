@@ -9,7 +9,7 @@ use crate::model::{Auth, Body, Defaults, KeyValue, Method, Request, RequestKind}
 use crate::url_params;
 
 /// `parent / name`, the place a note names.
-pub(super) fn place(parent: &str, name: &str) -> String {
+pub(crate) fn place(parent: &str, name: &str) -> String {
     if parent.is_empty() {
         name.to_owned()
     } else {

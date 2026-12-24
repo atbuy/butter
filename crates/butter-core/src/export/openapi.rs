@@ -12,11 +12,11 @@ use std::collections::BTreeMap;
 
 use super::build::{arr, obj, push, s};
 use super::{Tree, place, script_text};
-use crate::import::structured::{self, Value};
+use crate::import::structured::Value;
 use crate::import::{Item, Level, Report};
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, Defaults, Environment, FormPart, KeyValue, Method, PartValue,
-    Request,
+    ApiKeyPlacement, Auth, Body, ContentKind, Defaults, Environment, Example, FormPart, KeyValue,
+    Method, PartValue, Request,
 };
 
 pub(super) fn write(tree: &mut Tree, json: bool) -> String {
@@ -101,7 +101,7 @@ pub(super) fn write(tree: &mut Tree, json: bool) -> String {
     if writer.accept {
         writer.report.add(
             Level::Skipped,
-            "Accept headers are left out: a description says what comes back in its responses, which requests don't have.",
+            "Accept headers are left out: a description says what comes back in its responses.",
             "",
         );
     }
@@ -187,9 +187,9 @@ impl Writer {
     ) {
         for item in items {
             match item {
-                Item::Request(request) => {
+                Item::Request(request, examples) => {
                     let at = place(parent, &request.name);
-                    self.request(request, &at, scope, root, lookup);
+                    self.request(request, examples, &at, scope, root, lookup);
                 }
                 Item::Folder {
                     name,
@@ -284,6 +284,7 @@ impl Writer {
     fn request(
         &mut self,
         request: &Request,
+        examples: &[Example],
         at: &str,
         scope: &Scope,
         root: Option<&Value>,
@@ -343,6 +344,10 @@ impl Writer {
         if let Some(body) = self.body(&request.body, &headers, at) {
             push(&mut op, "requestBody", body);
         }
+        if !examples.is_empty() {
+            let responses = self.responses(examples, at);
+            push(&mut op, "responses", responses);
+        }
         let auth = if request.auth == Auth::Inherit {
             scope.auth.clone()
         } else {
@@ -382,6 +387,87 @@ impl Writer {
             Some((_, ops)) => ops.push((key, op)),
             None => self.paths.push((path, vec![(key, op)])),
         }
+    }
+
+    /// The examples as the operation's responses, together by status.
+    fn responses(&mut self, examples: &[Example], at: &str) -> Value {
+        let mut out: Vec<(String, Value)> = Vec::new();
+        let mut codes: Vec<Option<u16>> = examples.iter().map(|e| e.response.status).collect();
+        // `default` goes last.
+        codes.sort_by_key(|code| code.unwrap_or(u16::MAX));
+        codes.dedup();
+        for code in codes {
+            let group: Vec<&Example> = examples
+                .iter()
+                .filter(|e| e.response.status == code)
+                .collect();
+            let first = group[0];
+            let description = match group.as_slice() {
+                [_, _, ..] if !first.response.reason.is_empty() => &first.response.reason,
+                // Without a body there is no example to describe.
+                [only] if only.response.body.is_empty() => {
+                    only.description.as_ref().unwrap_or(&only.name)
+                }
+                _ => &first.name,
+            };
+            let mut response = obj(vec![("description", s(description))]);
+            let mut headers: Vec<(String, Value)> = Vec::new();
+            let mut content: Vec<(String, Vec<(String, Value)>)> = Vec::new();
+            for example in group {
+                let given = &example.response;
+                for header in given.headers.iter().filter(|h| h.enabled) {
+                    let named = |name: &str| name.eq_ignore_ascii_case(&header.name);
+                    if !named("content-type") && !headers.iter().any(|(n, _)| named(n)) {
+                        let value = obj(vec![
+                            ("schema", obj(vec![("type", s("string"))])),
+                            ("example", s(&header.value)),
+                        ]);
+                        headers.push((header.name.clone(), value));
+                    }
+                }
+                if given.body.is_empty() {
+                    continue;
+                }
+                if given.content == ContentKind::Binary {
+                    self.report.add(
+                        Level::Lost,
+                        "Example responses that aren't text are exported without their body.",
+                        at,
+                    );
+                    continue;
+                }
+                let value = if given.content == ContentKind::Json {
+                    self.json_example(&given.body, at)
+                } else {
+                    s(&given.body)
+                };
+                let mut entry = Vec::new();
+                if let Some(description) = &example.description {
+                    entry.push(("description", s(description)));
+                }
+                entry.push(("value", value));
+                let entry = (example.name.clone(), obj(entry));
+                match content.iter_mut().find(|(m, _)| m == given.media()) {
+                    Some((_, entries)) => entries.push(entry),
+                    None => content.push((given.media().to_owned(), vec![entry])),
+                }
+            }
+            if !headers.is_empty() {
+                push(&mut response, "headers", Value::Object(headers));
+            }
+            if !content.is_empty() {
+                let content = content
+                    .into_iter()
+                    .map(|(media, entries)| {
+                        (media, obj(vec![("examples", Value::Object(entries))]))
+                    })
+                    .collect();
+                push(&mut response, "content", Value::Object(content));
+            }
+            let code = code.map_or_else(|| "default".to_owned(), |c| c.to_string());
+            out.push((code, response));
+        }
+        Value::Object(out)
     }
 
     /// The URL's server, when it isn't one of the description's, its path
@@ -620,9 +706,7 @@ impl Writer {
 
     /// JSON text as an example value; as text, noted, when it isn't JSON.
     fn json_example(&mut self, text: &str, at: &str) -> Value {
-        if serde_json::from_str::<serde_json::Value>(text).is_ok()
-            && let Ok(value) = structured::parse(text)
-        {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
             return value;
         }
         self.report.add(
@@ -921,7 +1005,7 @@ fn base_variable(items: &[Item]) -> Option<String> {
     fn walk(items: &[Item], counts: &mut BTreeMap<String, (usize, usize)>, order: &mut usize) {
         for item in items {
             match item {
-                Item::Request(request) => {
+                Item::Request(request, _) => {
                     let Some(after) = request.url.trim().strip_prefix("{{") else {
                         continue;
                     };
@@ -963,10 +1047,13 @@ mod tests {
     #[test]
     fn the_most_used_leading_variable_is_the_base() {
         let request = |url: &str| {
-            Item::Request(Box::new(Request {
-                url: url.into(),
-                ..Request::default()
-            }))
+            Item::Request(
+                Box::new(Request {
+                    url: url.into(),
+                    ..Request::default()
+                }),
+                Vec::new(),
+            )
         };
         let items = vec![
             request("{{auth}}/token"),

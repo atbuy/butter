@@ -18,6 +18,7 @@ mod convert;
 mod edit;
 mod env_file;
 mod environments;
+mod examples;
 pub(crate) mod oc_map;
 pub(crate) mod request_file;
 mod settings_file;
@@ -125,6 +126,7 @@ pub fn environments_dir(root: &Path) -> PathBuf {
 }
 
 pub use env_file::EnvironmentFile;
+pub use examples::ExampleSummary;
 pub use request_file::{FileError, RequestFile};
 pub use settings_file::SettingsFile;
 
@@ -221,6 +223,10 @@ pub struct Collection {
 
 /// An entry in the collection tree.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "most of a collection is requests, so boxing them saves nothing"
+)]
 pub enum Node {
     Folder(Folder),
     Request(RequestEntry),
@@ -245,6 +251,8 @@ pub struct RequestEntry {
     /// The file's path, relative to the collection root.
     pub path: PathBuf,
     pub request: Request,
+    /// Its examples, in order. [`RequestFile::examples`] reads them whole.
+    pub examples: Vec<ExampleSummary>,
     /// Why the file can't be edited in place, when it can't: see
     /// [`Collection::read_only`].
     pub read_only: Option<String>,
@@ -743,6 +751,11 @@ impl Loader<'_> {
             .file_stem()
             .map_or_default(|s| s.to_string_lossy().into_owned());
         let parsed = self.parse(rel)?;
+        let examples = match &parsed {
+            Parsed::Bru(doc) => examples::from_bru(doc),
+            Parsed::Yaml(doc) => examples::from_yaml(doc),
+            Parsed::Butter(_) => Ok(Vec::new()),
+        };
         let read_only = match &parsed {
             Parsed::Yaml(doc) => doc.read_only().map(str::to_owned),
             Parsed::Bru(_) | Parsed::Butter(_) => None,
@@ -792,9 +805,21 @@ impl Loader<'_> {
             request.tests = tests;
             request.python = self.python_scripts(dir, &stem);
         }
+        let (file, examples) = if self.format == Format::Butter {
+            let file = rel.with_extension(examples::SUFFIX);
+            let read = examples::read_beside(&self.root.join(&file));
+            (file, read)
+        } else {
+            (rel.to_path_buf(), examples)
+        };
+        let examples = examples.unwrap_or_else(|(line, message)| {
+            self.problem(&file, line, message);
+            Vec::new()
+        });
         Some(RequestEntry {
             path: rel.to_path_buf(),
             request,
+            examples: examples.iter().map(ExampleSummary::of).collect(),
             read_only,
         })
     }

@@ -13,7 +13,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::add::{Added, Synced};
-use super::{Collection, EditError, Node};
+use super::examples::misfit;
+use super::{Collection, EditError, FileError, Format, Node, RequestFile};
 use crate::import::{Import, Item, Level, Report, operation_key};
 use crate::model::{Body, Request};
 use crate::secrets::SecretStore;
@@ -121,13 +122,66 @@ impl Collection {
             added.environments.push(name);
             added.unstored.extend(unstored);
         }
+        added.examples_left_out.extend(self.misfits(&import.items));
+        let examples = self.add_new_examples(&import.items, &existing, &mut report);
         added.sync = Some(Synced {
             added: added_places.len(),
+            examples,
             unchanged,
             review,
             report,
         });
         Ok(Some(added))
+    }
+
+    /// Gives requests already there the examples of responses they have no
+    /// example of. Those they have stay as they are.
+    fn add_new_examples(
+        &self,
+        items: &[Item],
+        existing: &HashMap<String, Existing<'_>>,
+        report: &mut Report,
+    ) -> usize {
+        let mut count = 0;
+        for item in items {
+            let (request, examples) = match item {
+                Item::Folder { items, .. } => {
+                    count += self.add_new_examples(items, existing, report);
+                    continue;
+                }
+                Item::Request(request, examples) => (request, examples),
+            };
+            let Some(current) = existing.get(&key(request)).filter(|_| !examples.is_empty()) else {
+                continue;
+            };
+            let add = || {
+                let mut file = RequestFile::open(self.root.join(current.path))?;
+                let have = file.examples()?;
+                let mut added = 0;
+                for example in examples.iter().filter(|e| {
+                    let there = have
+                        .iter()
+                        .any(|h| h.name == e.name || h.response.status == e.response.status);
+                    !there && (self.format != Format::Bru || misfit(e).is_none())
+                }) {
+                    file.insert_example(have.len() + added, example)?;
+                    added += 1;
+                }
+                if added > 0 {
+                    file.save()?;
+                }
+                Ok::<_, FileError>(added)
+            };
+            match add() {
+                Ok(added) => count += added,
+                Err(err) => report.add(
+                    Level::Skipped,
+                    format!("New examples couldn't be added to it: {err}."),
+                    &current.place,
+                ),
+            }
+        }
+        count
     }
 
     /// Where an earlier import of these operations put them, inside `dir`:
@@ -187,7 +241,7 @@ impl Collection {
         existing: &HashMap<String, Existing<'_>>,
     ) -> (Vec<(PathBuf, Vec<Item>)>, HashSet<String>) {
         let is_new = |item: &Item| match item {
-            Item::Request(r) => !existing.contains_key(&key(r)),
+            Item::Request(r, _) => !existing.contains_key(&key(r)),
             Item::Folder { .. } => true,
         };
         let mut plan: Vec<(PathBuf, Vec<Item>)> = Vec::new();
@@ -195,11 +249,11 @@ impl Collection {
         let mut top = Vec::new();
         for item in items {
             match item {
-                Item::Request(r) if is_new(item) => {
+                Item::Request(r, _) if is_new(item) => {
                     places.insert(r.name.clone());
                     top.push(item.clone());
                 }
-                Item::Request(_) => {}
+                Item::Request(_, _) => {}
                 Item::Folder {
                     name,
                     defaults,
@@ -246,7 +300,7 @@ fn incoming(items: &[Item]) -> Vec<(Option<&str>, &Request)> {
     let mut out = Vec::new();
     for item in items {
         match item {
-            Item::Request(r) => out.push((None, &**r)),
+            Item::Request(r, _) => out.push((None, &**r)),
             Item::Folder { name, items, .. } => {
                 out.extend(
                     incoming(items)

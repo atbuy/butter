@@ -445,6 +445,11 @@ impl ImportForm {
         } else {
             format!("{} added", plural(synced.added, "request", "requests"))
         };
+        let new = match synced.examples {
+            0 => new,
+            n if synced.added == 0 => format!("{} added", plural(n, "example", "examples")),
+            n => format!("{new} and {}", plural(n, "example", "examples")),
+        };
         let mut there = format!(
             "{} already there",
             plural(synced.unchanged + synced.review, "request", "requests")
@@ -877,6 +882,12 @@ fn warnings(imported: &Import, added: &butter_core::collection::Added) -> Vec<St
             "The secret {variable} of {environment} couldn't be stored: {err}"
         ))
     }));
+    out.extend(
+        added
+            .examples_left_out
+            .iter()
+            .map(|(example, why)| sentence(&format!("The example {example} is left out: {why}"))),
+    );
     out
 }
 

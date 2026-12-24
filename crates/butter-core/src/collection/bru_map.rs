@@ -14,7 +14,7 @@ pub(super) const METHOD_BLOCKS: [&str; 9] = [
 ];
 
 /// The `key: value` pairs of a block, or none when it is missing.
-fn pairs(doc: &Document, block: &str) -> Vec<KeyValue> {
+pub(super) fn pairs(doc: &Document, block: &str) -> Vec<KeyValue> {
     doc.block(block)
         .and_then(|b| b.as_dict())
         .map_or_default(|dict| {
@@ -37,7 +37,7 @@ fn text(doc: &Document, block: &str) -> Option<String> {
 }
 
 /// A value from a dictionary block.
-fn value(doc: &Document, block: &str, key: &str) -> Option<String> {
+pub(super) fn value(doc: &Document, block: &str, key: &str) -> Option<String> {
     doc.block(block)
         .and_then(|b| b.as_dict())
         .and_then(|d| d.get(key))
@@ -110,7 +110,7 @@ pub(super) fn request(doc: &Document, fallback_name: &str) -> Request {
     }
 }
 
-fn body(doc: &Document, mode: &str) -> Body {
+pub(super) fn body(doc: &Document, mode: &str) -> Body {
     let text_of = |block| text(doc, block).unwrap_or_default();
     match mode {
         "none" | "" => Body::None,

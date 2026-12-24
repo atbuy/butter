@@ -5,9 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::edit::{Kind, check_name, next_seq};
-use super::{Collection, EditError, EnvironmentFile, Format, SettingsFile};
-use crate::import::{Import, Item, Report, Source};
-use crate::model::{Auth, Defaults, Environment};
+use super::{Collection, EditError, EnvironmentFile, Format, RequestFile, SettingsFile};
+use crate::import::{Import, Item, Report, Source, place};
+use crate::model::{Auth, Defaults, Environment, Example};
 use crate::secrets::{self, SecretError, SecretStore};
 
 /// Secret values that couldn't be stored: (environment, variable, why).
@@ -24,6 +24,8 @@ pub struct Added {
     /// Secret values that couldn't be stored: (environment, variable, why).
     /// Their names are in the environment's file all the same.
     pub unstored: Unstored,
+    /// Examples a `.bru` file can't hold, by place, each with the reason.
+    pub examples_left_out: Vec<(String, &'static str)>,
     /// Set when the import updated what an earlier import of the same API
     /// description made: only new operations were added.
     pub sync: Option<Synced>,
@@ -36,6 +38,9 @@ pub struct Synced {
     pub added: usize,
     /// Requests already there that match their operation.
     pub unchanged: usize,
+    /// Examples added to requests already there, for responses they had no
+    /// example of.
+    pub examples: usize,
     /// Requests already there whose operation changed: listed in the
     /// report to review.
     pub review: usize,
@@ -114,6 +119,7 @@ impl Collection {
         }
         let mut added = Added {
             paths: paths.clone(),
+            examples_left_out: self.misfits(&items),
             ..Added::default()
         };
         for environment in &import.environments {
@@ -129,6 +135,26 @@ impl Collection {
             }
         }
         Ok(added)
+    }
+
+    /// The examples of `items` that the collection's files can't hold.
+    pub(super) fn misfits(&self, items: &[Item]) -> Vec<(String, &'static str)> {
+        fn walk(items: &[Item], parent: &str, out: &mut Vec<(String, &'static str)>) {
+            for item in items {
+                let at = place(parent, item.name());
+                match item {
+                    Item::Folder { items, .. } => walk(items, &at, out),
+                    Item::Request(_, examples) => out.extend(examples.iter().filter_map(|e| {
+                        super::examples::misfit(e).map(|why| (place(&at, &e.name), why))
+                    })),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if self.format == Format::Bru {
+            walk(items, "", &mut out);
+        }
+        out
     }
 
     /// Makes the collection's own settings `defaults`, scripts included.
@@ -283,11 +309,11 @@ impl Collection {
         let (mut request_seq, mut folder_seq) = seqs;
         for item in items {
             let name = check_name(item.name()).unwrap_or(match item {
-                Item::Request(_) => "Untitled request",
+                Item::Request(..) => "Untitled request",
                 Item::Folder { .. } => "Untitled folder",
             });
             match item {
-                Item::Request(request) => {
+                Item::Request(request, examples) => {
                     let path = self.free_path(dir, name, Kind::Request, None);
                     let mut request = (**request).clone();
                     name.clone_into(&mut request.name);
@@ -317,6 +343,17 @@ impl Collection {
                             }
                         }
                         self.write_scripts(dir, &stem, texts, &request.python)?;
+                    }
+                    if !examples.is_empty() {
+                        let mut file = RequestFile::open(self.root.join(&path))?.without_examples();
+                        scripts.push(path.with_extension(super::examples::SUFFIX));
+                        let fits = |e: &&Example| {
+                            self.format != Format::Bru || super::examples::misfit(e).is_none()
+                        };
+                        for (i, example) in examples.iter().filter(fits).enumerate() {
+                            file.insert_example(i, example)?;
+                        }
+                        file.save()?;
                     }
                     request_seq = request_seq.map(|s| s.saturating_add(1));
                 }

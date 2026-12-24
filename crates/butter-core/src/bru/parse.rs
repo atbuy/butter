@@ -51,6 +51,10 @@ const TEXT_BLOCKS: &[&str] = &[
     "script:post-response",
     "tests",
     "docs",
+    "example",
+    // The parts of an example, which is read as a document of its own.
+    "request",
+    "response",
 ];
 
 /// The marker that opens and closes a multi-line value.
@@ -58,7 +62,14 @@ const MULTILINE: &str = "'''";
 const LIST_OPEN: &str = "[";
 const LIST_CLOSE: &str = "]";
 
-pub(super) fn document(text: &str) -> Result<Document, ParseError> {
+/// The keys written outside the blocks of an example, which never open one,
+/// even with a value of `{`.
+const LOOSE_KEYS: [&str; 5] = ["name", "description", "url", "method", "mode"];
+
+/// Parses a document, or with `nested` the inside of an `example` block,
+/// where blocks are opened as `name: {` and `key: value` lines may stand
+/// outside them: those are kept as a dictionary block without a name.
+pub(super) fn document(text: &str, nested: bool) -> Result<Document, ParseError> {
     let newline = match text.find('\n') {
         Some(i) if text[..i].ends_with('\r') => Newline::CrLf,
         _ => Newline::Lf,
@@ -68,22 +79,57 @@ pub(super) fn document(text: &str) -> Result<Document, ParseError> {
     let mut trivia = String::new();
     let mut i = 0;
     while i < lines.len() {
-        if let Some((name, open)) = header(content(lines[i])) {
-            if !trivia.is_empty() {
-                items.push(Item::Trivia(std::mem::take(&mut trivia)));
-            }
+        let found = header(content(lines[i]))
+            .filter(|(name, _)| !nested || !LOOSE_KEYS.contains(&name.trim_end_matches(':')));
+        if let Some((name, open)) = found {
+            let name = if nested {
+                name.trim_end_matches(':')
+            } else {
+                name
+            };
+            loose(std::mem::take(&mut trivia), nested, newline, &mut items)?;
             let (block, next) = block(&lines, i, name, open, newline)?;
             items.push(Item::Block(block));
             i = next;
         } else {
-            trivia.push_str(lines[i]);
-            i += 1;
+            // A multi-line value is one line, whatever is in it.
+            let (_, next) = if nested {
+                dict_line(&lines, i, newline)?
+            } else {
+                (DictLine::Other(String::new()), i + 1)
+            };
+            trivia.extend(lines[i..next].iter().copied());
+            i = next;
         }
     }
-    if !trivia.is_empty() {
-        items.push(Item::Trivia(trivia));
-    }
+    loose(trivia, nested, newline, &mut items)?;
     Ok(Document { items, newline })
+}
+
+/// Adds the lines found outside blocks.
+fn loose(
+    text: String,
+    nested: bool,
+    newline: Newline,
+    items: &mut Vec<Item>,
+) -> Result<(), ParseError> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if !nested || text.trim().is_empty() {
+        items.push(Item::Trivia(text));
+        return Ok(());
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut entries = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let (line, next) = dict_line(&lines, i, newline)?;
+        entries.push(line);
+        i = next;
+    }
+    items.push(Item::Block(Block::loose(entries, newline)));
+    Ok(())
 }
 
 /// A line without its line ending.
@@ -210,9 +256,13 @@ fn dict_line(
         return Ok((DictLine::Entry(entry), start + 1));
     }
 
-    // A multi-line value runs until a line holding only `'''`.
+    // A multi-line value runs until a line holding only `'''`, or that and
+    // the type of a form part: `''' @contentType(text/plain)`.
     let end = (start + 1..lines.len())
-        .find(|&i| content(lines[i]).trim() == MULTILINE)
+        .find(|&i| {
+            let line = content(lines[i]).trim();
+            line == MULTILINE || part_type(line).is_some()
+        })
         .ok_or_else(|| {
             ParseError::new(
                 start + 1,
@@ -234,8 +284,18 @@ fn dict_line(
     value_raw.push_str(content(lines[end]));
     entry.value_raw = value_raw;
     entry.value = value.join("\n");
+    if let Some(part_type) = part_type(content(lines[end]).trim()) {
+        entry.value.push(' ');
+        entry.value.push_str(part_type);
+    }
     eol(lines[end]).clone_into(&mut entry.eol);
     Ok((DictLine::Entry(entry), end + 1))
+}
+
+/// The `@contentType(…)` after the end of a form part's multi-line value.
+fn part_type(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix(MULTILINE)?.trim_start();
+    (rest.starts_with("@contentType(") && rest.ends_with(')')).then_some(rest)
 }
 
 /// A list value, such as `tags: [`, one item a line, up to a line holding

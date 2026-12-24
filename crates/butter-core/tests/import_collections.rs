@@ -60,7 +60,7 @@ fn request<'a>(import: &'a Import, path: &str) -> &'a Request {
     items
         .iter()
         .find_map(|i| match i {
-            Item::Request(r) if r.name == last => Some(&**r),
+            Item::Request(r, _) if r.name == last => Some(&**r),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no request {path}"))
@@ -328,7 +328,6 @@ fn a_collection_files_report() {
             r#"not imported: The secret variable signingKey is kept without its value: values marked secret are only kept in environments, where they go to the secret store. ["Shop API"]"#,
             r#"changed: File paths are kept as written: check the files are there on this computer. ["Users / Upload avatar", "Upload file"]"#,
             r#"changed: The multipart Content-Type header is written by Butter, with the boundary of the form it sends. ["Users / Upload avatar"]"#,
-            r#"left out: Saved example responses are left out. ["Users / List users"]"#,
             r#"left out: Request options (followRedirects) are left out. ["Log in"]"#,
             r#"left out: Saved OAuth 2.0 access tokens are left out; a new one is fetched when needed. ["Token"]"#,
             r#"left out: OAuth 2.0 settings Butter doesn't have are left out: audience. ["Token"]"#,

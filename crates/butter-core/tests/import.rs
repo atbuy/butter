@@ -359,7 +359,7 @@ fn request<'a>(items: &'a [Item], name: &str) -> &'a Request {
     items
         .iter()
         .find_map(|i| match i {
-            Item::Request(r) if r.name == name => Some(&**r),
+            Item::Request(r, _) if r.name == name => Some(&**r),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no request {name}"))

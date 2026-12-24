@@ -294,6 +294,11 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import,
         } else {
             format!("{} added", plural(synced.added, "request", "requests"))
         };
+        let new = match synced.examples {
+            0 => new,
+            n if synced.added == 0 => format!("{} added", plural(n, "example", "examples")),
+            n => format!("{new} and {}", plural(n, "example", "examples")),
+        };
         let mut there = format!(
             "{} already there",
             plural(synced.unchanged + synced.review, "request", "requests")
@@ -307,6 +312,7 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import,
             imported.source.article(),
             imported.source,
         );
+        print_left_out(added);
         print_notes(report_of(imported, added));
         return;
     }
@@ -345,7 +351,14 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import,
     for (environment, variable, err) in &added.unstored {
         println!("{FAIL}The secret {variable} of {environment} couldn't be stored: {err}{FAIL:#}");
     }
+    print_left_out(added);
     print_notes(&imported.report);
+}
+
+fn print_left_out(added: &Added) {
+    for (example, why) in &added.examples_left_out {
+        println!("{FAIL}The example {example} is left out: {why}.{FAIL:#}");
+    }
 }
 
 fn print_notes(report: &Report) {
@@ -385,7 +398,7 @@ fn print_tree(items: &[Item], depth: usize) {
                 println!("{pad}{BOLD}{name}/{BOLD:#}");
                 print_tree(items, depth + 1);
             }
-            Item::Request(request) => {
+            Item::Request(request, _) => {
                 let method = request.method.map_or("GET", |m| m.as_str());
                 let color = style::method(method);
                 // Names made from the method and path don't repeat the method.
@@ -468,10 +481,16 @@ fn print_json(args: &ImportArgs, destination: &Destination, imported: &Import, a
                 "error": err.to_string(),
             }))
             .collect::<Vec<_>>(),
+        "examples_left_out": added
+            .examples_left_out
+            .iter()
+            .map(|(example, why)| json!({ "example": example, "error": why }))
+            .collect::<Vec<_>>(),
         "update": added.sync.as_ref().map(|s| json!({
             "added": s.added,
             "unchanged": s.unchanged,
             "review": s.review,
+            "examples": s.examples,
         })),
         "complete": report.is_complete(),
         "notes": notes,

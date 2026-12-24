@@ -269,7 +269,8 @@ impl Reader {
                     });
                 }
                 Kind::Request => {
-                    items.push(Item::Request(Box::new(self.request(node.value, name, &at))));
+                    let request = self.request(node.value, name, &at);
+                    items.push(Item::Request(Box::new(request), Vec::new()));
                 }
                 Kind::Other(what) => {
                     self.report.add(

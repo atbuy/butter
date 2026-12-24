@@ -140,7 +140,121 @@ impl Document {
     /// is never ended. Lines the parser doesn't recognise are not errors: they
     /// are kept as they are.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
-        parse::document(text)
+        parse::document(text, false)
+    }
+
+    /// Parses the inside of an `example` block: see [`Block::inside`].
+    pub(crate) fn parse_nested(text: &str) -> Result<Self, ParseError> {
+        parse::document(text, true)
+    }
+
+    /// The text of a document read by [`Document::parse_nested`], with new
+    /// blocks opened as `name: {`.
+    pub(crate) fn nested_text(&mut self) -> String {
+        for block in self.blocks_mut() {
+            if !block.name.is_empty() && !block.header[block.name.len()..].starts_with(':') {
+                block.header.insert(block.name.len(), ':');
+            }
+        }
+        self.to_string()
+    }
+
+    /// The value of a `key: value` line outside the blocks of a nested
+    /// document.
+    pub(crate) fn loose(&self, key: &str) -> Option<&str> {
+        self.blocks()
+            .filter(|b| b.name.is_empty())
+            .find_map(|b| b.as_dict()?.entry(key))
+            .map(Entry::value)
+    }
+
+    /// Sets or, with `None`, removes a `key: value` line outside the blocks
+    /// of a nested document. A new line goes after the others.
+    pub(crate) fn set_loose(&mut self, key: &str, value: Option<&str>) {
+        let newline = self.newline;
+        let loose = |item: &Item, wanted: &dyn Fn(&Dict) -> bool| match item {
+            Item::Block(block) if block.name.is_empty() => block.as_dict().is_some_and(wanted),
+            _ => false,
+        };
+        // The lines that have the key, or else the first ones there are.
+        let holds = |dict: &Dict| dict.entry(key).is_some();
+        let any = |dict: &Dict| dict.entries().next().is_some();
+        let found = self.items.iter().position(|item| loose(item, &holds));
+        let at = found.or_else(|| self.items.iter().position(|item| loose(item, &any)));
+        let dict = at.and_then(|at| match &mut self.items[at] {
+            Item::Block(block) => block.as_dict_mut(),
+            Item::Trivia(_) => None,
+        });
+        match (dict, value) {
+            (Some(dict), Some(value)) => dict.set(key, value),
+            (Some(dict), None) => {
+                dict.remove(key);
+            }
+            (None, Some(value)) => {
+                let mut block = Block::loose(Vec::new(), newline);
+                if let Some(dict) = block.as_dict_mut() {
+                    dict.push(key, "").indent.clear();
+                    dict.set(key, value);
+                }
+                self.items.insert(0, Item::Block(block));
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// The first line of each block with this name, from 1.
+    pub(crate) fn lines_of(&self, name: &str) -> Vec<usize> {
+        let mut line = 1;
+        let mut out = Vec::new();
+        for item in &self.items {
+            let text = match item {
+                Item::Block(block) => {
+                    if block.name == name {
+                        out.push(line);
+                    }
+                    block.to_string()
+                }
+                Item::Trivia(text) => text.clone(),
+            };
+            line += text.matches('\n').count();
+        }
+        out
+    }
+
+    /// Puts a block before the `index`th one with the same name, or after
+    /// the last one, or at the end when there is none.
+    pub(crate) fn insert_nth(&mut self, index: usize, mut block: Block) {
+        let at: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item, Item::Block(b) if b.name == block.name))
+            .map(|(i, _)| i)
+            .collect();
+        block.set_newline(self.newline);
+        let blank = Item::Trivia(self.newline.as_str().to_owned());
+        if let Some(&before) = at.get(index) {
+            self.items.insert(before, blank);
+            self.items.insert(before, Item::Block(block));
+        } else if let Some(&last) = at.last().filter(|&&last| last + 1 < self.items.len()) {
+            self.items.insert(last + 1, Item::Block(block));
+            self.items.insert(last + 1, blank);
+        } else {
+            self.push_block(block);
+        }
+    }
+
+    /// Takes out the `index`th block with this name, and the blank line
+    /// that set it apart.
+    pub(crate) fn remove_nth(&mut self, name: &str, index: usize) -> Option<Block> {
+        let at = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item, Item::Block(b) if b.name == name))
+            .map(|(i, _)| i)
+            .nth(index)?;
+        self.remove_item(at)
     }
 
     /// An empty document that writes new lines with `\n`.
@@ -230,8 +344,16 @@ impl Document {
             .items
             .iter()
             .position(|item| matches!(item, Item::Block(block) if block.name == name))?;
+        self.remove_item(index)
+    }
+
+    /// Takes out the block at `index` of the items.
+    fn remove_item(&mut self, index: usize) -> Option<Block> {
+        if !matches!(self.items.get(index), Some(Item::Block(_))) {
+            return None;
+        }
         let Item::Block(block) = self.items.remove(index) else {
-            unreachable!("position() matched a block");
+            unreachable!("it was just seen to be a block");
         };
         if let Some(Item::Trivia(trivia)) = self.items.get_mut(index) {
             if let Some(rest) = strip_blank_line(trivia) {
@@ -302,7 +424,9 @@ impl Document {
     fn ensure_trailing_newline(&mut self) {
         let nl = self.newline.as_str();
         match self.items.last_mut() {
-            Some(Item::Block(block)) if !block.footer.ends_with('\n') => block.footer.push_str(nl),
+            Some(Item::Block(block)) if !block.name.is_empty() && !block.footer.ends_with('\n') => {
+                block.footer.push_str(nl);
+            }
             Some(Item::Trivia(trivia)) if !trivia.ends_with('\n') => trivia.push_str(nl),
             _ => {}
         }
@@ -378,6 +502,57 @@ impl Block {
             body.push(value);
         }
         Self::with_body(name, '[', Body::List(body))
+    }
+
+    /// Lines outside the blocks of a nested document.
+    pub(super) fn loose(lines: Vec<DictLine>, newline: Newline) -> Self {
+        Self {
+            name: String::new(),
+            header: String::new(),
+            body: Body::Dict(Dict { lines, newline }),
+            footer: String::new(),
+        }
+    }
+
+    /// The text inside a text block with its own indentation taken off, for
+    /// [`Document::parse_nested`], and that indentation.
+    pub(crate) fn inside(&self) -> Option<(String, String)> {
+        let lines = &self.as_text()?.lines;
+        let indent = lines
+            .iter()
+            .find(|l| !l.trim().is_empty())
+            .map_or(INDENT, |l| &l[..l.len() - l.trim_start().len()])
+            .to_owned();
+        let text = lines
+            .iter()
+            .map(|line| {
+                if line.trim().is_empty() {
+                    return line.as_str();
+                }
+                line.strip_prefix(indent.as_str())
+                    .unwrap_or_else(|| line.trim_start())
+            })
+            .collect();
+        Some((text, indent))
+    }
+
+    /// Replaces the text inside a text block, each line indented by
+    /// `indent`: what [`Block::inside`] gives goes back in unchanged.
+    pub(crate) fn set_inside(&mut self, text: &str, indent: &str) {
+        if let Some(block) = self.as_text_mut() {
+            let nl = block.newline.as_str();
+            block.lines = text
+                .split_inclusive('\n')
+                .map(|line| {
+                    let end = if line.ends_with('\n') { "" } else { nl };
+                    if line.trim().is_empty() {
+                        format!("{line}{end}")
+                    } else {
+                        format!("{indent}{line}{end}")
+                    }
+                })
+                .collect();
+        }
     }
 
     fn with_body(name: &str, open: char, body: Body) -> Self {
@@ -681,8 +856,19 @@ impl Entry {
     /// Changes the value. A value containing line breaks is written as a
     /// multi-line value between `'''` markers.
     pub fn set_value(&mut self, value: &str) {
+        // A lone `[` would start a list.
+        self.write_value(value, value.contains('\n') || value.trim() == "[");
+    }
+
+    /// Changes the value, written between `'''` markers even when it is
+    /// one line.
+    pub(crate) fn set_multiline(&mut self, value: &str) {
+        self.write_value(value, true);
+    }
+
+    fn write_value(&mut self, value: &str, multiline: bool) {
         let nl = self.newline.as_str();
-        if value.contains('\n') {
+        if multiline {
             let inner = format!("{}{INDENT}", self.indent);
             let mut raw = format!("'''{nl}");
             for line in value.split('\n') {
@@ -699,7 +885,7 @@ impl Entry {
         } else {
             value.clone_into(&mut self.value_raw);
         }
-        if self.sep == ":" && !value.is_empty() {
+        if self.sep == ":" && !self.value_raw.is_empty() {
             ": ".clone_into(&mut self.sep);
         }
         value.clone_into(&mut self.value);

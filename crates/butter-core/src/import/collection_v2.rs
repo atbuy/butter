@@ -13,8 +13,8 @@ use super::convert::{self, pair, place};
 use super::structured::Value;
 use super::{Import, ImportError, Item, Level, Report, Source};
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, PartValue,
-    Request, Variable,
+    ApiKeyPlacement, Auth, Body, BodyFile, ContentKind, Defaults, Environment, Example,
+    ExampleRequest, ExampleResponse, FormPart, KeyValue, PartValue, Request, Variable,
 };
 
 pub(super) fn read(value: &Value, source: Source) -> Result<Import, ImportError> {
@@ -97,7 +97,9 @@ impl Reader {
                 } else if item.get("request").is_null() {
                     None
                 } else {
-                    Some(Item::Request(Box::new(self.request(item, &name, &at))))
+                    let request = self.request(item, &name, &at);
+                    let examples = self.examples(item.array("response"), &at);
+                    Some(Item::Request(Box::new(request), examples))
                 }
             })
             .collect()
@@ -149,10 +151,6 @@ impl Reader {
         let body = self.body(request.get("body"), &headers, at);
         let (pre, test) = events(item);
         convert::note_scripts([pre.as_ref(), test.as_ref(), None], &mut self.report, at);
-        if !item.array("response").is_empty() {
-            self.report
-                .add(Level::Skipped, "Saved example responses are left out.", at);
-        }
         let options: Vec<&str> = item
             .get("protocolProfileBehavior")
             .entries()
@@ -190,6 +188,72 @@ impl Reader {
             ..Request::default()
         };
         convert::finish(&mut out, &mut self.report, at);
+        out
+    }
+
+    /// The saved responses of a request.
+    fn examples(&mut self, responses: &[Value], at: &str) -> Vec<Example> {
+        let mut out: Vec<Example> = Vec::new();
+        for response in responses.iter().filter(|r| r.is_object()) {
+            let asked = response.get("originalRequest");
+            let request = if asked.is_null() {
+                ExampleRequest::default()
+            } else {
+                let (url, query, given_params) = url(asked.get("url"));
+                let (url, query) = convert::url_and_query(&url, query);
+                let mut headers = headers(asked.get("header"));
+                let body = self.body(asked.get("body"), &headers, at);
+                convert::tidy_content_type(&body, &mut headers, &mut self.report, at);
+                ExampleRequest {
+                    method: Some(convert::method(
+                        asked.str("method").unwrap_or("GET"),
+                        &mut self.report,
+                        at,
+                    )),
+                    path_params: convert::path_params(&url, &given_params),
+                    url,
+                    query,
+                    headers,
+                    body,
+                }
+            };
+            let status = response.text("code").trim().parse::<u16>().ok();
+            let body = response.text("body");
+            let headers = headers(response.get("header"));
+            let content = match super::curl::content_type(&headers) {
+                Some((media, _)) => ContentKind::of_media(&media),
+                None if serde_json::from_str::<serde_json::Value>(&body).is_ok() => {
+                    ContentKind::Json
+                }
+                None => ContentKind::Text,
+            };
+            // What is there is text, whatever its type.
+            let content = match content {
+                ContentKind::Binary => ContentKind::Text,
+                other => other,
+            };
+            let reason = match response.text("status").trim() {
+                "" => status.map_or("", crate::http::status_reason).to_owned(),
+                given => given.to_owned(),
+            };
+            let name = match response.text("name").trim() {
+                "" if reason.is_empty() => "Example".to_owned(),
+                "" => reason.clone(),
+                name => name.split_whitespace().collect::<Vec<_>>().join(" "),
+            };
+            out.push(Example {
+                name: super::free_name(&out, name),
+                description: None,
+                request,
+                response: ExampleResponse {
+                    status,
+                    reason,
+                    headers,
+                    content,
+                    body,
+                },
+            });
+        }
         out
     }
 

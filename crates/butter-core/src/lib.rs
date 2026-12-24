@@ -13,6 +13,7 @@ pub mod collection;
 pub mod compare;
 pub mod cookies;
 pub mod dynamic;
+pub mod example;
 pub mod export;
 pub mod git;
 pub mod history;

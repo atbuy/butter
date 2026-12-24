@@ -31,10 +31,11 @@ mod workspace;
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub(crate) use convert::place;
 pub use openapi::operation_key;
 pub use shell::Dialect;
 
-use crate::model::{Defaults, Environment, Request};
+use crate::model::{Defaults, Environment, Example, Request};
 
 /// What was read. Formats are told apart by their content and described in
 /// neutral words.
@@ -84,7 +85,8 @@ impl fmt::Display for Source {
 /// A request or folder to add to a collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
-    Request(Box<Request>),
+    /// A request and its examples.
+    Request(Box<Request>, Vec<Example>),
     Folder {
         name: String,
         /// Headers, auth and variables the requests inside inherit.
@@ -96,7 +98,7 @@ pub enum Item {
 impl Item {
     pub fn name(&self) -> &str {
         match self {
-            Item::Request(request) => &request.name,
+            Item::Request(request, _) => &request.name,
             Item::Folder { name, .. } => name,
         }
     }
@@ -165,7 +167,7 @@ impl Import {
         fn walk<'a>(items: &'a [Item], out: &mut Vec<&'a Request>) {
             for item in items {
                 match item {
-                    Item::Request(request) => out.push(request),
+                    Item::Request(request, _) => out.push(request),
                     Item::Folder { items, .. } => walk(items, out),
                 }
             }
@@ -180,7 +182,7 @@ impl Import {
         fn walk(items: &[Item], counts: &mut (usize, usize)) {
             for item in items {
                 match item {
-                    Item::Request(_) => counts.0 += 1,
+                    Item::Request(_, _) => counts.0 += 1,
                     Item::Folder { items, .. } => {
                         counts.1 += 1;
                         walk(items, counts);
@@ -192,6 +194,18 @@ impl Import {
         walk(&self.items, &mut counts);
         counts
     }
+}
+
+/// `name`, or with ` 2`, ` 3`… when one of `examples` has it.
+fn free_name(examples: &[Example], name: String) -> String {
+    let taken = |name: &str| examples.iter().any(|e| e.name == name);
+    if !taken(&name) {
+        return name;
+    }
+    (2..=examples.len() + 2)
+        .map(|n| format!("{name} {n}"))
+        .find(|name| !taken(name))
+        .unwrap_or(name)
 }
 
 /// Choices for reading. The defaults take everything.

@@ -13,7 +13,8 @@ use super::{Tree, after_response, note_captures_and_assertions, place, script_te
 use crate::import::structured::Value;
 use crate::import::{Item, Level, Report};
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, Defaults, Environment, FormPart, KeyValue, PartValue, Request,
+    ApiKeyPlacement, Auth, Body, ContentKind, Defaults, Environment, Example, ExampleRequest,
+    FormPart, KeyValue, PartValue, Request,
 };
 
 /// The schema every format 2.1 collection names, by which other apps tell
@@ -88,8 +89,15 @@ impl Writer {
         items
             .iter()
             .map(|item| match item {
-                Item::Request(request) => {
-                    self.request(request, &place(parent, &request.name), inherited)
+                Item::Request(request, examples) => {
+                    let at = place(parent, &request.name);
+                    let mut out = self.request(request, &at, inherited);
+                    let responses: Vec<Value> =
+                        examples.iter().map(|e| self.example(e, &at)).collect();
+                    if !responses.is_empty() {
+                        push(&mut out, "response", arr(responses));
+                    }
+                    out
                 }
                 Item::Folder {
                     name,
@@ -249,6 +257,64 @@ impl Writer {
             self.report.add(
                 Level::Skipped,
                 format!("Request settings are left out ({}).", others.join(", ")),
+                at,
+            );
+        }
+        out
+    }
+
+    /// An example as a saved response, with the request that gave it.
+    fn example(&mut self, example: &Example, at: &str) -> Value {
+        let (asked, given) = (&example.request, &example.response);
+        let mut out = obj(vec![("name", s(&example.name))]);
+        if *asked != ExampleRequest::default() {
+            let mut headers = asked.headers.clone();
+            let body = self.body(&asked.body, &mut headers, at);
+            let mut request = obj(vec![
+                ("method", s(asked.method.map_or("GET", |m| m.as_str()))),
+                ("header", arr(headers.iter().map(pair).collect())),
+            ]);
+            if let Some(body) = body {
+                push(&mut request, "body", body);
+            }
+            let whole = Request {
+                url: asked.url.clone(),
+                query: asked.query.clone(),
+                path_params: asked.path_params.clone(),
+                ..Request::default()
+            };
+            push(&mut request, "url", url(&whole));
+            push(&mut out, "originalRequest", request);
+        }
+        if let Some(status) = given.status {
+            push(&mut out, "status", s(&given.reason));
+            push(&mut out, "code", Value::Number(status.to_string()));
+        }
+        // The body's type is known by this header alone.
+        let mut headers = given.headers.clone();
+        if !given.body.is_empty() {
+            set_content_type(&mut headers, given.media());
+        }
+        push(
+            &mut out,
+            "header",
+            arr(headers.iter().filter(|h| h.enabled).map(pair).collect()),
+        );
+        push(&mut out, "cookie", arr(Vec::new()));
+        if given.content == ContentKind::Binary && !given.body.is_empty() {
+            self.report.add(
+                Level::Lost,
+                "Example responses that aren't text are exported without their body.",
+                at,
+            );
+            push(&mut out, "body", s(""));
+        } else {
+            push(&mut out, "body", s(&given.body));
+        }
+        if example.description.is_some() {
+            self.report.add(
+                Level::Skipped,
+                "Descriptions of examples are left out: the format has no place for them.",
                 at,
             );
         }

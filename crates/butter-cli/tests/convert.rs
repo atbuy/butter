@@ -92,7 +92,7 @@ fn nothing_is_written_when_something_would_be_lost() {
     let root = shop(dir.path(), "shop");
     let health = root.join("health.bru");
     let mut bru = fs::read_to_string(&health).unwrap();
-    bru.push_str("\nexample {\n  name: Fine\n}\n");
+    bru.push_str("\nlater {\n  name: Fine\n}\n");
     fs::write(&health, bru).unwrap();
 
     let out = butter(dir.path(), &["convert", "shop", "--to", "butter"]);
@@ -100,8 +100,7 @@ fn nothing_is_written_when_something_would_be_lost() {
     let stdout = text(&out.stdout);
     assert!(stdout.starts_with("Didn't convert “Shop API”"), "{stdout}");
     assert!(
-        stdout
-            .contains("not carried over  Blocks Butter doesn't read aren't carried over: example."),
+        stdout.contains("not carried over  Blocks Butter doesn't read aren't carried over: later."),
         "{stdout}"
     );
     assert!(health.is_file());

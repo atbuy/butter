@@ -19,8 +19,8 @@ use super::convert::{self, pair, place};
 use super::structured::Value;
 use super::{Import, ImportError, Item, Level, Report, Source};
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, Defaults, Environment, FormPart, KeyValue, Method, PartValue,
-    Request, Variable,
+    ApiKeyPlacement, Auth, Body, ContentKind, Defaults, Environment, Example, ExampleRequest,
+    ExampleResponse, FormPart, KeyValue, Method, PartValue, Request, Variable,
 };
 
 /// How deep a schema is followed when making an example from it.
@@ -118,6 +118,7 @@ pub(super) fn read(root: &Value, source: Source) -> Result<Import, ImportError> 
         swagger: matches!(source, Source::OpenApi { major: 2, .. }),
         report: Report::default(),
         credentials: Vec::new(),
+        answering: false,
     };
     let info = root.get("info");
     let title = info
@@ -162,6 +163,8 @@ struct Spec<'a> {
     report: Report,
     /// Variables the auth fills in: secret, set per environment.
     credentials: Vec<String>,
+    /// While responses are read: samples have what only the server sets.
+    answering: bool,
 }
 
 impl<'a> Spec<'a> {
@@ -473,7 +476,8 @@ impl<'a> Spec<'a> {
                     );
                 }
                 let request = self.request(op, shared, path, method, name, schemes, global, &at);
-                let request = Item::Request(Box::new(request));
+                let examples = self.responses(op, &request, &at);
+                let request = Item::Request(Box::new(request), examples);
                 match folder {
                     Some(folder) => match folders.iter_mut().find(|(n, _, _)| *n == folder) {
                         Some((_, _, items)) => items.push(request),
@@ -666,30 +670,163 @@ impl<'a> Spec<'a> {
         }
     }
 
+    /// An example for each response the operation describes, or for each
+    /// example a response gives when it has several.
+    fn responses(&mut self, op: &'a Value, request: &Request, at: &str) -> Vec<Example> {
+        self.answering = true;
+        let mut out = Vec::new();
+        for (code, response) in op.get("responses").entries() {
+            let response = self.resolve(response, at);
+            if !response.is_object() {
+                continue;
+            }
+            // `2XX` stands for any such status, `default` for all others.
+            let status = code.to_ascii_uppercase().replace("XX", "00").parse::<u16>();
+            let status = status.ok().filter(|s| (100..1000).contains(s));
+            let reason = status.map_or("", crate::http::status_reason).to_owned();
+            let described = response.text("description");
+            let mut headers = self.response_headers(response, at);
+            let (media, bodies) = self.response_bodies(op, response, at);
+            let content = media.as_deref().map_or_default(ContentKind::of_media);
+            if let Some(media) = media {
+                headers.retain(|h| !h.name.eq_ignore_ascii_case("content-type"));
+                headers.insert(0, pair("Content-Type", media, false));
+            }
+            for (given, body, from_schema) in bodies {
+                let (name, mut notes) = match given {
+                    Some((name, notes)) => (name, notes),
+                    None => response_name(&described, &reason, code),
+                };
+                if from_schema {
+                    if !notes.is_empty() {
+                        notes.push_str("\n\n");
+                    }
+                    notes.push_str("Made from the schema.");
+                }
+                out.push(Example {
+                    name: super::free_name(&out, name),
+                    description: Some(notes).filter(|n| !n.is_empty()),
+                    request: ExampleRequest::of(request),
+                    response: ExampleResponse {
+                        status,
+                        reason: reason.clone(),
+                        headers: headers.clone(),
+                        content: content.clone(),
+                        body,
+                    },
+                });
+            }
+        }
+        self.answering = false;
+        out
+    }
+
+    /// The headers a response describes, those it gives a value for.
+    fn response_headers(&mut self, response: &'a Value, at: &str) -> Vec<KeyValue> {
+        let mut out = Vec::new();
+        for (name, header) in response.get("headers").entries() {
+            let header = self.resolve(header, at);
+            let value = self.param_value(header, at);
+            if !value.is_empty() && !value.contains(['\r', '\n']) {
+                out.push(pair(name, value, false));
+            }
+        }
+        out
+    }
+
+    /// The preferred media type of a response and the bodies it gives.
+    fn response_bodies(
+        &mut self,
+        op: &'a Value,
+        response: &'a Value,
+        at: &str,
+    ) -> (Option<String>, Vec<GivenBody>) {
+        let none = || vec![(None, String::new(), false)];
+        if self.swagger {
+            let schema = response.get("schema");
+            let examples = response.get("examples").entries();
+            let produces = op
+                .get("produces")
+                .as_array()
+                .or_else(|| self.root.get("produces").as_array())
+                .unwrap_or_default();
+            if schema.is_null() && examples.is_empty() {
+                return (None, none());
+            }
+            if let Some((media, value)) = examples.iter().min_by_key(|(m, _)| rank(m)) {
+                return (Some(media.clone()), vec![(None, body_text(value), false)]);
+            }
+            let media = produces
+                .iter()
+                .map(Value::as_text)
+                .min_by_key(|m| rank(m))
+                .unwrap_or_else(|| "application/json".to_owned());
+            let body = self.schema_body(&media, schema, at);
+            return (Some(media), vec![(None, body.0, body.1)]);
+        }
+        let content = response.get("content").entries();
+        let Some((media, spec)) = content.iter().min_by_key(|(m, _)| rank(m)) else {
+            return (None, none());
+        };
+        let spec = self.resolve(spec, at);
+        if !spec.get("example").is_null() {
+            let body = body_text(spec.get("example"));
+            return (Some(media.clone()), vec![(None, body, false)]);
+        }
+        let mut named = Vec::new();
+        for (key, example) in spec.get("examples").entries() {
+            let example = self.resolve(example, at);
+            if example.get("value").is_null() {
+                continue;
+            }
+            let given = |field: &str| one_line(&example.text(field));
+            let name = Some(given("summary"))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| one_line(key));
+            let notes = example.text("description").trim().to_owned();
+            named.push((Some((name, notes)), body_text(example.get("value")), false));
+        }
+        if named.is_empty() {
+            let (body, made) = self.schema_body(media, spec.get("schema"), at);
+            named.push((None, body, made));
+        }
+        (Some(media.clone()), named)
+    }
+
+    /// A body made from a schema, when it is of a kind that can be, and
+    /// whether it was.
+    fn schema_body(&mut self, media: &str, schema: &'a Value, at: &str) -> (String, bool) {
+        let whole = self.resolve(schema, at);
+        if whole.is_null() || is_binary(whole) {
+            return (String::new(), false);
+        }
+        let given = ["example", "default", "const"]
+            .iter()
+            .any(|key| !whole.get(key).is_null())
+            || !whole.array("examples").is_empty();
+        let json = ContentKind::of_media(media) == ContentKind::Json;
+        if !json && !given {
+            return (String::new(), false);
+        }
+        let sample = self.sample(schema, 0, at);
+        if sample.is_null() {
+            // The schema says nothing about it.
+            return (String::new(), false);
+        }
+        let text = if json {
+            sample.to_pretty_json()
+        } else {
+            body_text(&sample)
+        };
+        (text, !given)
+    }
+
     /// An OpenAPI 3 request body: its preferred media type.
     fn body(&mut self, body: &'a Value, headers: &mut Vec<KeyValue>, at: &str) -> Body {
         let content = body.get("content").entries();
         if content.is_empty() {
             return Body::None;
         }
-        let rank = |media: &str| {
-            let media = media.to_ascii_lowercase();
-            if media == "application/json" {
-                0
-            } else if media.ends_with("+json") || media.contains("/json") {
-                1
-            } else if media == "application/x-www-form-urlencoded" {
-                2
-            } else if media == "multipart/form-data" {
-                3
-            } else if media.ends_with("/xml") || media.ends_with("+xml") {
-                4
-            } else if media.starts_with("text/") {
-                5
-            } else {
-                6
-            }
-        };
         let (media, spec) = content
             .iter()
             .min_by_key(|(m, _)| rank(m))
@@ -1014,7 +1151,13 @@ impl<'a> Spec<'a> {
             "object" | "" if has_properties => {
                 let mut entries = Vec::new();
                 for (name, property) in self.properties_in(schema, stack, at) {
-                    if property.is_true("readOnly") {
+                    // Set by the server, or only ever sent to it.
+                    let hidden = if self.answering {
+                        "writeOnly"
+                    } else {
+                        "readOnly"
+                    };
+                    if property.is_true(hidden) {
                         continue;
                     }
                     let value = self.sample_in(property, depth + 1, stack, at);
@@ -1300,6 +1443,61 @@ fn percent_decode(text: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A body a response gives: its example's name and description when it has
+/// them, the text, and whether it was made from a schema.
+type GivenBody = (Option<(String, String)>, String, bool);
+
+/// Which of several media types to take, the lowest first.
+fn rank(media: &str) -> u8 {
+    let media = media.to_ascii_lowercase();
+    if media == "application/json" {
+        0
+    } else if media.ends_with("+json") || media.contains("/json") {
+        1
+    } else if media == "application/x-www-form-urlencoded" {
+        2
+    } else if media == "multipart/form-data" {
+        3
+    } else if media.ends_with("/xml") || media.ends_with("+xml") {
+        4
+    } else if media.starts_with("text/") {
+        5
+    } else {
+        6
+    }
+}
+
+/// An example body as text: text as it is, anything else as JSON.
+fn body_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_pretty_json(),
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A name for a response without one: its description when that is short,
+/// otherwise the words for its status, and the description to keep.
+fn response_name(described: &str, reason: &str, code: &str) -> (String, String) {
+    const LONGEST: usize = 60;
+    let described = described.trim();
+    let line = one_line(described);
+    let line = line.trim_end_matches('.');
+    if !line.is_empty() && line.chars().count() <= LONGEST {
+        return (line.to_owned(), String::new());
+    }
+    let name = match (reason, code) {
+        ("", "default") => "Default response".to_owned(),
+        ("", code) => format!("Status {code}"),
+        (reason, _) => reason.to_owned(),
+    };
+    (name, described.to_owned())
 }
 
 #[cfg(test)]

@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::model::{
-    ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, PartValue,
-    Request,
+    ApiKeyPlacement, Auth, Body, BodyFile, ContentKind, Defaults, Environment, Example,
+    ExampleRequest, ExampleResponse, FormPart, KeyValue, PartValue, Request,
 };
 
 use super::FORMAT_VERSION;
@@ -95,9 +95,55 @@ pub fn environment(environment: &Environment) -> String {
     w.finish()
 }
 
+/// One entry of a request's `<stem>.examples.toml`, starting with its
+/// `[[example]]` line.
+pub fn example(example: &Example) -> String {
+    let mut w = Writer::default();
+    w.line("[[example]]");
+    w.in_table = true;
+    w.string("name", &example.name);
+    if let Some(description) = example.description.as_deref().filter(|d| !d.is_empty()) {
+        w.string("description", description);
+    }
+    let request = &example.request;
+    if *request != ExampleRequest::default() {
+        w.table("example.request");
+        if let Some(method) = request.method {
+            w.string("method", method.as_str());
+        }
+        w.string("url", &request.url);
+        w.pairs("params", &request.query, "value");
+        w.pairs("path_params", &request.path_params, "value");
+        w.pairs("headers", &request.headers, "value");
+        w.prefix = "example.request.";
+        w.body(&request.body);
+        w.prefix = "";
+    }
+    let response = &example.response;
+    if *response != ExampleResponse::default() {
+        w.table("example.response");
+        if let Some(status) = response.status {
+            w.line(&format!("status = {status}"));
+        }
+        let usual = response.status.map_or("", crate::http::status_reason);
+        if response.reason != usual {
+            w.string("reason", &response.reason);
+        }
+        w.pairs("headers", &response.headers, "value");
+        if !response.body.is_empty() || response.content != ContentKind::default() {
+            w.table("example.response.body");
+            w.string("type", response.content.as_str());
+            w.line(&format!("content = {}", multi(&response.body)));
+        }
+    }
+    w.finish()
+}
+
 #[derive(Default)]
 struct Writer {
     out: String,
+    /// What table names start with: where a body goes in an example.
+    prefix: &'static str,
     /// Inside a `[table]`, where lists follow the keys without a blank line.
     in_table: bool,
 }
@@ -126,7 +172,7 @@ impl Writer {
     fn table(&mut self, name: &str) {
         self.gap();
         self.in_table = true;
-        self.line(&format!("[{name}]"));
+        self.line(&format!("[{}{name}]", self.prefix));
     }
 
     /// `key = [ { name = "…", <value_key> = "…" }, … ]`, one entry per line.

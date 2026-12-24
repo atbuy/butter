@@ -19,6 +19,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::examples::SUFFIX;
 use super::request_file::{RequestFile, write_atomically};
 use super::settings_file::new_folder_file;
 use super::{
@@ -29,7 +30,7 @@ use crate::bru::Document;
 use crate::butter::{self, normalize};
 use crate::import::{Level, Report};
 use crate::local::{CLIENT_CERTIFICATE_SECRETS, LocalSettings, PROXY_PASSWORD, PROXY_SECRETS};
-use crate::model::{Auth, Defaults, Environment, Request};
+use crate::model::{Auth, Defaults, Environment, Example, Request};
 use crate::secrets::{LOCAL_DIR, SECRETS_FILE, SecretError, SecretStore};
 
 /// Script files beside `.butter` files, by the field they fill.
@@ -610,6 +611,7 @@ impl Planner<'_> {
             .file_stem()
             .map_or_default(|s| s.to_string_lossy().into_owned());
         self.scripts_beside(&dir, &stem, &at);
+        let examples = self.examples(path, &at);
         let new_path = path.with_extension(self.to.extension());
         let text = match request_text(self.to, &self.root().join(&new_path), request) {
             Ok(text) => text,
@@ -646,6 +648,7 @@ impl Planner<'_> {
             }
             None => self.unreadable(&at),
         }
+        let text = self.write_examples(&new_path, text, &examples, &at);
         self.files.push((new_path, text));
         self.write_scripts(
             &dir,
@@ -656,6 +659,85 @@ impl Planner<'_> {
                 request.tests.as_ref(),
             ],
         );
+    }
+
+    /// The examples of the request file at `path`, noting what they have
+    /// that Butter doesn't read. The file beside a `.butter` file goes.
+    fn examples(&mut self, path: &Path, at: &str) -> Vec<Example> {
+        let mut at = at.to_owned();
+        if self.from() == Format::Butter {
+            let beside = path.with_extension(SUFFIX);
+            if !self.replace(beside.clone()) {
+                return Vec::new();
+            }
+            at = place(&beside);
+            let text = fs::read_to_string(self.root().join(&beside)).unwrap_or_default();
+            if has_comment(&normalize(&text).0) {
+                self.report
+                    .add(Level::Changed, "Comments aren't carried over.", &at);
+            }
+        }
+        let read = RequestFile::open(self.root().join(path))
+            .and_then(|file| Ok((file.examples()?, file.unknown_in_examples())));
+        match read {
+            Ok((examples, unknown)) => {
+                if !unknown.is_empty() {
+                    self.report.add(
+                        Level::Lost,
+                        format!(
+                            "Parts of examples Butter doesn't read aren't carried over: {}.",
+                            unknown.join(", ")
+                        ),
+                        &at,
+                    );
+                }
+                examples
+            }
+            Err(err) => {
+                self.report.add(
+                    Level::Lost,
+                    format!("The examples couldn't be read: {err}."),
+                    &at,
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// The text of the request file at `path` with `examples`, those of a
+    /// `.butter` file in a file beside it.
+    fn write_examples(
+        &mut self,
+        path: &Path,
+        text: String,
+        examples: &[Example],
+        at: &str,
+    ) -> String {
+        if examples.is_empty() {
+            return text;
+        }
+        let Ok(file) = RequestFile::unsaved(self.root().join(path), &text) else {
+            return text;
+        };
+        let mut file = file.without_examples();
+        let mut written = Vec::new();
+        for example in examples {
+            match file.insert_example(written.len(), example) {
+                Ok(()) => written.push(example.clone()),
+                Err(err) => self.report.add(
+                    Level::Lost,
+                    format!("The example {} isn't carried over: {err}.", example.name),
+                    at,
+                ),
+            }
+        }
+        if file.examples().ok().as_ref() != Some(&written) {
+            self.lost_fields(&["examples"], at);
+        }
+        if let Some(beside) = file.examples_text() {
+            self.files.push((path.with_extension(SUFFIX), beside));
+        }
+        file.text().unwrap_or(text)
     }
 
     fn environments(&mut self) {
@@ -836,6 +918,7 @@ impl Planner<'_> {
                 "format",
                 "name",
                 "order",
+                "tags",
                 "method",
                 "url",
                 "params",
@@ -893,7 +976,9 @@ impl Planner<'_> {
                 .add(Level::Changed, "Comments aren't carried over.", &at);
         }
         let known: &[&str] = match kind {
-            Kind::Request => &["info", "http", "graphql", "runtime", "settings", "docs"],
+            Kind::Request => &[
+                "info", "http", "graphql", "runtime", "settings", "docs", "examples",
+            ],
             Kind::Folder | Kind::Settings => &["info", "request", "docs"],
             Kind::Collection => &[
                 "opencollection",
@@ -998,6 +1083,7 @@ fn known_bru_block(kind: Kind, name: &str) -> bool {
                     "tests",
                     "docs",
                     "settings",
+                    "example",
                 ]
                 .contains(&name)
         }

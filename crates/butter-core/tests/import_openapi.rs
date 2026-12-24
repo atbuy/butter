@@ -59,7 +59,7 @@ fn request<'a>(import: &'a Import, folder: &str, name: &str) -> &'a Request {
         })
         .and_then(|items| {
             items.iter().find_map(|i| match i {
-                Item::Request(r) if r.name == name => Some(&**r),
+                Item::Request(r, _) if r.name == name => Some(&**r),
                 _ => None,
             })
         })
