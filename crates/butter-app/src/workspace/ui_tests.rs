@@ -1587,3 +1587,78 @@ fn sending_one_several_times_asks_once_where_that_is_wanted(cx: &mut TestAppCont
     assert_eq!(finished(&w, cx).len(), 4);
     assert_eq!(received(&server).len(), 4);
 }
+
+fn sidebar_open(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.read_entity(w, |w, _| w.sidebar_open)
+}
+
+/// Whether the focus is on the tab shown, or in it.
+fn tab_focused(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    let tab = active_tab(w, cx).expect("no tab shown");
+    cx.update(|window, cx| tab.focus_handle(cx).contains_focused(window, cx))
+}
+
+#[gpui::test]
+fn shortcuts_keep_working_once_the_sidebar_is_hidden(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+
+    // Without a tab, from the requests and from the history.
+    for list in ["ctrl-0", "ctrl-h"] {
+        cx.simulate_keystrokes(list);
+        assert!(sidebar_open(&w, cx));
+        cx.simulate_keystrokes("ctrl-b");
+        assert!(!sidebar_open(&w, cx), "{list}");
+        cx.simulate_keystrokes("ctrl-b");
+        assert!(sidebar_open(&w, cx), "{list}");
+    }
+
+    // With one, the focus goes to it.
+    cx.simulate_keystrokes("ctrl-0 end enter");
+    cx.run_until_parked();
+    for list in ["ctrl-0", "ctrl-h"] {
+        cx.simulate_keystrokes(list);
+        cx.run_until_parked();
+        assert!(!tab_focused(&w, cx), "{list}");
+        cx.simulate_keystrokes("ctrl-b");
+        assert!(!sidebar_open(&w, cx), "{list}");
+        assert!(tab_focused(&w, cx), "{list}");
+        // The same list comes back, with the focus in it.
+        cx.simulate_keystrokes(list);
+        assert!(sidebar_open(&w, cx), "{list}");
+        assert!(!tab_focused(&w, cx), "{list}");
+    }
+}
+
+#[gpui::test]
+fn hiding_the_sidebar_leaves_the_focus_in_a_field(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter ctrl-l ctrl-a");
+    cx.simulate_keystrokes("ctrl-b");
+    assert!(!sidebar_open(&w, cx));
+    cx.simulate_input("http://example.test/typed");
+    let view = shown(&w, cx).unwrap();
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.url().to_owned()),
+        "http://example.test/typed"
+    );
+}
+
+#[gpui::test]
+fn shortcuts_keep_working_once_a_tab_is_closed(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter ctrl-l");
+    cx.run_until_parked();
+    assert!(tab_focused(&w, cx));
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(active_tab(&w, cx).is_none());
+    cx.simulate_keystrokes("ctrl-b");
+    assert!(!sidebar_open(&w, cx));
+}

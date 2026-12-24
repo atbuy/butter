@@ -20,9 +20,10 @@ use butter_core::sending::{Owner, Spot};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, MouseButton, MouseUpEvent, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseButton, MouseUpEvent, ParentElement as _, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Window, div, px,
 };
 use gpui_component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_component::menu::ContextMenuExt as _;
@@ -114,6 +115,20 @@ impl TabView {
             TabView::GitPanel(_) => "Git".to_owned(),
             TabView::Runner(view) => format!("Run · {}", view.read(cx).name()),
             TabView::Together(view) => view.read(cx).name(),
+        }
+    }
+
+    /// What takes the keys while the tab is shown and nothing in it has the
+    /// focus.
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self {
+            TabView::Request(view) => view.focus_handle(cx),
+            TabView::Settings(view) => view.focus_handle(cx),
+            TabView::History(view) => view.focus_handle(cx),
+            TabView::Git(view) => view.focus_handle(cx),
+            TabView::GitPanel(view) => view.focus_handle(cx),
+            TabView::Runner(view) => view.focus_handle(cx),
+            TabView::Together(view) => view.focus_handle(cx),
         }
     }
 

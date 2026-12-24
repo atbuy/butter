@@ -145,6 +145,7 @@ impl Workspace {
                 theme::apply(Appearance::System, window, cx);
             }
         });
+        let focus_lost = cx.on_focus_lost(window, Self::restore_focus);
         let mut this = Self {
             screen: Screen::Start,
             settings,
@@ -153,12 +154,39 @@ impl Workspace {
             open_generation: 0,
             settings_dialog: None,
             focus,
-            _subscriptions: vec![follow_desktop, vim_mode::observe(cx)],
+            _subscriptions: vec![follow_desktop, focus_lost, vim_mode::observe(cx)],
         };
         if let Some(path) = open {
             this.open(path, window, cx);
         }
         this
+    }
+
+    /// Keeps the shortcuts working when what had the focus is gone, such as a
+    /// hidden sidebar or a closed tab: keys reach the workspace only from
+    /// something in it. The focus goes to the closest thing around it that is
+    /// still there, or else to the tab shown.
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What was outside the workspace, a dialog, gives the focus back
+        // itself.
+        let Some(around) = window
+            .focus_lost_restore_target(cx)
+            .filter(|around| self.focus.contains(around, window))
+        else {
+            return;
+        };
+        let shown = match &self.screen {
+            Screen::Collection(open) => open
+                .editor
+                .read(cx)
+                .active_tab()
+                .map(|tab| tab.focus_handle(cx)),
+            _ => None,
+        };
+        let focus = shown
+            .filter(|shown| around == self.focus && shown.is_rendered(window))
+            .unwrap_or(around);
+        window.focus(&focus, cx);
     }
 
     #[cfg(test)]
