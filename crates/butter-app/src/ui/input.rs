@@ -9,10 +9,13 @@
 //!   red while focused, and [`field_error`] under the field says why.
 //! - `mono` for values typed exactly: URLs, headers, variables.
 //! - Escape in a field changed since it was focused puts its earlier value
-//!   back; a second Escape goes on to whatever Escape does around it.
+//!   back, as an edit of its own: whoever listens to the field hears of it,
+//!   and undo reverses it. A second Escape goes on to whatever Escape does
+//!   around it.
 //! - [`Input::number`] keeps a field to whole numbers, which Up and Down step.
 
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 
 use gpui::{
     App, ElementId, Entity, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
@@ -64,6 +67,7 @@ pub fn input(state: &Entity<InputState>) -> Input {
         error: false,
         mono: false,
         restores: true,
+        on_restore: None,
         number: None,
     }
 }
@@ -84,8 +88,11 @@ pub struct Input {
     error: bool,
     mono: bool,
     restores: bool,
+    on_restore: Option<RestoreHandler>,
     number: Option<RangeInclusive<u64>>,
 }
+
+type RestoreHandler = Rc<dyn Fn(&mut App)>;
 
 impl Input {
     /// Without fill or border, for a field inside a table cell.
@@ -110,6 +117,13 @@ impl Input {
     /// default; off for fields where Escape already cancels or closes.
     pub fn restore_on_escape(mut self, restores: bool) -> Self {
         self.restores = restores;
+        self
+    }
+
+    /// Runs `handler` when Escape puts back the earlier value, before the
+    /// field reports the change.
+    pub fn on_restore(mut self, handler: impl Fn(&mut App) + 'static) -> Self {
+        self.on_restore = Some(Rc::new(handler));
         self
     }
 
@@ -282,6 +296,7 @@ impl RenderOnce for Input {
         wrapper.style().refine(&self.style);
         let state = self.state.clone();
         let restores = self.restores;
+        let on_restore = self.on_restore;
         wrapper
             .on_hover(move |over, _, cx| {
                 hovered.update(cx, |h, cx| {
@@ -294,7 +309,12 @@ impl RenderOnce for Input {
             .on_action(move |_: &Escape, window, cx| {
                 let earlier = start.read(cx).clone();
                 if restores && state.read(cx).value() != earlier {
-                    state.update(cx, |s, cx| s.set_value(earlier, window, cx));
+                    if let Some(handler) = &on_restore {
+                        handler(cx);
+                    }
+                    // `set_value` reports no change, so whoever holds the
+                    // value would keep the edit.
+                    state.update(cx, |s, cx| s.replace_all(earlier, window, cx));
                 } else {
                     cx.propagate();
                 }
@@ -402,7 +422,7 @@ mod tests {
         AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
         Render, TestAppContext, VisualTestContext, Window, div,
     };
-    use gpui_component::input::{Escape, InputState};
+    use gpui_component::input::{Escape, InputEvent, InputState};
 
     use crate::keymap::UserKeys;
 
@@ -474,6 +494,27 @@ mod tests {
         assert_eq!(escapes.get(), 0, "and goes no further");
         cx.simulate_keystrokes("escape");
         assert_eq!(escapes.get(), 1, "the second goes on to the form");
+    }
+
+    #[gpui::test]
+    fn escape_reports_the_change_and_can_be_undone(cx: &mut TestAppContext) {
+        let (field, _, cx) = open("orders", true, false, cx);
+        cx.simulate_keystrokes("end");
+        cx.simulate_input("-v2");
+        let heard = Rc::new(Cell::new(0));
+        let count = heard.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&field, move |_, event: &InputEvent, _| {
+                if matches!(event, InputEvent::Change) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(value(&field, cx), "orders");
+        assert_eq!(heard.get(), 1, "whoever holds the value hears of it");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(value(&field, cx), "orders-v2", "undo brings the edit back");
     }
 
     #[gpui::test]

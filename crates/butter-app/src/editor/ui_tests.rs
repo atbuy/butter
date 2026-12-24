@@ -896,6 +896,86 @@ fn resting_on_a_variable_shows_where_it_is_set(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn escape_takes_back_a_url_edit(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    let (request, file) = (f.draft(cx), f.read(LIST));
+    f.type_in_url("&limit=5", cx);
+    assert_eq!(f.dirty(cx), 1);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(f.url_field(cx), request.url);
+    assert_eq!(f.draft(cx), request, "the params follow the URL back");
+    assert_eq!(f.dirty(cx), 0);
+    // An edit made and saved after it holds nothing of the one taken back.
+    f.type_in_url("&page=2", cx);
+    f.with_editor(cx, |e, _, cx| e.save_active(cx));
+    let saved = f.read(LIST);
+    assert_ne!(saved, file);
+    assert!(saved.contains("/orders?status=open&page=2\""), "{saved}");
+    assert!(!saved.contains("limit"), "{saved}");
+}
+
+#[gpui::test]
+fn escape_takes_back_an_auth_edit(cx: &mut TestAppContext) {
+    use crate::auth_editor::Kind;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.section(Section::Auth, cx);
+    let (_, auth, _) = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.editors())
+    };
+    auth.update_in(cx, |a, window, cx| a.set_kind(Kind::Bearer, window, cx));
+    cx.run_until_parked();
+    let before = f.draft(cx).auth;
+    let token = cx.read_entity(&auth, |a, _| a.field(0));
+    let focus = cx.read_entity(&token, gpui::Focusable::focus_handle);
+    Fixture::type_into(&focus, "abc", cx);
+    assert_ne!(f.draft(cx).auth, before);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(f.draft(cx).auth, before);
+}
+
+#[gpui::test]
+fn escape_does_not_open_the_suggestions_again(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(HEALTH, true, cx);
+    f.section(Section::Headers, cx);
+    let table = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.table_for_test(2))
+    };
+    table.update_in(cx, |t, window, cx| {
+        t.set_pairs(&[KeyValue::new("Content", "")], window, cx);
+    });
+    cx.run_until_parked();
+    let (name, cell) = cx.read_entity(&table, |t, _| (t.cell(0, false), t.cell_view(0, false)));
+    let focus = cx.read_entity(&name, gpui::Focusable::focus_handle);
+    Fixture::type_into(&focus, "-t", cx);
+    let labels = |cx: &mut VisualTestContext| cx.read_entity(&cell, |c, _| c.menu_labels());
+    assert_eq!(labels(cx), ["Content-Type"], "typing suggests");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(labels(cx).is_empty(), "the first Escape closes the menu");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_entity(&name, |n, _| n.value().to_string()),
+        "Content"
+    );
+    assert!(
+        labels(cx).is_empty(),
+        "the second restores, and opens nothing"
+    );
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("-");
+    cx.run_until_parked();
+    assert_ne!(labels(cx), Vec::<String>::new(), "typing on suggests again");
+}
+
+#[gpui::test]
 fn header_names_and_values_are_suggested(cx: &mut TestAppContext) {
     let (f, cx) = open(TabMode::Tabs, cx);
     f.show(HEALTH, true, cx);

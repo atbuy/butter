@@ -176,6 +176,16 @@ fn saving_writes_one_line_and_the_secret_store(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn escape_takes_back_a_variable_edit(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.type_in(1, true, "-ops", cx);
+    assert!(f.dirty(cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!f.dirty(cx), "nothing is left to save");
+}
+
+#[gpui::test]
 fn the_lock_makes_a_variable_secret(cx: &mut TestAppContext) {
     let (f, cx) = open(cx);
     // Row 1 is username, "ada".

@@ -77,6 +77,9 @@ pub struct VarInput {
     scope: Option<Entity<VarScope>>,
     suggest: Option<Suggest>,
     menu: Option<Menu>,
+    /// Escape just put back the earlier text: the change it reports isn't
+    /// typing, and opens no menu.
+    restored: bool,
     hovered: Option<Hovered>,
     hover_task: Task<()>,
     /// The text the colours were last worked out for.
@@ -115,7 +118,9 @@ impl VarInput {
                     match event {
                         InputEvent::Change => {
                             this.decorate(cx);
-                            this.update_menu(window, cx);
+                            if !std::mem::take(&mut this.restored) {
+                                this.update_menu(window, cx);
+                            }
                         }
                         InputEvent::Blur => this.close_menu(cx),
                         _ => {}
@@ -136,6 +141,7 @@ impl VarInput {
             scope,
             suggest: None,
             menu: None,
+            restored: false,
             hovered: None,
             hover_task: Task::ready(()),
             decorated: None,
@@ -535,7 +541,10 @@ impl Render for VarInput {
         if self.look.mask_toggle {
             input = input.mask_toggle();
         }
-        input = input.readonly(self.look.readonly);
+        let this = cx.weak_entity();
+        input = input.readonly(self.look.readonly).on_restore(move |cx| {
+            this.update(cx, |this, _| this.restored = true).ok();
+        });
         if let Some(paste) = self.paste.clone() {
             input = input.on_paste(move |item, window, cx| paste(item, window, cx));
         }

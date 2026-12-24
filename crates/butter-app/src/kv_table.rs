@@ -326,8 +326,8 @@ impl KvTable {
         }
     }
 
-    /// The pairs as the rows now show them. The blank row at the end counts
-    /// once something is typed in it.
+    /// The pairs as the rows now show them. Blank rows at the end don't
+    /// count until something is typed in them.
     fn read_rows(&self, cx: &App) -> Vec<KeyValue> {
         let mut pairs: Vec<KeyValue> = self
             .rows
@@ -347,12 +347,13 @@ impl KvTable {
                 }
             })
             .collect();
-        if self.shape == Shape::Free
-            && pairs
+        if self.shape == Shape::Free {
+            while pairs
                 .last()
                 .is_some_and(|p| p.name.is_empty() && p.value.is_empty())
-        {
-            pairs.pop();
+            {
+                pairs.pop();
+            }
         }
         pairs
     }
@@ -364,10 +365,22 @@ impl KvTable {
 
     fn rows_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pairs = self.read_rows(cx);
+        let wanted = self.wanted_rows(pairs.len());
         // Typing in the blank row makes it a real one: add a new blank row.
-        if self.rows.len() < self.wanted_rows(pairs.len()) {
+        if self.rows.len() < wanted {
             let row = self.new_row(window, cx);
             self.rows.push(row);
+        }
+        // Emptying it again leaves blank rows to spare. The one being typed
+        // in stays, so the keyboard isn't left without a field.
+        while self.rows.len() > wanted
+            && self.rows.last().is_some_and(|row| {
+                [&row.name, &row.value]
+                    .into_iter()
+                    .all(|input| !input.focus_handle(cx).is_focused(window))
+            })
+        {
+            self.rows.pop();
         }
         self.report(pairs, cx);
     }

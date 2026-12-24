@@ -173,3 +173,39 @@ fn fixed_names_take_values_only(cx: &mut TestAppContext) {
     f.type_in(0, false, "x", cx);
     assert_eq!(f.pairs(cx)[0].name, "id", "the name changed");
 }
+
+#[gpui::test]
+fn escape_takes_back_an_edit(cx: &mut TestAppContext) {
+    let (f, cx) = open(Shape::Free, &pairs(), cx);
+    f.type_in(1, true, "2", cx);
+    assert_eq!(f.pairs(cx)[1].value, "12");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(f.pairs(cx), pairs());
+    // A name typed in the blank row goes too, and leaves no pair behind.
+    f.type_in(2, false, "X-New", cx);
+    assert_eq!(f.pairs(cx).len(), 3);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(f.pairs(cx), pairs());
+    assert_eq!(cx.read_entity(&f.table, |t, _| t.row_count()), 3);
+}
+
+#[gpui::test]
+fn emptying_the_last_rows_keeps_the_one_being_typed_in(cx: &mut TestAppContext) {
+    let rows = [
+        KeyValue::new("Accept", "text/html"),
+        KeyValue::new("", ""),
+        KeyValue::new("X", ""),
+    ];
+    let (f, cx) = open(Shape::Free, &rows, cx);
+    f.type_in(2, false, "Y", cx);
+    let name = cx.read_entity(&f.table, |t, _| t.cell(2, false));
+    cx.simulate_keystrokes("backspace backspace");
+    cx.run_until_parked();
+    assert_eq!(f.pairs(cx), rows[..1]);
+    assert!(cx.update(|window, cx| name.focus_handle(cx).is_focused(window)));
+    cx.simulate_input("Z");
+    cx.run_until_parked();
+    assert_eq!(f.pairs(cx)[2].name, "Z");
+}
