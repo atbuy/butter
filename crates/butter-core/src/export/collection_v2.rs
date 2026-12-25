@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use super::build::{arr, b, obj, push, s};
-use super::{Tree, after_response, note_captures_and_assertions, place, script_text};
+use super::{Tree, after_response, note_captures_and_assertions, place, push_about, script_text};
 use crate::import::structured::Value;
 use crate::import::{Item, Level, Report};
 use crate::model::{
@@ -149,6 +149,7 @@ impl Writer {
                 if !v.enabled {
                     push(&mut var, "disabled", b(true));
                 }
+                push_about(&mut var, &v.about);
                 var
             })
             .collect();
@@ -415,6 +416,7 @@ impl Writer {
         if !part.enabled {
             push(&mut out, "disabled", b(true));
         }
+        push_about(&mut out, &part.about);
         out
     }
 
@@ -592,6 +594,7 @@ fn pair(pair: &KeyValue) -> Value {
     if !pair.enabled {
         push(&mut out, "disabled", b(true));
     }
+    push_about(&mut out, &pair.about);
     out
 }
 

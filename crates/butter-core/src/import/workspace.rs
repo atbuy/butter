@@ -17,8 +17,8 @@ use super::convert::{self, pair, place};
 use super::structured::Value;
 use super::{Import, ImportError, Item, Level, Report, Source};
 use crate::model::{
-    About, ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue,
-    PartValue, Request, Variable,
+    ApiKeyPlacement, Auth, Body, BodyFile, Defaults, Environment, FormPart, KeyValue, PartValue,
+    Request, Variable,
 };
 
 /// What a node of the tree is.
@@ -393,8 +393,9 @@ impl Reader {
     fn pairs(&mut self, list: &[Value], at: &str) -> Vec<KeyValue> {
         list.iter()
             .filter(|p| !p.text("name").is_empty() || !p.text("value").is_empty())
-            .map(|p| {
-                pair(
+            .map(|p| KeyValue {
+                about: convert::about(&p.text("description")),
+                ..pair(
                     self.template(&p.text("name"), at),
                     self.template(&p.text("value"), at),
                     p.is_true("disabled"),
@@ -465,7 +466,7 @@ impl Reader {
                 value,
                 content_type: None,
                 enabled: !part.is_true("disabled"),
-                about: About::default(),
+                about: convert::about(&part.text("description")),
             });
         }
         parts

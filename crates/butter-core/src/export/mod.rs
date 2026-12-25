@@ -46,7 +46,7 @@ use crate::collection::{
     RequestEntry, RequestFile,
 };
 use crate::import::{Import, Item, Level, Report, Source};
-use crate::model::{Auth, Defaults, Environment, Example, KeyValue, Request};
+use crate::model::{About, Auth, Defaults, Environment, Example, KeyValue, Request};
 use crate::secrets::SecretStore;
 
 /// A format Butter exports to.
@@ -753,6 +753,13 @@ mod build {
 }
 
 /// A script's text, or `None` when blank.
+/// Writes what a parameter is for as its description.
+fn push_about(value: &mut crate::import::structured::Value, about: &About) {
+    if !about.is_empty() {
+        build::push(value, "description", build::s(about.as_text()));
+    }
+}
+
 fn script_text(script: Option<&String>) -> Option<&str> {
     script.map(String::as_str).filter(|s| !s.trim().is_empty())
 }

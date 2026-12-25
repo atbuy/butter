@@ -45,7 +45,19 @@ fn environment(value: &Value) -> Result<Import, ImportError> {
             message: "the environment has no name".to_owned(),
         });
     }
-    let mut import = Import::of_items(Source::Environment, Vec::new(), Report::default());
+    let mut report = Report::default();
+    if value
+        .array("values")
+        .iter()
+        .any(|v| !description(v.get("description")).trim().is_empty())
+    {
+        report.add(
+            Level::Skipped,
+            "Descriptions of environment variables are left out.",
+            name,
+        );
+    }
+    let mut import = Import::of_items(Source::Environment, Vec::new(), report);
     import.environments.push(Environment {
         name: name.to_owned(),
         color: None,
@@ -124,6 +136,9 @@ impl Reader {
                 vars.push(pair(name, "", var.is_true("disabled")));
             } else {
                 vars.push(pair(name, var.text("value"), var.is_true("disabled")));
+            }
+            if let Some(added) = vars.last_mut() {
+                added.about = about(var);
             }
         }
         Defaults {
@@ -204,7 +219,8 @@ impl Reader {
                 let mut headers = headers(asked.get("header"));
                 let body = self.body(asked.get("body"), &headers, at);
                 convert::tidy_content_type(&body, &mut headers, &mut self.report, at);
-                ExampleRequest {
+                // Without descriptions, which the request itself has.
+                ExampleRequest::of(&Request {
                     method: Some(convert::method(
                         asked.str("method").unwrap_or("GET"),
                         &mut self.report,
@@ -215,11 +231,15 @@ impl Reader {
                     query,
                     headers,
                     body,
-                }
+                    ..Request::default()
+                })
             };
             let status = response.text("code").trim().parse::<u16>().ok();
             let body = response.text("body");
-            let headers = headers(response.get("header"));
+            let mut headers = headers(response.get("header"));
+            for header in &mut headers {
+                header.about = About::default();
+            }
             let content = match super::curl::content_type(&headers) {
                 Some((media, _)) => ContentKind::of_media(&media),
                 None if serde_json::from_str::<serde_json::Value>(&body).is_ok() => {
@@ -352,7 +372,7 @@ impl Reader {
                 value,
                 content_type,
                 enabled: !part.is_true("disabled"),
-                about: About::default(),
+                about: about(part),
             });
         }
         parts
@@ -559,13 +579,14 @@ fn url(value: &Value) -> (String, Vec<KeyValue>, Vec<KeyValue>) {
         .iter()
         .filter_map(|q| {
             let key = q.get("key");
-            (!key.is_null()).then(|| pair(key.as_text(), q.text("value"), q.is_true("disabled")))
+            (!key.is_null()).then(|| described(q))
         })
         .collect();
     let variables = value
         .array("variable")
         .iter()
-        .filter_map(|v| Some(pair(v.str("key")?, v.text("value"), v.is_true("disabled"))))
+        .filter(|v| v.str("key").is_some())
+        .map(described)
         .collect();
     (raw, query, variables)
 }
@@ -618,9 +639,25 @@ fn pairs(list: &[Value]) -> Vec<KeyValue> {
     list.iter()
         .filter_map(|p| {
             let key = p.get("key");
-            (!key.is_null()).then(|| pair(key.as_text(), p.text("value"), p.is_true("disabled")))
+            (!key.is_null()).then(|| described(p))
         })
         .collect()
+}
+
+/// A pair with what it is for.
+fn described(value: &Value) -> KeyValue {
+    KeyValue {
+        about: about(value),
+        ..pair(
+            value.text("key"),
+            value.text("value"),
+            value.is_true("disabled"),
+        )
+    }
+}
+
+fn about(value: &Value) -> About {
+    convert::about(&description(value.get("description")))
 }
 
 /// A raw body, by the language it was written in, then by its header.

@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use super::curl::{content_type, remove_header};
 use super::{Level, Report};
-use crate::model::{Auth, Body, Defaults, KeyValue, Method, Request, RequestKind};
+use crate::model::{About, Auth, Body, Defaults, KeyValue, Method, Request, RequestKind};
 use crate::url_params;
 
 /// `parent / name`, the place a note names.
@@ -222,6 +222,19 @@ pub(super) fn pair(name: impl Into<String>, value: impl Into<String>, disabled: 
     }
 }
 
+/// What a parameter is for, from its description. Files made from an API
+/// description often start it with `(Required)`.
+pub(super) fn about(description: &str) -> About {
+    let text = description.trim();
+    match text.strip_prefix("(Required)") {
+        Some(rest) => About {
+            required: true,
+            ..About::from_text(rest.trim_start())
+        },
+        None => About::from_text(text),
+    }
+}
+
 /// Settings a folder passes down: inherit unless told otherwise.
 pub(super) fn folder_defaults() -> Defaults {
     Defaults {
@@ -261,6 +274,23 @@ mod tests {
                 "{{$randomJobTitle}} is a built-in value Butter doesn't fill in; it is kept as written."
             ]
         );
+    }
+
+    #[test]
+    fn descriptions_say_what_is_required() {
+        let of = |description: &str, kind: &str, required| About {
+            description: description.to_owned(),
+            kind: kind.to_owned(),
+            required,
+        };
+        assert_eq!(about(" The size.\n"), of("The size.", "", false));
+        assert_eq!(about("(Required) The size."), of("The size.", "", true));
+        assert_eq!(about("(Required)"), of("", "", true));
+        assert_eq!(
+            about("Integer, required. The size."),
+            of("The size.", "integer", true)
+        );
+        assert_eq!(about(""), About::default());
     }
 
     #[test]

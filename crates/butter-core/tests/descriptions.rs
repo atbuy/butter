@@ -529,3 +529,152 @@ fn form_fields_an_example_leaves_out_are_there_turned_off() {
         [("album", false), ("image", true), ("caption", true)]
     );
 }
+
+/// A collection with a description everywhere one can be.
+const EVERYWHERE: &str = r#"name = "Everywhere"
+method = "POST"
+url = "https://shop.test/orders/:id?limit=20"
+
+params = [
+  { name = "limit", value = "20", type = "integer", required = true, description = "The most.\n\nNo more than \"100\"." },
+  { name = "page", value = "2", enabled = false, description = "Starts at 1." },
+]
+path_params = [
+  { name = "id", value = "7", type = "integer" },
+]
+headers = [
+  { name = "X-Trace", value = "a", description = "Shown in the logs." },
+]
+
+[body]
+type = "multipart"
+content = [
+  { name = "note", value = "hi", required = true, description = "On the slip." },
+  { name = "photo", files = ["a.png"], description = "A picture." },
+]
+"#;
+
+#[test]
+fn collection_files_and_workspaces_keep_descriptions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("shop");
+    Collection::create(&root, "Shop", Format::Butter).unwrap();
+    fs::write(root.join("everywhere.butter"), EVERYWHERE).unwrap();
+    let form = EVERYWHERE
+        .replace("\"Everywhere\"", "\"Form\"")
+        .replace("\"multipart\"", "\"form\"")
+        .replace(
+            "  { name = \"photo\", files = [\"a.png\"], description = \"A picture.\" },\n",
+            "",
+        );
+    fs::write(root.join("form.butter"), form).unwrap();
+    let collection = Collection::open(&root).unwrap();
+    assert!(collection.problems.is_empty(), "{:?}", collection.problems);
+    let whole = |r: &Request| (r.query.clone(), r.path_params.clone(), r.headers.clone());
+    for format in [export::Format::Collection, export::Format::Workspace] {
+        let exported = export::export(
+            &collection,
+            None,
+            &export::Options::new(format),
+            &MemoryStore::new(),
+        )
+        .unwrap();
+        let back = read(&exported.text);
+        for (_, entry) in collection.requests() {
+            let ours = &entry.request;
+            let theirs = find(back.requests(), &ours.name);
+            let mut headers = theirs.headers.clone();
+            headers.retain(|h| h.name != "Content-Type");
+            let theirs = Request { headers, ..theirs };
+            assert_eq!(whole(&theirs), whole(ours), "{format:?}\n{}", exported.text);
+            match (&theirs.body, &ours.body) {
+                (Body::Multipart(theirs), Body::Multipart(ours)) => {
+                    let abouts = |parts: &[butter_core::model::FormPart]| -> Vec<About> {
+                        parts.iter().map(|p| p.about.clone()).collect()
+                    };
+                    assert_eq!(abouts(theirs), abouts(ours), "{format:?}");
+                }
+                (theirs, ours) => assert_eq!(theirs, ours, "{format:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_collection_file_s_examples_leave_descriptions_to_the_request() {
+    let import = read(
+        r#"{
+  "info": { "name": "Shop", "schema": "https://schema.example.test/json/collection/v2.1.0/collection.json" },
+  "variable": [{ "key": "size", "value": "20", "description": "Rows on a page." }],
+  "item": [{
+    "name": "List",
+    "request": {
+      "method": "GET",
+      "url": {
+        "raw": "https://shop.test/items?limit=20",
+        "query": [{ "key": "limit", "value": "20", "description": { "content": "(Required) The most.", "type": "text/plain" } }]
+      },
+      "header": [{ "key": "X-Trace", "value": "a", "description": null }]
+    },
+    "response": [{
+      "name": "Some",
+      "originalRequest": {
+        "method": "GET",
+        "url": {
+          "raw": "https://shop.test/items?limit=20",
+          "query": [{ "key": "limit", "value": "20", "description": "(Required) The most." }]
+        }
+      },
+      "code": 200,
+      "header": [{ "key": "Location", "value": "/a", "description": "Where." }],
+      "body": "{}"
+    }]
+  }]
+}"#,
+    );
+    let request = import.requests().next().unwrap();
+    assert_eq!(request.query[0].about, full("The most.", "", true));
+    assert!(request.headers[0].about.is_empty());
+    let vars = &import.defaults.as_ref().unwrap().vars_pre_request;
+    assert_eq!(vars[0].about, about("Rows on a page."));
+    let import::Item::Request(_, examples) = &import.items[0] else {
+        panic!()
+    };
+    assert!(examples[0].request.query[0].about.is_empty());
+    assert!(examples[0].response.headers[0].about.is_empty());
+}
+
+#[test]
+fn descriptions_with_no_place_are_reported() {
+    let messages = |report: &import::Report| -> Vec<String> {
+        report.notes().iter().map(|n| n.message.clone()).collect()
+    };
+    let environment = read(
+        r#"{ "name": "local", "values": [{ "key": "a", "value": "1", "description": "One." }] }"#,
+    );
+    assert_eq!(
+        messages(&environment.report),
+        ["Descriptions of environment variables are left out."]
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("shop");
+    Collection::create(&root, "Shop", Format::Butter).unwrap();
+    fs::create_dir(root.join("orders")).unwrap();
+    fs::write(
+        root.join("orders/folder.butter"),
+        "name = \"Orders\"\n\nvars = [\n  { name = \"size\", value = \"20\", description = \"Rows.\" },\n]\n",
+    )
+    .unwrap();
+    let exported = export::export(
+        &Collection::open(&root).unwrap(),
+        None,
+        &export::Options::new(export::Format::Workspace),
+        &MemoryStore::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        messages(&exported.report),
+        ["Descriptions of variables are left out: the format has no place for them."]
+    );
+}

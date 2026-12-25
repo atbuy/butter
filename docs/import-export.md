@@ -28,6 +28,8 @@ Example responses come along. From an API description, each response of an opera
 
 What an API description says about parameters, headers and form fields is kept with each of them: the description, the type and whether it is required. The fields of a JSON or XML body become a table in the request's docs. A newer version fills in descriptions that are empty and leaves yours alone. Exporting to OpenAPI writes them all back.
 
+Collection files and workspace exports have one description for each parameter, header and form field. Butter reads it and writes it, with the type and whether it is required in front: `Integer, required. The most to return.` HAR files and cURL commands have no descriptions.
+
 ## Export
 
 ```sh
