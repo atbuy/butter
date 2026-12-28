@@ -1828,6 +1828,7 @@ fn a_response_is_shown_in_the_format_chosen(cx: &mut TestAppContext) {
     };
     // Auto shows the source.
     assert_eq!(lines(cx), [page]);
+    assert!(cx.debug_bounds("open-in-browser").is_some());
 
     // The menu has every format; the preview is the fifth.
     let menu = cx.debug_bounds("response-format").expect("the format menu");

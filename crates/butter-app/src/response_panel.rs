@@ -45,6 +45,12 @@ use crate::theme;
 use crate::ui;
 use crate::var_scope::MASK;
 
+/// The icons above the body, which have no label.
+const TOOL_ICON: f32 = 17.0;
+
+/// The text of a previewed page, which is read rather than scanned.
+const PREVIEW_SIZE: f32 = 15.0;
+
 /// The views of a response, each on its own tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -747,12 +753,16 @@ impl ResponsePanel {
         let theme = cx.theme();
         let mut row = h_flex()
             .flex_none()
-            .h(px(40.0))
+            // The buttons go below the status where both don't fit.
+            .flex_wrap()
+            .min_h(px(44.0))
+            .py(px(5.0))
             .px_3()
-            .gap_3()
+            .gap_x_3()
+            .gap_y_1()
             .border_b_1()
             .border_color(theme.border)
-            .text_size(px(12.5));
+            .text_size(px(13.5));
         match &shown.sent.outcome {
             Outcome::Response(exchange) => {
                 let mut status = h_flex().gap_1p5();
@@ -803,13 +813,14 @@ impl ResponsePanel {
                 );
             }
         }
-        row.child(div().flex_1())
+        let buttons = h_flex()
+            .ml_auto()
+            .gap_1()
             .when(!shown.sent.secrets.is_empty(), |row| {
                 let reveal = self.reveal;
                 row.child(
                     ui::button("reveal-secrets")
                         .ghost()
-                        .xsmall()
                         .label(if reveal {
                             "Hide secrets"
                         } else {
@@ -818,8 +829,9 @@ impl ResponsePanel {
                         .on_click(cx.listener(move |this, _, _, cx| this.set_reveal(!reveal, cx))),
                 )
             })
-            .children(self.render_format(cx))
-            .into_any_element()
+            .children(self.render_open_in_browser(cx))
+            .children(self.render_format(cx));
+        row.child(buttons).into_any_element()
     }
 
     fn render_warnings(shown: &Shown, cx: &App) -> Option<AnyElement> {
@@ -970,7 +982,8 @@ impl ResponsePanel {
             ui::button("compare-with-last")
                 .debug_selector(|| "compare-with-last".to_owned())
                 .ghost()
-                .xsmall()
+                .small()
+                .icon_size(TOOL_ICON)
                 .icon(Icon::empty().path("icons/diff.svg"))
                 .tooltip_with_action("Compare with last send", &CompareWithLast, Some(WORKSPACE))
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -984,12 +997,28 @@ impl ResponsePanel {
             ui::button("save-as-example")
                 .debug_selector(|| "save-as-example".to_owned())
                 .ghost()
-                .xsmall()
+                .small()
+                .icon_size(TOOL_ICON)
                 .icon(Icon::empty().path("icons/bookmark.svg"))
                 .tooltip_with_action("Save as example", &SaveAsExample, Some(WORKSPACE))
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                     cx.emit(ResponsePanelEvent::SaveAsExample);
                 }))
+        })
+    }
+
+    /// Opens a web page as it really looks. It has a label, as it is the way
+    /// to see the page and easy to miss among the icons.
+    fn render_open_in_browser(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let response = self.exchange()?.response();
+        let page = response_text::is_html(response.header("content-type"));
+        (page && !response.body.is_empty()).then(|| {
+            ui::button("open-in-browser")
+                .debug_selector(|| "open-in-browser".to_owned())
+                .outline()
+                .icon(Icon::empty().path("icons/external-link.svg"))
+                .label("Open in browser")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_in_browser(cx)))
         })
     }
 
@@ -1015,7 +1044,6 @@ impl ResponsePanel {
             ui::button("response-format")
                 .debug_selector(|| "response-format".to_owned())
                 .ghost()
-                .xsmall()
                 .label(label)
                 .accessibility_label(format!("Show the body as: {label}"))
                 .dropdown_menu(move |menu, _, _| {
@@ -1044,6 +1072,7 @@ impl ResponsePanel {
             .px_4()
             .py_3()
             .text_color(cx.theme().foreground)
+            .text_size(px(PREVIEW_SIZE))
             .child(
                 TextView::html("preview", html.clone())
                     .image_source(|_| {
@@ -1058,9 +1087,6 @@ impl ResponsePanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
         let headers = self.headers().len();
-        let is_html = self
-            .exchange()
-            .is_some_and(|e| response_text::is_html(e.response().header("content-type")));
         let text_view = self.doc_view();
         let colors = theme::colors(cx);
         let tools = h_flex()
@@ -1080,7 +1106,8 @@ impl ResponsePanel {
                 tools.child(
                     ui::button("find")
                         .ghost()
-                        .xsmall()
+                        .small()
+                        .icon_size(TOOL_ICON)
                         .icon(Icon::empty().path("icons/search.svg"))
                         .tooltip_with_action("Find", &FindInText, Some(RESPONSE_TEXT))
                         .on_click(move |_: &ClickEvent, window, cx| {
@@ -1094,7 +1121,8 @@ impl ResponsePanel {
                 tools.child(
                     ui::button("copy-response")
                         .ghost()
-                        .xsmall()
+                        .small()
+                        .icon_size(TOOL_ICON)
                         .icon(IconName::Copy)
                         .tooltip("Copy")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy(cx))),
@@ -1103,23 +1131,12 @@ impl ResponsePanel {
             .child(
                 ui::button("save-response")
                     .ghost()
-                    .xsmall()
+                    .small()
+                    .icon_size(TOOL_ICON)
                     .icon(Icon::empty().path("icons/download.svg"))
                     .tooltip("Save body to a file")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save(cx))),
-            )
-            .when(is_html, |tools| {
-                tools.child(
-                    ui::button("open-in-browser")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::empty().path("icons/external-link.svg"))
-                        .tooltip("Open in browser")
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.open_in_browser(cx)),
-                        ),
-                )
-            });
+            );
         let checks = self.shown().map(|s| checks(&s.sent.report));
         TabBar::new("response-views")
             .underline()

@@ -86,6 +86,9 @@ pub struct Button {
     label: Option<SharedString>,
     named: bool,
     icon: Option<Icon>,
+    icon_size: Option<f32>,
+    /// What the tooltip says, which names a button that has only an icon.
+    hint: Option<SharedString>,
     loading: bool,
     caret: bool,
     dialog_action: bool,
@@ -106,6 +109,8 @@ impl Button {
             label: None,
             named: false,
             icon: None,
+            icon_size: None,
+            hint: None,
             loading: false,
             caret: false,
             dialog_action: false,
@@ -123,6 +128,13 @@ impl Button {
 
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Draws the icon at this size instead of the one that goes with the
+    /// button's.
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = Some(size);
         self
     }
 
@@ -146,6 +158,8 @@ impl Button {
     }
 
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        let tooltip = tooltip.into();
+        self.hint = Some(tooltip.clone());
         self.base = self.base.tooltip(tooltip);
         self
     }
@@ -157,6 +171,8 @@ impl Button {
         action: &dyn gpui::Action,
         context: Option<&str>,
     ) -> Self {
+        let tooltip = tooltip.into();
+        self.hint = Some(tooltip.clone());
         self.base = self.base.tooltip_with_action(tooltip, action, context);
         self
     }
@@ -219,7 +235,8 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let m = metrics(self.size);
+        let mut m = metrics(self.size);
+        m.icon = self.icon_size.unwrap_or(m.icon);
         let has_text = self.label.is_some() || !self.children.is_empty();
         let icon_only = self.icon.is_some() && !has_text && !self.caret;
         let disabled_colors = self.disabled.then(|| self.disabled_colors(cx)).flatten();
@@ -248,8 +265,14 @@ impl RenderOnce for Button {
         // The library places the icon only on its own or while loading, where
         // it swaps the icon for a spinner; next to a label or a caret Butter
         // spaces it.
+        // An icon on its own also gets the library's size, so one with a size
+        // of its own is Butter's to place, and to name.
+        let own_icon = icon_only && self.icon_size.is_some() && !self.loading;
+        if let Some(hint) = self.hint.filter(|_| own_icon && !self.named) {
+            base = base.accessibility_label(hint);
+        }
         let mut icon = self.icon;
-        if (icon_only || self.loading)
+        if ((icon_only && !own_icon) || self.loading)
             && let Some(icon) = icon.take()
         {
             base = base.icon(icon.size(px(m.icon)));

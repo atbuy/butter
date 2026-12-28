@@ -11,7 +11,7 @@ The **Pretty** view goes by what came back: JSON and XML are indented, HTML is c
 For a web page, there are two more ways to look at it:
 
 - **HTML preview**, in the same menu, shows the page's text, headings, lists, tables and links. It loads nothing from the network and runs no scripts, so it is a safe way to read an error page.
-- **Open in browser**, on the right, shows the page as it really looks. The browser loads its styles and pictures from the address it came from, and runs its scripts.
+- **Open in browser**, the button beside that menu, shows the page as it really looks. The browser loads its styles and pictures from the address it came from, and runs its scripts.
 
 ## The file you just made
 
