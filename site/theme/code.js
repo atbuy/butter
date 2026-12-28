@@ -58,11 +58,11 @@ const Code = (() => {
     // What `butter` prints.
     output: [
       ['string', String.raw`✓|\b\d+ passed|\b[12]\d\d [A-Z][\w ]*?(?=  )`],
-      ['fail', String.raw`✗|\b\d+ failed|\b[45]\d\d [A-Z][\w ]*?(?=  )`],
+      ['fail', String.raw`✗|^not imported|^Found \d.*|\b\d+ failed|\b[45]\d\d [A-Z][\w ]*?(?=  )`],
       ['get', String.raw`\bGET\b`],
       ['post', String.raw`\b(?:POST|PUT|PATCH|DELETE)\b`],
-      ['title', String.raw`^(?:  )?[A-Za-z]\S*(?: [A-Z]+)?(?= ·|$)`],
-      ['comment', String.raw`·.*|\b[\d.]+ (?:µs|ms|s|B|KB)\b`],
+      ['title', String.raw`^(?:  )?[A-Za-z]\S*(?: [A-Z]+)?(?= ·|$)|^\S+:\d+:\d+|(?<=^Would import ).*?(?= from )|^  \S+(?= environment$)`],
+      ['comment', String.raw`·.*|\S*•+|\{\{\w+\}\}\S*| environment$|^ {14}.*|\b[\d.]+ (?:µs|ms|s|B|KB)\b`],
     ],
     http: [
       ['variable', VARIABLE],

@@ -50,6 +50,13 @@ test('loops, chains and quoted variables in the shell', () => {
   assert.match(Code.highlight('echo "$PWD/out"', 'sh'), /code-string">&#34;<span class="code-variable">\$PWD<\/span>/);
 });
 
+test('what butter prints', () => {
+  assert.deepEqual(kinds('a/b.butter:2:45  a password in a URL  ••••\n\nFound 1 possible secret in 1 file.', 'output'), [
+    'title:a/b.butter:2:45', 'comment:••••', 'fail:Found 1 possible secret in 1 file.',
+  ]);
+  assert.deepEqual(kinds('    GET     List orders  {{baseUrl}}/orders', 'output'), ['get:GET', 'comment:{{baseUrl}}/orders']);
+});
+
 test('a prompt goes before each command and nothing else', () => {
   const starts = text => Code.commands(text).map(Number).join('');
   assert.equal(starts('# first\nbutter run a \\\n  --env ci\n\nbutter test .'), '01001');

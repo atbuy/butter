@@ -1,4 +1,4 @@
-// The run shown in the CI guide is what `butter test` prints, times aside.
+// The runs shown in the guides are what `butter` prints, times aside.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,10 +7,15 @@ const { serve, collection } = require('./butter.js');
 
 const timeless = text => text.replace(/[\d.]+ (?:ms|µs|s)\b/g, 'T').replace(/ +/g, ' ').trim();
 
-test('the run in the CI guide is a real one', async t => {
-  const guide = fs.readFileSync(path.join(__dirname, '../../docs/ci.md'), 'utf8');
-  const [, command, shown] = /<!-- demo: terminal -->\s+```sh\nbutter (.*)\n```\s+```output\n([\s\S]*?)```/.exec(guide);
+/** The command a guide's terminal shows, and what it prints there. */
+function guide(name) {
+  const text = fs.readFileSync(path.join(__dirname, `../../docs/${name}.md`), 'utf8');
+  const [, command, printed] = /<!-- demo: terminal -->\s+```sh\nbutter (.*)\n```\s+```output\n([\s\S]*?)```/.exec(text);
+  return { args: command.split(' '), printed };
+}
 
+test('the run in the CI guide is a real one', async t => {
+  const { args, printed } = guide('ci');
   const order = { id: 1043, sku: 'TPS-001', quantity: 3, total: 73.5, status: 'delivered' };
   const answers = {
     'POST /login': [200, { token: 'x'.repeat(74 - '{"token":""}'.length) }],
@@ -31,7 +36,46 @@ test('the run in the CI guide is a real one', async t => {
   write('orders/create-order.butter', request('Create order', 2, 'POST', '/orders', [['res.status', 'eq 201']]));
   write('orders/create-order.test.js', 'test("charges for every item", () => {\n  expect(res.body.total).to.equal(res.body.quantity * 24.5);\n});\n');
 
-  const { stdout, code } = await run(...command.split(' '));
+  const { stdout, code } = await run(...args);
   assert.equal(code, 0);
-  assert.equal(timeless(stdout), timeless(shown));
+  assert.equal(timeless(stdout), timeless(printed));
+});
+
+test('the secrets in the Git guide are found', async t => {
+  const { args, printed } = guide('git');
+  const { folder, run, shell } = collection(t, 'https://shop:hunter2-staging@staging.example.com');
+  fs.renameSync(path.join(folder, 'environments/ci.butter'), path.join(folder, 'environments/staging.butter'));
+  // In parts, so that this file has nothing that looks like a token.
+  const token = ['ghp', 'aB3dE6gH9jK2mN5pQ8sT1vW4xY7zC0fR3uL6'].join('_');
+  fs.writeFileSync(
+    path.join(folder, 'orders/list-orders.butter'),
+    `name = "List orders"\nmethod = "GET"\nurl = "{{baseUrl}}/orders"\n\nheaders = [\n  { name = "Authorization", value = "Bearer ${token}" },\n]\n`,
+  );
+  assert.equal((await shell('git init -q . && git add -A')).code, 0);
+  const { stdout, stderr, code } = await run(...args);
+  assert.equal(code, 1);
+  assert.equal((stdout + stderr).trim(), printed.trim());
+});
+
+test('the import in its guide is a real one', async t => {
+  const { args, printed } = guide('import-export');
+  const { folder, run } = collection(t, '');
+  const operation = (tag, summary, more) => ({ tags: [tag], summary, responses: { 200: { description: 'Done' } }, ...more });
+  const description = {
+    openapi: '3.0.3',
+    info: { title: 'Shop API', version: '1.0' },
+    servers: [{ url: 'https://api.example.com' }],
+    components: { securitySchemes: { login: { type: 'openIdConnect', openIdConnectUrl: 'https://login.example.com/' } } },
+    paths: {
+      '/orders': { get: operation('Orders', 'List orders'), post: operation('Orders', 'Create order', { security: [{ login: [] }] }) },
+      '/orders/{id}': { get: operation('Orders', 'Get order', { parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }] }) },
+      '/products': { get: operation('Products', 'List products') },
+    },
+  };
+  // JSON is YAML too.
+  fs.writeFileSync(path.join(folder, 'openapi.yaml'), JSON.stringify(description));
+  const { stdout, stderr, code } = await run(...args);
+  assert.equal(code, 1);
+  assert.equal((stdout + stderr).trim(), printed.trim());
+  assert.ok(!fs.existsSync(path.join(folder, 'shop-api')));
 });

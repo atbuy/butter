@@ -18,8 +18,29 @@ Butter reads:
 
 It reports anything it couldn't convert, and `butter import` then exits with an error.
 
-> [!TIP]
-> Add `--dry-run` to see what would be imported without writing anything.
+Add `--dry-run` to see what would be imported without writing anything:
+
+<!-- demo: terminal -->
+
+```sh
+butter import openapi.yaml --into shop-api --dry-run
+```
+
+```output
+Would import 4 requests in 2 folders and 1 environment from an OpenAPI 3.0 description into the new collection shop-api/ (.butter files)
+  Orders/
+    GET     List orders  {{baseUrl}}/orders
+    POST    Create order  {{baseUrl}}/orders
+    GET     Get order  {{baseUrl}}/orders/:id
+  Products/
+    GET     List products  {{baseUrl}}/products
+  api.example.com environment
+
+not imported  OpenID Connect auth isn't supported: its settings are kept, but requests using it won't send until it is.
+              Orders / Create order
+```
+
+<!-- end demo -->
 
 Import a newer version of an API description into the same collection to add its new operations and keep your edits.
 

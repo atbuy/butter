@@ -35,6 +35,17 @@ You can unstage each finding, turn it into a secret variable, or ignore it from 
 
 The same check runs from the command line, as a pre-commit hook or in CI. It exits with an error when it finds something:
 
+<!-- demo: terminal -->
+
 ```sh
 butter check-secrets --staged
 ```
+
+```output
+environments/staging.butter:2:45  a password in a URL  ••••••••
+orders/list-orders.butter:6:45    a GitHub token  ghp_••••••••
+
+Found 2 possible secrets in 2 files.
+```
+
+<!-- end demo -->

@@ -179,6 +179,9 @@ tr.found { background: var(--selected); }
 .terminal .came { animation: come 0.22s ease-out; }
 @keyframes come { from { opacity: 0; } }
 
+/* Long lines go on below, as in a terminal, where columns still fit. */
+@media (min-width: 72.5em) { .terminal .printed { white-space: pre-wrap; } }
+
 /* By the demo's own width: it is narrower in a guide than on the home page. */
 @container (max-width: 45rem) {
   .request, .checks-demo { grid-template-columns: minmax(0, 1fr); }
