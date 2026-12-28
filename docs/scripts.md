@@ -13,6 +13,8 @@ assertions = [
 ]
 ```
 
+[Assertions](assertions.md) has every operator.
+
 A request can also keep part of its response in a variable, such as a token for the requests that follow:
 
 ```toml
@@ -89,7 +91,7 @@ def _():
 
 <!-- end demo -->
 
-`expect` works in Python too: `expect(res.status).to.equal(201)`.
+`expect` works in Python too: `expect(res.status).to.equal(201)`. Everything scripts can use is listed for [JavaScript](javascript.md) and [Python](python.md).
 
 ## Python
 

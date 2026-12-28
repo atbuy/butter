@@ -12,3 +12,14 @@
 - [Git and secrets](git.md): review and commit changes, resolve conflicts, and keep secrets out of files
 - [Import, export and convert](import-export.md): bring in OpenAPI descriptions, cURL commands and collections, and take yours elsewhere
 - [Themes, shortcuts and history](customize.md): change colors and keys, and look back at what you sent
+
+## Reference
+
+- [Request files](request-files.md): every field of a `.butter` request, with examples
+- [Collection, folder and environment files](collection-files.md): settings shared by many requests, and where they are kept
+- [Variables](variables.md): which value wins, and values made new on every send
+- [Assertions](assertions.md): every operator, with an example of each
+- [Script API for JavaScript](javascript.md): what scripts can read, change and check
+- [Script API for Python](python.md): the same, in Python
+- [Commands](commands.md): every `butter` command and option
+- [Shortcuts](shortcuts.md): every key, found by pressing it

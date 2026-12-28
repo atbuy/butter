@@ -792,7 +792,7 @@ const JS_VARS: &[Member] = &[
     named(
         "get",
         "(name)",
-        "What `{{name}}` would give: a value set in this run, the data row's, the environment's, the request's, its folders' or the collection's.",
+        "What `{{name}}` would give: a value set in this run, the data row's, the request's, its folders', the environment's or the collection's.",
     ),
     named(
         "set",
@@ -1188,7 +1188,7 @@ const PY_VARS: &[Member] = &[
     named(
         "get",
         "(name, default=None)",
-        "What `{{name}}` would give: a value set in this run, the data row's, the environment's, the request's, its folders' or the collection's. `vars[\"name\"]` reads it too.",
+        "What `{{name}}` would give: a value set in this run, the data row's, the request's, its folders', the environment's or the collection's. `vars[\"name\"]` reads it too.",
     ),
     named(
         "set",
@@ -1399,6 +1399,9 @@ const PY_EXPECT: &[Member] = &[
         "Checks a response's JSON body has a path, and with `value`, its value there.",
     ),
 ];
+
+#[cfg(test)]
+mod reference;
 
 #[cfg(test)]
 mod tests {

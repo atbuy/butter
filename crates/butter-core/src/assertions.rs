@@ -527,3 +527,6 @@ fn compare(operator: Operator, actual: Option<&Json>, expected: &str) -> Result<
         O::IsUndefined | O::IsDefined => unreachable!("handled above"),
     })
 }
+
+#[cfg(test)]
+mod reference;

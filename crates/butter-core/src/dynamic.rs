@@ -542,6 +542,9 @@ const LOREM: &[&str] = &[
 ];
 
 #[cfg(test)]
+mod reference;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -12,6 +12,10 @@ pub const VERSION: &str = match option_env!("BUTTER_VERSION") {
     _ => "dev",
 };
 
+#[cfg(test)]
+#[path = "../tests/support/docs_page.rs"]
+mod docs_page;
+
 pub mod assertions;
 pub mod auth;
 mod body_fields;

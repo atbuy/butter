@@ -967,6 +967,9 @@ pub fn apply(cx: &mut App) {
 }
 
 #[cfg(test)]
+mod reference;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

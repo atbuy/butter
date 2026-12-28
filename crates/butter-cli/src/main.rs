@@ -6,6 +6,8 @@ mod export;
 mod html;
 mod import;
 mod junit;
+#[cfg(test)]
+mod reference;
 mod report;
 mod run;
 mod style;
@@ -207,8 +209,8 @@ The report:
   not imported        something the source meant to send has no place in Butter
   changed             carried over in another form; the same is sent
   left out            not needed, such as options that only change what curl prints
-  kept, not used yet  kept as written, but Butter doesn't use it yet: scripts
-                      and OAuth 2.0 settings
+  kept, not used yet  kept as written, but Butter doesn't use it yet, such
+                      as OAuth 2.0 settings
 
 Exit codes:
   0  everything was imported

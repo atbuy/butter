@@ -8,7 +8,7 @@ To add your own, put a JSON file in `~/.config/butter/themes`. It needs only the
 
 ## Shortcuts
 
-Change any shortcut in Settings by pressing the new keys. These are some of the defaults:
+Change any shortcut in Settings by pressing the new keys. These are some of the defaults, and [Shortcuts](shortcuts.md) has them all:
 
 | Keys               | What they do                        |
 |--------------------|-------------------------------------|
