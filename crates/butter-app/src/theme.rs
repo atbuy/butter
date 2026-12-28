@@ -16,8 +16,8 @@ use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow};
 use butter_core::model::Method;
-use gpui::{App, Global, Hsla, Rgba, SharedString, Window, WindowAppearance};
-use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
+use gpui::{App, FocusHandle, Global, Hsla, Rgba, SharedString, Window, WindowAppearance};
+use gpui_component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeSet};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -457,6 +457,31 @@ pub fn colors(cx: &App) -> &Colors {
     cx.global::<Colors>()
 }
 
+/// How much of the ring's colour deepens the row the keyboard is on.
+const KEYBOARD_ROW: f32 = 0.1;
+/// How much of the selected colour a row has while its list isn't in use,
+/// in light and dark, where less of it is hard to see.
+const RESTING_ROW: (f32, f32) = (0.55, 0.8);
+
+/// The fill of a selected row. It is pale while something else has the
+/// focus, and deepest on the row the arrow keys act on, which needs no
+/// outline then. `keyboard` is whether the list has keyboard focus, and
+/// `here` whether the keys act on this row.
+pub fn selected_row(here: bool, keyboard: bool, cx: &App) -> Hsla {
+    let (selected, ring) = (colors(cx).selected, cx.theme().ring);
+    match (keyboard, here) {
+        (true, true) => selected.blend(ring.opacity(KEYBOARD_ROW)),
+        (true, false) => selected,
+        (false, _) if cx.theme().mode.is_dark() => selected.opacity(RESTING_ROW.1),
+        (false, _) => selected.opacity(RESTING_ROW.0),
+    }
+}
+
+/// Whether the list with this focus is being used with the keyboard.
+pub fn in_use(focus: &FocusHandle, window: &Window) -> bool {
+    window.last_input_was_keyboard() && focus.is_focused(window)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,6 +549,51 @@ mod tests {
                     theme["name"],
                     variant["mode"],
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn the_row_the_keyboard_is_on_stands_out_and_stays_readable() {
+        let rgb = |hex: &str| gpui::Rgba::try_from(hex).unwrap();
+        let over = |top: gpui::Rgba, below: gpui::Rgba, part: f32| gpui::Rgba {
+            r: top.r * part + below.r * (1.0 - part),
+            g: top.g * part + below.g * (1.0 - part),
+            b: top.b * part + below.b * (1.0 - part),
+            a: 1.0,
+        };
+        let hex = |c: gpui::Rgba| {
+            // gpui packs a color as 0xRRGGBBAA.
+            format!("#{:06x}", u32::from(c) >> 8)
+        };
+        for json in BUILT_IN_THEMES {
+            let theme: Value = serde_json::from_str(json).unwrap();
+            for variant in theme["themes"].as_array().unwrap() {
+                let name = format!("{} {}", theme["name"], variant["mode"]);
+                let ours = &variant["butter"];
+                let color = |value: &Value| rgb(value.as_str().unwrap());
+                let row = over(
+                    color(&variant["colors"]["ring"]),
+                    color(&ours["selected"]),
+                    KEYBOARD_ROW,
+                );
+                let panel = ours["panel"].as_str().unwrap();
+                let ratio = contrast(&hex(row), panel);
+                assert!(
+                    ratio >= 1.25,
+                    "{name}: the row is {ratio:.2}:1 on its panel"
+                );
+                // A method's badge, as `ui::badge` draws it.
+                let tint = if variant["mode"] == "dark" {
+                    0.16
+                } else {
+                    0.12
+                };
+                for method in ["get", "post", "put", "patch", "delete", "other"] {
+                    let text = color(&ours[format!("method.{method}")]);
+                    let ratio = contrast(&hex(text), &hex(over(text, row, tint)));
+                    assert!(ratio >= 3.0, "{name}: {method} is {ratio:.2}:1 on the row");
+                }
             }
         }
     }

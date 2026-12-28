@@ -808,8 +808,7 @@ impl RunnerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        // The selected row shows a ring while the list has keyboard focus.
-        let keyboard = window.last_input_was_keyboard() && self.focus.is_focused(window);
+        let keyboard = theme::in_use(&self.focus, window);
         range.map(|ix| self.render_line(ix, keyboard, cx)).collect()
     }
 
@@ -844,7 +843,7 @@ impl RunnerView {
             }
             Line::Planned(i) => {
                 let planned = &self.planned[*i];
-                row_frame(("planned", ix), false, cx)
+                row_frame(("planned", ix), false, false, cx)
                     .text_color(colors.text_secondary)
                     .child(mark("icons/circle-dashed.svg", colors.text_secondary))
                     .child(method_cell(&planned.method, cx))
@@ -858,7 +857,7 @@ impl RunnerView {
                     || (String::new(), "GET".to_owned(), String::new()),
                     |p| (p.name.clone(), p.method.clone(), p.folders.clone()),
                 );
-                row_frame(("sending", ix), false, cx)
+                row_frame(("sending", ix), false, false, cx)
                     .aria_label(format!("{method} {name}"))
                     .aria_description("Sending")
                     .child(mark("icons/loader-circle.svg", colors.accent_text))
@@ -916,9 +915,8 @@ impl RunnerView {
                     .unwrap_or_else(|| result.path.clone())
                     .into();
                 let item = *i;
-                row_frame(("done", ix), selected, cx)
+                row_frame(("done", ix), selected, keyboard, cx)
                     .cursor_pointer()
-                    .when(selected && keyboard, |d| d.border_color(theme.ring))
                     .aria_label(format!("{} {}", result.method, result.name))
                     .aria_description(description.join(", "))
                     .aria_selected(selected)
@@ -1474,7 +1472,12 @@ impl Render for RunnerView {
 }
 
 /// A row of the list, selected or not.
-fn row_frame(id: impl Into<gpui::ElementId>, selected: bool, cx: &App) -> gpui::Stateful<Div> {
+fn row_frame(
+    id: impl Into<gpui::ElementId>,
+    selected: bool,
+    keyboard: bool,
+    cx: &App,
+) -> gpui::Stateful<Div> {
     let theme = cx.theme();
     let colors = theme::colors(cx);
     h_flex()
@@ -1490,9 +1493,7 @@ fn row_frame(id: impl Into<gpui::ElementId>, selected: bool, cx: &App) -> gpui::
         } else {
             colors.text_secondary
         })
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .when(selected, |d| d.bg(colors.selected))
+        .when(selected, |d| d.bg(theme::selected_row(true, keyboard, cx)))
         .when(!selected, |d| d.hover(|s| s.bg(colors.raised)))
 }
 

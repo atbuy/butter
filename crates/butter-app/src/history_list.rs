@@ -277,18 +277,19 @@ impl HistoryList {
     fn render_rows(
         &mut self,
         range: std::ops::Range<usize>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        range.map(|ix| self.render_row(ix, cx)).collect()
+        let keyboard = theme::in_use(&self.focus, window);
+        range.map(|ix| self.render_row(ix, keyboard, cx)).collect()
     }
 
-    fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, ix: usize, keyboard: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let colors = theme::colors(cx);
         let summary = match &self.rows[ix] {
             Row::Day(label) => return day_heading(ix, label.clone(), colors.text_secondary),
-            Row::Run(run) => return self.render_run(ix, run, cx),
+            Row::Run(run) => return self.render_run(ix, run, keyboard, cx),
             Row::Sent(summary) => summary,
         };
         let selected = self.selected.as_ref() == Some(&summary.id);
@@ -319,6 +320,8 @@ impl HistoryList {
             .aria_selected(selected)
             .h(px(ROW_HEIGHT))
             .px(px(6.0))
+            // Highlights next to each other stay apart.
+            .py(px(1.0))
             .child(
                 h_flex()
                     // gpui only redraws for a hover style on an element with an id.
@@ -333,7 +336,7 @@ impl HistoryList {
                     } else {
                         colors.text_secondary
                     })
-                    .when(selected, |d| d.bg(colors.selected))
+                    .when(selected, |d| d.bg(theme::selected_row(true, keyboard, cx)))
                     .when(!selected, |d| d.hover(|s| s.bg(colors.raised)))
                     .child(mono(11.0, status).w(px(26.0)).child(status_text))
                     .child(ui::method_badge(method, method_text, cx).w(px(ui::BADGE_COLUMN_WIDTH)))
@@ -374,7 +377,13 @@ impl HistoryList {
 }
 
 impl HistoryList {
-    fn render_run(&self, ix: usize, run: &RunSummary, cx: &mut Context<Self>) -> AnyElement {
+    fn render_run(
+        &self,
+        ix: usize,
+        run: &RunSummary,
+        keyboard: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let colors = theme::colors(cx);
         let selected = self.selected.as_deref() == Some(run.id.as_str());
@@ -404,6 +413,8 @@ impl HistoryList {
             .aria_selected(selected)
             .h(px(ROW_HEIGHT))
             .px(px(6.0))
+            // Highlights next to each other stay apart.
+            .py(px(1.0))
             .child(
                 h_flex()
                     // gpui only redraws for a hover style on an element with an id.
@@ -418,7 +429,7 @@ impl HistoryList {
                     } else {
                         colors.text_secondary
                     })
-                    .when(selected, |d| d.bg(colors.selected))
+                    .when(selected, |d| d.bg(theme::selected_row(true, keyboard, cx)))
                     .when(!selected, |d| d.hover(|s| s.bg(colors.raised)))
                     .child(
                         div().w(px(26.0)).flex_none().child(

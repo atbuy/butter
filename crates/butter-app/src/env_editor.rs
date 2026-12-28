@@ -1339,7 +1339,6 @@ fn nav_row(
     cx: &App,
     content: impl IntoElement,
 ) -> gpui::Stateful<gpui::Div> {
-    let colors = theme::colors(cx);
     let hover = cx.theme().list_hover;
     div()
         .id(id.into())
@@ -1349,7 +1348,9 @@ fn nav_row(
         .items_center()
         .rounded(cx.theme().radius)
         .cursor_pointer()
-        .when(selected, |d| d.bg(colors.selected).font_medium())
+        .when(selected, |d| {
+            d.bg(theme::selected_row(false, false, cx)).font_medium()
+        })
         .when(!selected, |d| d.hover(|d| d.bg(hover)))
         .child(content)
 }

@@ -1043,7 +1043,7 @@ impl GitPanel {
             .text_color(colors.text_secondary)
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list(&self, keyboard: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let secondary = theme::colors(cx).text_secondary;
         let busy = self.busy;
@@ -1055,6 +1055,8 @@ impl GitPanel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            // Highlights next to each other stay apart.
+            .gap(px(2.0))
             .py_1();
         if sections.is_empty() {
             list = list.child(div().p_3().text_sm().text_color(muted).child("No changes"));
@@ -1094,7 +1096,7 @@ impl GitPanel {
                     }),
             );
             for change in changes {
-                list = list.child(self.render_change(change, section, cx));
+                list = list.child(self.render_change(change, section, keyboard, cx));
             }
         }
         list
@@ -1108,6 +1110,7 @@ impl GitPanel {
         &self,
         change: &Change,
         section: Section,
+        keyboard: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -1190,7 +1193,7 @@ impl GitPanel {
             .px_2()
             .gap_2()
             .rounded(theme.radius)
-            .when(selected, |d| d.bg(colors.selected))
+            .when(selected, |d| d.bg(theme::selected_row(true, keyboard, cx)))
             .when(!selected, |d| d.hover(|s| s.bg(colors.raised)))
             .child(
                 div()
@@ -1569,7 +1572,8 @@ impl Focusable for GitPanel {
 }
 
 impl Render for GitPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let keyboard = theme::in_use(&self.focus, window);
         let border = cx.theme().border;
         let banners = self.render_banners(cx);
         let right = if self.showing_log {
@@ -1599,7 +1603,7 @@ impl Render for GitPanel {
                             .border_r_1()
                             .border_color(border)
                             .child(self.render_commit_box(cx))
-                            .child(self.render_list(cx)),
+                            .child(self.render_list(keyboard, cx)),
                     )
                     .child(div().flex_1().min_w_0().h_full().child(right)),
             )

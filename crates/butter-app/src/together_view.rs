@@ -592,7 +592,7 @@ impl TogetherView {
 
     /// Two requests to compare: their rows, and the button to send them.
     fn render_pair(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let keyboard = window.last_input_was_keyboard() && self.focus.is_focused(window);
+        let keyboard = theme::in_use(&self.focus, window);
         let clock = self.clock();
         let rows: Vec<_> = (0..self.rows.len())
             .map(|ix| self.render_row(ix, keyboard, clock, cx))
@@ -632,8 +632,7 @@ impl TogetherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        // The selected row shows a ring while the list has keyboard focus.
-        let keyboard = window.last_input_was_keyboard() && self.focus.is_focused(window);
+        let keyboard = theme::in_use(&self.focus, window);
         let clock = self.clock();
         range
             .filter(|ix| *ix < self.rows.len())
@@ -653,7 +652,7 @@ impl TogetherView {
         let row = &self.rows[ix];
         let selected = self.is_selected(ix);
         // Of two, both being compared needs no marking.
-        let marked = selected && !(self.is_pair() && self.pair().is_some());
+        let marked = selected && (keyboard || !(self.is_pair() && self.pair().is_some()));
         let status = row.status();
         let status_color = match &row.state {
             State::Going | State::Cancelled { .. } => colors.text_secondary,
@@ -708,14 +707,8 @@ impl TogetherView {
         .aria_selected(selected)
         .h(px(ROW_HEIGHT))
         .rounded(theme.radius)
-        .border_1()
-        .border_color(if selected && keyboard {
-            theme.ring
-        } else {
-            gpui::transparent_black()
-        })
         .cursor_pointer()
-        .when(marked, |d| d.bg(colors.selected))
+        .when(marked, |d| d.bg(theme::selected_row(true, keyboard, cx)))
         .when(!marked, |d| d.hover(|s| s.bg(colors.raised)))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             window.focus(&this.focus, cx);

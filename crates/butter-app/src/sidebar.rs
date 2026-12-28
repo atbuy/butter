@@ -1403,11 +1403,10 @@ impl Sidebar {
             .collect()
     }
 
-    /// Whether row `ix` shows the focus ring: the row the arrow keys act on,
-    /// the selected one or else the first, while the tree has keyboard focus.
-    fn is_ringed(&self, ix: usize, window: &Window) -> bool {
-        window.last_input_was_keyboard()
-            && self.focus.is_focused(window)
+    /// Whether the arrow keys act on row `ix`: the selected one or else the
+    /// first, while the tree has keyboard focus.
+    fn has_keys(&self, ix: usize, window: &Window) -> bool {
+        theme::in_use(&self.focus, window)
             && match &self.selected {
                 Some(selected) => *selected == self.rows[ix].path,
                 None => ix == 0,
@@ -1425,7 +1424,7 @@ impl Sidebar {
 
     fn render_row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[ix];
-        let ringed = self.is_ringed(ix, window);
+        let keys_here = self.has_keys(ix, window);
         let secondary = theme::colors(cx).text_secondary;
         let label = self.render_label(row, secondary, cx);
         let theme = cx.theme();
@@ -1451,9 +1450,12 @@ impl Sidebar {
         let git_state = self.git_state(row);
         let git_mark = git_state.map(|state| git_mark(ix, row.kind, state, theme.warning, colors));
 
+        let fill = theme::selected_row(keys_here, theme::in_use(&self.focus, window), cx);
         let element = tree_item(div().id(("row", ix)), row, selected, current, git_state)
             .h(px(ROW_HEIGHT))
             .px(px(6.0))
+            // Highlights next to each other stay apart.
+            .py(px(1.0))
             .relative()
             .child(
                 h_flex()
@@ -1469,11 +1471,12 @@ impl Sidebar {
                     } else {
                         colors.text_secondary
                     })
-                    .when(selected || into, |d| d.bg(colors.selected))
+                    .when(selected && !into, |d| d.bg(fill))
+                    .when(into, |d| d.bg(colors.selected))
                     .when(!selected && !into, |d| d.hover(|s| s.bg(colors.raised)))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .when(ringed, |d| d.border_color(theme.ring))
+                    .when(keys_here && !selected, |d| d.bg(colors.raised))
                     .when(into, |d| d.border_color(colors.accent_text))
                     .when(dimmed, |d| d.opacity(0.4))
                     .child(leading)

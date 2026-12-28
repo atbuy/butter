@@ -350,7 +350,7 @@ impl SettingsDialog {
     fn render_nav(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
         let theme = cx.theme();
-        let keyboard = window.last_input_was_keyboard() && self.nav_focus.is_focused(window);
+        let keyboard = theme::in_use(&self.nav_focus, window);
         v_flex()
             .id("sections")
             .key_context(actions::SETTINGS_NAV)
@@ -402,10 +402,9 @@ impl SettingsDialog {
                     .gap_2()
                     .rounded(theme.radius)
                     .cursor_pointer()
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .when(selected && keyboard, |d| d.border_color(theme.ring))
-                    .when(selected, |d| d.bg(colors.selected).font_medium())
+                    .when(selected, |d| {
+                        d.bg(theme::selected_row(true, keyboard, cx)).font_medium()
+                    })
                     .when(!selected, |d| d.hover(|d| d.bg(theme.list_hover)))
                     .child(
                         Icon::empty()

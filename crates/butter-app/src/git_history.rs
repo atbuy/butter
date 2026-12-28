@@ -201,7 +201,12 @@ impl GitHistoryView {
         }
     }
 
-    fn render_commits(&self, commits: &[Commit], cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_commits(
+        &self,
+        commits: &[Commit],
+        keyboard: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme::colors(cx);
         let now = Zoned::now();
@@ -216,6 +221,8 @@ impl GitHistoryView {
             .border_r_1()
             .border_color(theme.border)
             .p_1()
+            // Highlights next to each other stay apart.
+            .gap(px(2.0))
             .children(commits.iter().enumerate().map(|(ix, commit)| {
                 let selected = self.chosen == Some(ix);
                 let when = when(commit.time, &now);
@@ -231,7 +238,7 @@ impl GitHistoryView {
                     .py_1p5()
                     .gap_0p5()
                     .rounded(theme.radius)
-                    .when(selected, |d| d.bg(colors.selected))
+                    .when(selected, |d| d.bg(theme::selected_row(true, keyboard, cx)))
                     .when(!selected, |d| d.hover(|s| s.bg(colors.raised)))
                     .child(
                         div()
@@ -355,7 +362,8 @@ impl Focusable for GitHistoryView {
 }
 
 impl Render for GitHistoryView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let keyboard = theme::in_use(&self.focus, window);
         let muted = cx.theme().muted_foreground;
         let content = match &self.commits {
             None => div().into_any_element(),
@@ -375,7 +383,7 @@ impl Render for GitHistoryView {
                 let commits = commits.clone();
                 h_flex()
                     .size_full()
-                    .child(self.render_commits(&commits, cx))
+                    .child(self.render_commits(&commits, keyboard, cx))
                     .child(self.render_revision(cx))
                     .into_any_element()
             }
