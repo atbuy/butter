@@ -35,63 +35,31 @@
   const current = all('a', pages).find(link => link.pathname === location.pathname);
   current?.setAttribute('aria-current', 'page');
 
-  // A comment such as `<!-- demo: request -->` turns the code block after it
-  // into something to try. Without scripts, or on GitHub, it stays a block.
+  // A comment such as `<!-- demo: request -->` turns what follows it into
+  // something to try: the next element, or all of them up to `<!-- end demo -->`.
+  // Without scripts, or on GitHub, they stay as they are.
   const comments = document.createTreeWalker(content, NodeFilter.SHOW_COMMENT);
   const marks = [];
   while (comments.nextNode()) marks.push(comments.currentNode);
-  for (const mark of marks) {
+  marks.forEach((mark, i) => {
     const demo = Demos[/^ demo: (\w+) $/.exec(mark.data)?.[1]];
-    const block = mark.nextElementSibling;
-    if (!demo || !block) continue;
+    if (!demo) return;
+    const end = marks[i + 1]?.data === ' end demo ' ? marks[i + 1] : mark.nextElementSibling?.nextSibling;
+    const elements = [];
+    for (let node = mark.nextSibling; node && node !== end; node = node.nextSibling) {
+      if (node.nodeType === Node.ELEMENT_NODE) elements.push(node);
+    }
     const host = document.createElement('div');
-    demo(host, block.textContent);
-    block.replaceWith(host);
-  }
+    mark.after(host);
+    demo(host, elements);
+    // What the demo hasn't taken into itself.
+    if (!demo.keeps) for (const element of elements) if (!host.contains(element)) element.remove();
+  });
   const edge = document.querySelector('.drips');
   if (edge) Demos.drips(edge);
 
-  /** Spreads butter over a code block, line by line, then lets it melt. */
-  function spread(pre) {
-    pre.querySelector('.spread')?.remove();
-    const lines = pre.textContent.replace(/\n$/, '').split('\n').length;
-    const butter = document.createElement('div');
-    butter.className = 'spread';
-    butter.setAttribute('aria-hidden', 'true');
-    butter.style.width = `${pre.scrollWidth}px`;
-    for (let i = 0; i < lines; i++) {
-      const line = document.createElement('i');
-      line.style.animationDelay = `${Math.min(i * 28, 420) + ((i * 37) % 50)}ms`;
-      butter.append(line);
-    }
-    pre.prepend(butter);
-    setTimeout(() => butter.remove(), 2400);
-  }
-
   for (const code of all('pre > code[class*=language-]', content)) {
-    const language = /language-(\w+)/.exec(code.className)?.[1];
-    const text = code.textContent;
-    code.innerHTML = Code.highlight(text, language);
-
-    const pre = code.parentElement;
-    const box = document.createElement('div');
-    const copy = document.createElement('button');
-    box.className = 'copy-box';
-    copy.className = 'copy';
-    copy.type = 'button';
-    copy.textContent = 'Copy';
-    copy.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(text.trimEnd());
-        copy.textContent = 'Copied';
-        spread(pre);
-      } catch {
-        copy.textContent = "Couldn't copy";
-      }
-      setTimeout(() => (copy.textContent = 'Copy'), 1500);
-    });
-    pre.replaceWith(box);
-    box.append(pre, copy);
+    if (!code.closest('.demo')) Parts.dress(code.parentElement);
   }
 
   // On this page, with the section being read marked.

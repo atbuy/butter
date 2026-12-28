@@ -2,6 +2,8 @@
 
 `butter test` runs a collection's requests with their scripts, assertions and tests, the same way the app's collection runner does, and writes reports your CI system can show. Its exit code fails the job when a request fails.
 
+<!-- demo: command -->
+
 ```sh
 butter test . --env ci --env-var token --reporter junit=reports/junit.xml
 ```
@@ -111,7 +113,7 @@ jobs:
 
       - name: Run the tests
         env:
-          token: ${{ secrets.API_TOKEN }}
+          token: ${{ secrets.TOKEN }}
         run: >-
           butter test apis/shop --env ci --env-var token
           --reporter junit=reports/junit.xml
@@ -133,7 +135,10 @@ api-tests:
     name: ghcr.io/atbuy/butter:latest
     entrypoint: [""]
   script:
-    - butter test apis/shop --env ci --env-var token --reporter junit=reports/junit.xml --reporter html=reports/report.html
+    - >-
+      butter test apis/shop --env ci --env-var token
+      --reporter junit=reports/junit.xml
+      --reporter html=reports/report.html
   artifacts:
     when: always
     paths:

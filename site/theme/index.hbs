@@ -29,6 +29,7 @@
     <a href="{{ path_to_root }}install.html">Install</a>
     <a href="{{ path_to_root }}scripts.html">Guides</a>
   </nav>
+  <button class="find" type="button" aria-label="Search the docs" aria-keyshortcuts="/ Control+K"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>Search</span><kbd>/</kbd></button>
   <button class="icon theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></button>
   <a class="github" href="{{ git_repository_url }}">GitHub</a>
 </header>
@@ -54,6 +55,11 @@
   <nav class="here" aria-label="On this page"></nav>
 </div>
 {{/if}}
+<dialog class="search" aria-label="Search the docs" data-index="{{ resource "searchindex.js" }}" data-root="{{ path_to_root }}">
+  <div class="search-field"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input type="text" placeholder="Search guides, options and shortcuts" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="search-results" aria-label="Search the docs"><form method="dialog"><button aria-label="Close">Esc</button></form></div>
+  <div class="search-results" role="listbox" id="search-results" aria-label="Results"></div>
+  <p role="status"></p>
+</dialog>
 {{#each additional_js}}
 <script src="{{ resource this }}"></script>
 {{/each}}

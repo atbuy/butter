@@ -48,9 +48,9 @@
 .editor { display: grid; align-content: start; overflow-x: auto; padding: 0.625rem 0; background: var(--panel); font: 0.84375rem/1.65 var(--mono); tab-size: 2; }
 .editor > * { grid-area: 1 / 1; margin: 0; font: inherit; white-space: pre; }
 .editor pre { padding: 0; overflow: visible; pointer-events: none; }
-.editor .line { position: relative; display: block; min-height: 1.65em; padding: 0 1.125rem; isolation: isolate; }
-.editor .buttered::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--spread); }
-.editor .fresh::before { transform-origin: left; animation: butter 0.42s cubic-bezier(0.2, 0.7, 0.2, 1); }
+:is(.editor, .lines) .line { position: relative; display: block; min-height: 1.65em; padding: 0 1.125rem; isolation: isolate; }
+:is(.editor, .lines) .buttered::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--spread); }
+:is(.editor, .lines) .fresh::before { transform-origin: left; animation: butter 0.42s cubic-bezier(0.2, 0.7, 0.2, 1); }
 @keyframes butter { from { transform: scaleX(0); } }
 .editor textarea { position: relative; z-index: 1; width: 100%; height: 100%; padding: 0 1.125rem; border: 0; outline: 0; background: none; color: transparent; caret-color: var(--text); letter-spacing: inherit; overflow: hidden; resize: none; }
 .editor:focus-within { box-shadow: inset 0 0 0 2px var(--ring); }
@@ -64,11 +64,11 @@
 .request-form { border-right: 1px solid var(--line); }
 .request-fields { display: grid; gap: 1.125rem; padding: 1rem; transition: opacity 0.15s; }
 .request-fields[inert] { opacity: 0.5; }
-.request .label { margin: 0 0 0.375rem; color: var(--text-soft); font-size: 0.84375rem; font-weight: 500; line-height: 1.4; }
+.demo .label { margin: 0 0 0.375rem; color: var(--text-soft); font-size: 0.84375rem; font-weight: 500; line-height: 1.4; }
 .request-fields .quiet { margin-left: -0.5rem; }
-.request input[type="text"] { width: 100%; min-height: 2.375rem; padding: 0.25rem 0.625rem; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: inherit; font: 0.84375rem/1.5 var(--mono); }
-.request input[type="text"]:hover, .editor.small:hover { border-color: var(--edge); }
-.request input[type="text"]:focus { outline: 0; border-color: var(--ring); box-shadow: 0 0 0 1px var(--ring); }
+.demo input[type="text"] { width: 100%; min-height: 2.375rem; padding: 0.25rem 0.625rem; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: inherit; font: 0.84375rem/1.5 var(--mono); }
+.demo input[type="text"]:hover, .editor.small:hover { border-color: var(--edge); }
+.demo input[type="text"]:focus { outline: 0; border-color: var(--ring); box-shadow: 0 0 0 1px var(--ring); }
 
 .methods { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0 0 0.5rem; padding: 0; border: 0; }
 .methods label { padding: 0.5625rem 0.625rem; border-radius: 6px; color: var(--text-soft); font: 500 0.78125rem/1 var(--mono); cursor: pointer; }
@@ -106,14 +106,80 @@
 .request .exit { max-width: none; margin: 0; padding: 0.75rem 1.125rem; border-top: 1px solid var(--line); font-size: 0.875rem; }
 .exit b { margin-right: 0.375rem; }
 
+/* Assertions */
+.checks-demo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 1.5rem; padding: 1rem; }
+.checks-demo .field { display: flex; align-items: center; gap: 0.625rem; margin-bottom: 0.625rem; font-size: 0.875rem; }
+.demo .field input[type="text"] { width: 5rem; }
+.checks-demo .row { padding: 0.625rem 0; border-bottom: 1px solid var(--line); }
+.checks-demo .row:first-child { padding-top: 0; }
+.checks-demo .entry { grid-template-columns: 1.25fr 1fr 2.125rem; }
+.demo .result { display: flex; gap: 0.625rem; margin: 0; font-size: 0.875rem; overflow-wrap: anywhere; }
+.checks-demo .total { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.625rem; color: var(--text-soft); font-size: 0.875rem; }
+.checks-demo .add { margin-left: -0.5rem; }
+
+/* Files beside a request */
+.files-demo { display: grid; grid-template-columns: 13rem minmax(0, 1fr); }
+.files-demo [role="tablist"] { display: flex; flex-direction: column; gap: 0.125rem; padding: 0.75rem 0.5rem; border-right: 1px solid var(--line); }
+.files-demo [role="tab"] { padding: 0.4375rem 0.625rem; border: 0; border-radius: 6px; background: none; color: var(--text-soft); font: 0.8125rem/1.4 var(--mono); text-align: left; overflow-wrap: anywhere; }
+.files-demo [role="tab"]:hover { background: var(--raised); color: var(--text); }
+.files-demo [aria-selected="true"] { background: var(--selected); color: var(--text); }
+.files-demo > :last-child { background: var(--panel); }
+.files-demo [role="tabpanel"] > p { max-width: none; margin: 0; padding: 0.75rem 1.125rem; border-bottom: 1px solid var(--line); font-size: 0.9375rem; }
+
+/* The command builder */
+.options { display: grid; gap: 1rem; padding: 1rem; }
+.options .texts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem 1.25rem; }
+.options .label { display: block; }
+.options fieldset { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin: 0; padding: 0; border: 0; }
+.options legend { float: left; width: 100%; padding: 0; }
+.options .box { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2rem; font-size: 0.9375rem; cursor: pointer; }
+.options input[type="checkbox"] { width: 1.0625rem; height: 1.0625rem; margin: 0; accent-color: var(--butter); }
+.options [role="status"] { margin: -0.5rem 0 0; font-size: 0.875rem; }
+.options [role="status"]:empty { display: none; }
+.options input[aria-invalid="true"] { border-color: var(--delete); }
+.options + .tabs { border-top: 1px solid var(--line); }
+.command { background: var(--panel); }
+
+/* Variables */
+.environments { margin: 0; }
+.variables-demo > div { padding: 0.875rem 1.125rem; border-bottom: 1px solid var(--line); }
+.variables-demo > .table-wrapper { margin: 0; border: 0; }
+.variables-demo pre { padding: 0; }
+.variables-demo .lines .line { padding: 0; }
+.variables-demo th code { white-space: nowrap; }
+.environments label:nth-of-type(1) { --method: var(--get); }
+.environments label:nth-of-type(2) { --method: var(--post); }
+.environments label:nth-of-type(3) { --method: var(--delete); }
+.variables-demo :is(th, td) { padding: 0.25rem 0.375rem 0.25rem 0; border: 0; color: var(--text); vertical-align: middle; }
+.variables-demo thead th { color: var(--text-soft); }
+.demo td input[type="text"] { min-width: 7.5rem; color: var(--text-soft); }
+.demo td.wins :is(input[type="text"], .secret) { border-color: transparent; background: var(--spread); color: var(--text); }
+.secret { display: block; padding: 0.4375rem 0.625rem; border: 1px solid var(--line); border-radius: 6px; font-size: 0.875rem; }
+
+/* The shortcut finder */
+.shortcuts-demo { margin: 1.25rem 0; }
+.shortcuts-demo label { font-weight: 500; }
+.shortcuts-demo > div { display: flex; gap: 0.5rem; max-width: 30rem; margin-top: 0.375rem; }
+.shortcuts-demo input { width: 100%; min-height: 2.75rem; padding: 0.375rem 0.75rem; border: 1px solid var(--edge); border-radius: 8px; background: var(--field); color: inherit; font: inherit; }
+.shortcuts-demo .quiet { flex: none; }
+.shortcuts-demo p { min-height: 1.6em; margin: 0.375rem 0 0; color: var(--text-soft); font-size: 0.9375rem; }
+tr.found { background: var(--selected); }
+
 /* By the demo's own width: it is narrower in a guide than on the home page. */
 @container (max-width: 45rem) {
-  .request { grid-template-columns: minmax(0, 1fr); }
+  .request, .checks-demo { grid-template-columns: minmax(0, 1fr); }
   .request-form { border-right: 0; border-bottom: 1px solid var(--line); }
 }
-@container (max-width: 30rem) { .demo-bar code { display: none; } }
+@container (max-width: 34rem) {
+  .files-demo { grid-template-columns: minmax(0, 1fr); }
+  .files-demo [role="tablist"] { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+@container (max-width: 30rem) {
+  .demo-bar code { display: none; }
+  .options .texts { grid-template-columns: minmax(0, 1fr); }
+}
 
 @media (max-width: 53.75em) {
   /* Phones zoom into anything smaller. */
-  .request input[type="text"], .editor { font-size: 1rem; }
+  .demo input[type="text"], .editor { font-size: 1rem; }
 }

@@ -11,6 +11,7 @@ on:
       # The demos are compared with the real command.
       - crates/butter-cli/**
       - crates/butter-core/**
+      - crates/butter-app/src/keymap.rs
       - Makefile
       - .github/workflows/docs.yml
   pull_request:
@@ -20,6 +21,7 @@ on:
       # The demos are compared with the real command.
       - crates/butter-cli/**
       - crates/butter-core/**
+      - crates/butter-app/src/keymap.rs
       - Makefile
       - .github/workflows/docs.yml
 

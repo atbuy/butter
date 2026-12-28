@@ -41,7 +41,15 @@ function collection(t, baseUrl) {
         else resolve({ code: error?.code ?? 0, stdout, stderr });
       });
     });
-  return { write: text => fs.writeFileSync(file, text), run };
+  /** Runs a shell script in the collection's folder, with `butter` on the path. */
+  const shell = (script, env) =>
+    new Promise(resolve => {
+      const PATH = `${path.dirname(command)}:${process.env.PATH}`;
+      execFile('sh', ['-c', script], { cwd: folder, maxBuffer: 1e8, env: { ...process.env, NO_COLOR: '1', ...env, PATH } }, (error, stdout, stderr) => {
+        resolve({ code: error?.code ?? 0, stdout, stderr });
+      });
+    });
+  return { folder, write: text => fs.writeFileSync(file, text), run, shell };
 }
 
 module.exports = { serve, collection };

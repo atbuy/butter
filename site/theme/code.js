@@ -54,6 +54,13 @@ const Code = (() => {
       ['function', String.raw`(?<!\\\n[ \t]*)(?<=${START}|\bsudo |\b[A-Z_]+=\S* )[\w.~/][\w./~-]*`],
       ['property', String.raw`(?<=\s)--?[a-zA-Z][\w-]*`],
     ],
+    http: [
+      ['variable', VARIABLE],
+      ['keyword', String.raw`^[A-Z]+(?= )`],
+      ['property', String.raw`^[\w-]+(?=:)`],
+      ['mark', String.raw`(?<=^[\w-]+):`],
+      ['string', String.raw`https?://[^\s{]+`],
+    ],
     yaml: [
       ['variable', String.raw`\$\{\{[^}]*\}\}`],
       ['comment', COMMENT],

@@ -4,6 +4,8 @@
 
 An assertion compares part of the response with what you expect. Add them on a request's Tests tab, or in its file:
 
+<!-- demo: checks -->
+
 ```toml
 assertions = [
   { check = "res.status", expect = "eq 200" },
@@ -31,13 +33,34 @@ In a `.butter` collection they are files beside the request:
 | `create-order.post.js` | After the response           |
 | `create-order.test.js` | After the response, as tests |
 
-Python scripts end in `.py` instead. For example, `create-order.pre.js`:
+Python scripts end in `.py` instead.
+
+<!-- demo: files -->
+
+`create-order.butter` is the request itself:
+
+```toml
+name = "Create order"
+method = "POST"
+url = "{{baseUrl}}/orders"
+
+[body]
+type = "json"
+content = '''
+{
+  "sku": "TPS-001",
+  "quantity": 3
+}
+'''
+```
+
+`create-order.pre.js` runs before the request is sent:
 
 ```js
 req.setHeader("X-Request-Id", vars.interpolate("{{$guid}}"));
 ```
 
-`create-order.test.js`:
+`create-order.test.js` tests the response:
 
 ```js
 test("creates an open order", () => {
@@ -51,7 +74,7 @@ test("charges for every item", () => {
 });
 ```
 
-The same tests in Python, `create-order.test.py`:
+`create-order.test.py` has the same tests in Python:
 
 ```python
 @test("creates an open order")
@@ -63,6 +86,8 @@ def _():
 def _():
     assert res.body["total"] == res.body["quantity"] * 24.5
 ```
+
+<!-- end demo -->
 
 `expect` works in Python too: `expect(res.status).to.equal(201)`.
 

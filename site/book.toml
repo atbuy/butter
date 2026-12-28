@@ -14,18 +14,27 @@ create-missing = false
 [output.html]
 theme = "theme"
 site-url = "/butter/"
+# The page is written to this path from the build folder too, so that folder
+# must stay named "site".
 input-404 = "../site/404.md"
 git-repository-url = "https://github.com/atbuy/butter"
 additional-css = ["theme/site.css", "theme/home.css", "demos/demos.css"]
 additional-js = [
   "theme/code.js",
+  "theme/parts.js",
   "demos/toml.js",
   "demos/request-file.js",
   "demos/assertions.js",
   "demos/shop.js",
   "demos/request.js",
+  "demos/checks.js",
+  "demos/files.js",
+  "demos/command.js",
+  "demos/shortcuts.js",
+  "demos/variables.js",
   "demos/drips.js",
   "theme/site.js",
+  "theme/search.js",
 ]
 # Quotes and dashes stay as written, so options such as --env do too.
 smart-punctuation = false

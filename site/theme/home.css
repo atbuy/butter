@@ -9,6 +9,7 @@
 .home .top :is(a, button):hover { background: rgb(26 23 16 / 9%); }
 .home .top .brand:hover { background: none; }
 .home .top :focus-visible, .intro :focus-visible { outline-color: var(--crust); }
+.home .find { border-color: rgb(26 23 16 / 45%); background: rgb(26 23 16 / 5%); color: var(--crust); }
 .home .brand img { padding: 2px; border-radius: 9px; background: var(--crust); }
 
 .slab { padding: clamp(1.75rem, 4.5vw, 3.75rem) 0 2.75rem; background: var(--butter); color: var(--crust); }

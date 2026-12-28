@@ -13,8 +13,7 @@ Demos.request = (() => {
     assertions: { check: 'res.body.status', expect: 'eq open' },
   };
   const LABELS = { name: 'name', value: 'value', check: 'what to check', expect: 'expected' };
-  const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
-  const escape = text => Code.highlight(String(text));
+  const { CROSS, escape } = Parts;
   let demos = 0;
 
   /** Which lines of `after` are new since `before`, and how many are gone. */
@@ -49,7 +48,7 @@ Demos.request = (() => {
         </div>
         <div><p class="label">Headers</p><div data-list="headers"></div><button type="button" class="quiet" data-add="headers">Add a header</button></div>
         <div><p class="label">Checks on the response</p><div data-list="assertions"></div><button type="button" class="quiet" data-add="assertions">Add a check</button></div>
-        <div><p class="label" id="${id}-body">JSON body</p><div class="editor small"><pre aria-hidden="true"></pre><textarea class="body" spellcheck="false" autocapitalize="off" aria-labelledby="${id}-body"></textarea></div></div>
+        <div><p class="label" id="${id}-body">JSON body</p>${Parts.editor(`class="body" aria-labelledby="${id}-body"`, true)}</div>
       </div>
     </div>
     <div class="request-result">
@@ -58,14 +57,15 @@ Demos.request = (() => {
         <code>${FILE}</code>
       </div>
       <div role="tabpanel" id="${id}-panel-0" aria-labelledby="${id}-tab-0">
-        <div class="editor"><pre aria-hidden="true"></pre><textarea class="file" spellcheck="false" autocapitalize="off" aria-label="The request file"></textarea></div>
+        ${Parts.editor('class="file" aria-label="The request file"')}
         <div class="status"><span role="status"></span><button type="button" class="quiet undo" hidden>Undo changes</button></div>
       </div>
       <div role="tabpanel" id="${id}-panel-1" aria-labelledby="${id}-tab-1" tabindex="0" hidden></div>
       <div role="tabpanel" id="${id}-panel-2" aria-labelledby="${id}-tab-2" tabindex="0" hidden></div>
     </div>`;
 
-  return (host, original) => {
+  return (host, [block]) => {
+    const original = block.textContent;
     const id = `request-${++demos}`;
     host.classList.add('demo');
     host.innerHTML = `<div class="request">${template(id)}</div>`;
@@ -87,16 +87,10 @@ Demos.request = (() => {
 
     const sendable = () => JSON.stringify([request.method, request.url, request.body]);
 
-    /** Draws an editor's text, coloured, behind its text area. */
-    function draw(area, language, buttered = new Set(), fresh = () => false) {
-      const lines = Code.highlight(area.value, language).split('\n');
-      area.previousElementSibling.innerHTML = lines.map((line, i) => `<span class="line${buttered.has(i) ? ' buttered' : ''}${buttered.has(i) && fresh(i) ? ' fresh' : ''}">${line}</span>`).join('');
-    }
-
     function drawFile() {
       const { added, removed } = changes(originalLines, file.value.split('\n'));
       const before = marked;
-      draw(file, 'toml', added, i => !before.has(i));
+      Parts.draw(file, 'toml', i => (added.has(i) ? `buttered${before.has(i) ? '' : ' fresh'}` : ''));
       marked = added;
       const count = Math.max(added.size, removed);
       const status = $('.status');
@@ -109,7 +103,7 @@ Demos.request = (() => {
       for (const input of $$('.methods input')) input.checked = input.value === request.method;
       url.value = request.url;
       body.value = request.body;
-      draw(body, 'json');
+      Parts.draw(body, 'json');
       for (const list of ['headers', 'assertions']) {
         $(`[data-list=${list}]`).innerHTML = request[list]
           .map((entry, i) => {
@@ -170,15 +164,6 @@ Demos.request = (() => {
       update(options);
     }
 
-    function choose(index, focus) {
-      tabs.forEach((tab, i) => {
-        tab.setAttribute('aria-selected', i === index);
-        tab.tabIndex = i === index ? 0 : -1;
-        panels[i].hidden = i !== index;
-      });
-      if (focus) tabs[index].focus();
-    }
-
     function send() {
       const button = $('.request-form .send');
       if (problem || button.disabled) return;
@@ -207,7 +192,7 @@ Demos.request = (() => {
       else if (entry) edit(RequestFile.setEntry(file.value, entry.parentElement.dataset.list, Number(entry.dataset.index), target.dataset.key, target.value));
       else if (target === body) {
         edit(RequestFile.setBody(file.value, body.value));
-        draw(body, 'json');
+        Parts.draw(body, 'json');
       }
     });
 
@@ -227,24 +212,17 @@ Demos.request = (() => {
         file.focus({ preventScroll: true });
       } else if (target.closest('.send, .again')) {
         send();
-      } else if (target.closest('[role=tab]')) {
-        choose(tabs.indexOf(target.closest('[role=tab]')));
       }
     });
 
     host.addEventListener('keydown', event => {
-      const tab = tabs.indexOf(event.target);
-      const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
         send();
-      } else if (tab >= 0 && step) {
-        event.preventDefault();
-        choose((tab + step + tabs.length) % tabs.length, true);
       }
     });
 
-    choose(0);
+    const choose = Parts.tabs($('[role=tablist]'), panels);
     edit(original, { form: true });
   };
 })();
