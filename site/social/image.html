@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- The picture shown with a shared link to the site, 1200 by 630. `make
+     social-image` takes it, into docs/images/social.png. It is often shown
+     small, so its text is large. -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Picture for shared links</title>
+<style>
+  @font-face { font-family: Gabarito; font-weight: 700; src: url(../theme/fonts/gabarito-700.woff2) format("woff2"); }
+  * { box-sizing: border-box; margin: 0; }
+  body { position: relative; width: 1200px; height: 630px; overflow: hidden; background: #f5c84c; color: #1a1710; }
+  .brand { position: absolute; top: 48px; left: 64px; display: flex; align-items: center; gap: 18px; font: 700 44px/1 Gabarito; }
+  .brand img { width: 68px; height: 68px; padding: 5px; border-radius: 16px; background: #1a1710; }
+  h1 { position: absolute; top: 146px; left: 64px; font: 700 88px/1 Gabarito; letter-spacing: -0.01em; }
+  .app { position: absolute; top: 352px; left: 0; width: 1200px; height: 278px; overflow: hidden; background: #151419; }
+  .app img { position: absolute; top: 34px; left: 64px; width: 1072px; border-radius: 10px; }
+  svg { position: absolute; top: 351px; left: 0; fill: #f5c84c; }
+</style>
+<div class="app"><img src="../../docs/images/main-dark.png" alt=""></div>
+<svg width="1200" height="180" viewBox="0 0 1200 180"><path d="M0 0H1200V34C1186 34 1180 44 1180 62V92a19 19 0 0 1-38 0V60C1142 40 1132 30 1112 30H942C920 30 912 42 912 64V104a24 24 0 0 1-48 0V62C864 40 860 28 850 28H842C824 28 816 36 816 52V66a17 17 0 0 1-34 0V52C782 36 772 26 754 26H470C450 26 442 36 442 54V60a16 16 0 0 1-32 0V54C410 36 400 28 382 28H300C280 28 272 40 272 60V98a21 21 0 0 1-42 0V60C230 40 220 30 200 30H72C52 30 46 42 46 60V126a23 23 0 0 1-46 0Z"/></svg>
+<p class="brand"><img src="../theme/favicon.svg" alt="">Butter</p>
+<h1>Smooth API work,<br>from first request to CI</h1>
+</html>

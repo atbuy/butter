@@ -30,7 +30,7 @@ CLI_COMMANDS := run test new import convert export check-secrets completions man
 PACKAGE := butter-app-x86_64-linux
 STAGE := target/dist/$(PACKAGE)
 
-.PHONY: all build install install-files dist uninstall docs-images site site-versions site-check
+.PHONY: all build install install-files dist uninstall docs-images social-image site site-versions site-check
 
 all: build
 
@@ -81,6 +81,14 @@ docs-images:
 		"fps=15,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
 		$(SHOTS)/demo.gif
 	cp $(SHOTS)/*.png $(SHOTS)/demo.gif docs/images/
+
+# Takes the picture shown with shared links to the site, which has the app in
+# it. Needs Chrome or Chromium.
+CHROME ?= google-chrome-stable
+social-image:
+	$(CHROME) --headless --disable-gpu --hide-scrollbars --allow-file-access-from-files \
+		--user-data-dir=$(abspath target/social-chrome) --window-size=1200,630 --virtual-time-budget=3000 \
+		--screenshot=$(abspath docs/images/social.png) file://$(abspath site/social/image.html)
 
 # The documentation site, into target/site. `site/mdbook.sh serve site` shows
 # it at http://localhost:3000 and follows changes.

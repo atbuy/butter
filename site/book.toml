@@ -3,7 +3,9 @@
 
 [book]
 title = "Butter"
-description = "How to install and use Butter, a fast, private HTTP client for Linux."
+# The home page's, shown with links to it. The other pages have theirs from
+# the list in docs/README.md.
+description = "Smooth API work, from first request to CI. Build and test requests in a native app and keep them in Git as readable files. No account, no telemetry."
 language = "en"
 src = "../docs"
 

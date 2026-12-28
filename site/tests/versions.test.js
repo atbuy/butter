@@ -55,6 +55,14 @@ test('every release gets its place, a menu and a note', t => {
   assert.match(read('0.9.0/ci.html'), /about Butter 0\.9\.0, an older release\. <a href="\.\.\/ci\.html">Go to 0\.10\.0/);
   assert.match(read('main/ci.html'), /about the main branch/);
   for (const name of ['0.9.0/ci.html', 'main/ci.html']) assert.match(read(name), /name="robots" content="noindex"/);
+  // What is shown with a shared link leads to the same version.
+  const shared = (name, property) => read(name).match(new RegExp(`property="og:${property}" content="([^"]*)"`))?.[1];
+  assert.equal(shared('ci.html', 'title'), 'Run tests in CI - Butter');
+  assert.equal(shared('ci.html', 'description'), 'Get the butter command, pass it secrets and publish reports.');
+  assert.equal(shared('index.html', 'url'), 'https://atbuy.github.io/butter/');
+  assert.equal(shared('0.9.0/ci.html', 'url'), 'https://atbuy.github.io/butter/0.9.0/ci.html');
+  assert.equal(shared('main/ci.html', 'image'), 'https://atbuy.github.io/butter/main/images/social.png');
+  assert.equal(shared('404.html', 'title'), undefined);
   assert.ok(fs.existsSync(path.join(repo, 'target/versions/404.html')));
   assert.ok(!fs.existsSync(path.join(repo, 'target/versions/0.9.0/404.html')));
 });

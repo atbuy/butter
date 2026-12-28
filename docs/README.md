@@ -19,7 +19,7 @@
 - [Collection, folder and environment files](collection-files.md): settings shared by many requests, and where they are kept
 - [Variables](variables.md): which value wins, and values made new on every send
 - [Assertions](assertions.md): every operator, with an example of each
-- [Script API for JavaScript](javascript.md): what scripts can read, change and check
-- [Script API for Python](python.md): the same, in Python
+- [Script API for JavaScript](javascript.md): what scripts in JavaScript can read, change and check
+- [Script API for Python](python.md): what scripts in Python can read, change and check
 - [Commands](commands.md): every `butter` command and option
-- [Shortcuts](shortcuts.md): every key, found by pressing it
+- [Shortcuts](shortcuts.md): every key Butter uses, and how to change it
