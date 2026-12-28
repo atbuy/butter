@@ -76,6 +76,8 @@ uninstall:
 site:
 	site/mdbook.sh build site
 
+# Compares the demos with the real command too.
 site-check: site
+	$(CARGO) build --locked -p butter-cli
 	site/tests/links.py target/site
 	node --test site/tests/*.test.js

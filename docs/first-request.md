@@ -8,6 +8,8 @@
 
 Butter keeps each request as a small text file in the collection's folder. One that creates an order looks like this:
 
+<!-- demo: request -->
+
 ```toml
 name = "Create order"
 method = "POST"

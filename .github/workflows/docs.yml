@@ -1,6 +1,6 @@
 name: Docs
 
-# Builds the documentation site and checks its links and code.
+# Builds the documentation site and checks its links, code and demos.
 
 on:
   push:
@@ -8,12 +8,18 @@ on:
     paths:
       - docs/**
       - site/**
+      # The demos are compared with the real command.
+      - crates/butter-cli/**
+      - crates/butter-core/**
       - Makefile
       - .github/workflows/docs.yml
   pull_request:
     paths:
       - docs/**
       - site/**
+      # The demos are compared with the real command.
+      - crates/butter-cli/**
+      - crates/butter-core/**
       - Makefile
       - .github/workflows/docs.yml
 
@@ -26,4 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: make site-check

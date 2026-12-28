@@ -1,0 +1,64 @@
+/* The home page: a slab of butter that melts over the rest */
+
+.home { --crust: #1a1710; }
+.wide { width: min(75rem, 100% - 3rem); margin-inline: auto; }
+.home .pages { display: none; }
+.home main { max-width: none; padding: 0; }
+
+.home .top { border-color: transparent; background: var(--butter); color: var(--crust); }
+.home .top :is(a, button):hover { background: rgb(26 23 16 / 9%); }
+.home .top .brand:hover { background: none; }
+.home .top :focus-visible, .intro :focus-visible { outline-color: var(--crust); }
+.home .brand img { padding: 2px; border-radius: 9px; background: var(--crust); }
+
+.slab { padding: clamp(1.75rem, 4.5vw, 3.75rem) 0 2.75rem; background: var(--butter); color: var(--crust); }
+.intro { display: grid; grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr); gap: 1.5rem 3rem; align-items: end; margin-bottom: clamp(1.75rem, 3.5vw, 2.75rem); }
+.intro h1 { font: 700 clamp(2.375rem, 4.6vw, 3.875rem)/1.05 Gabarito, Inter, sans-serif; }
+.intro p { max-width: 54ch; margin: 0; font-size: 1.0625rem; }
+.intro .actions { display: flex; flex-wrap: wrap; gap: 0.625rem; margin-top: 1.25rem; }
+.button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0.375rem 1.125rem; border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--crust); color: var(--crust); font-size: 0.9375rem; font-weight: 600; text-decoration: none; }
+.button:hover { background: rgb(26 23 16 / 7%); }
+.button.solid { background: var(--crust); color: #fff6da; }
+.button.solid:hover { background: #38301c; }
+.slab > .wide > pre { margin: 0; border: 0; color: var(--text); }
+
+.drips { position: relative; z-index: 2; display: block; width: 100%; height: 10.625rem; margin-top: -1px; overflow: visible; fill: var(--butter); stroke: none; pointer-events: none; }
+.drips path { pointer-events: auto; cursor: grab; touch-action: pan-y; }
+.drips.held path { cursor: grabbing; }
+:root:not(.js) .drips { height: 3rem; }
+
+.install { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 1.5rem 4rem; align-items: center; margin-top: 0.5rem; }
+.install h2, .directory h1 { font: 700 clamp(1.75rem, 3vw, 2.375rem)/1.1 Gabarito, Inter, sans-serif; }
+.install p { max-width: 46ch; margin: 0.875rem 0 0; }
+.install pre { margin: 0; }
+
+.screenshot { margin-block: 5.5rem; }
+.screenshot img { border-radius: 12px; }
+.screenshot .dark { display: none; }
+[data-theme="dark"] .screenshot .light { display: none; }
+[data-theme="dark"] .screenshot .dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .screenshot .light { display: none; }
+  :root:not([data-theme="light"]) .screenshot .dark { display: block; }
+}
+
+/* The page list from docs/README.md, one column for each part */
+.directory { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 0 4rem; }
+.directory h1 { grid-row: 1; grid-column: 1 / -1; margin-bottom: 1.75rem; }
+.directory h2 { grid-row: 2; padding-bottom: 0.625rem; border-bottom: 1px solid var(--line); color: var(--text-soft); font-size: 0.9375rem; font-weight: 500; }
+.directory ul { grid-row: 3; margin: 0.375rem 0 0; padding: 0; list-style: none; }
+.directory li { margin: 0.875rem 0; color: var(--text-soft); font-size: 0.9375rem; }
+.directory li a { color: var(--text); font-size: 1.0625rem; font-weight: 600; text-decoration-color: var(--butter); text-decoration-thickness: 2px; }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 1.5rem; margin-top: 5.5rem; padding: 1.5rem 0 2.5rem; border-top: 1px solid var(--line); color: var(--text-soft); font-size: 0.90625rem; }
+
+@media (max-width: 53.75em) {
+  .wide { width: calc(100% - 2rem); }
+  .js.js .home .pages.open { color: var(--text); }
+  .intro, .install { grid-template-columns: minmax(0, 1fr); }
+  .intro br { display: none; }
+  .drips { height: 7.5rem; }
+  .screenshot { margin-block: 3.5rem; }
+  .directory { display: block; }
+  .directory h2 { margin-top: 2rem; }
+}

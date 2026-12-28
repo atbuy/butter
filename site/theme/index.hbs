@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ title }}</title>
+<title>{{#if (eq path "index.md")}}Butter, a fast, private HTTP client for Linux{{else}}{{ title }}{{/if}}</title>
 <meta name="description" content="{{ description }}">
 {{#if base_url}}<base href="{{ base_url }}">{{/if}}
 <link rel="icon" href="{{ resource "favicon.svg" }}">
@@ -20,7 +20,7 @@
 <link rel="stylesheet" href="{{ resource this }}">
 {{/each}}
 </head>
-<body>
+<body{{#if (eq path "index.md")}} class="home"{{/if}}>
 <a class="skip" href="#content">Skip to content</a>
 <header class="top">
   <button class="icon menu" type="button" aria-label="Pages" aria-expanded="false" aria-controls="pages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
@@ -32,6 +32,12 @@
   <button class="icon theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></button>
   <a class="github" href="{{ git_repository_url }}">GitHub</a>
 </header>
+{{#if (eq path "index.md")}}
+<nav class="pages" id="pages" aria-label="Pages">
+  {{#toc}}{{/toc}}
+</nav>
+{{> header}}
+{{else}}
 <div class="docs">
   <nav class="pages" id="pages" aria-label="Pages">
     {{#toc}}{{/toc}}
@@ -47,6 +53,7 @@
   </main>
   <nav class="here" aria-label="On this page"></nav>
 </div>
+{{/if}}
 {{#each additional_js}}
 <script src="{{ resource this }}"></script>
 {{/each}}

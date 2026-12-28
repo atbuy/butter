@@ -5,7 +5,7 @@
 (() => {
   const root = document.documentElement;
   const all = (selector, from = document) => [...from.querySelectorAll(selector)];
-  const article = document.querySelector('article');
+  const content = document.querySelector('main');
 
   // Light and dark: the system's, until the reader picks one.
   document.querySelector('.theme').addEventListener('click', () => {
@@ -32,10 +32,24 @@
       menu.focus();
     }
   });
-  // The site's first page is also its index.html.
-  const file = location.pathname.split('/').pop();
-  const current = file && file !== 'index.html' ? all('a', pages).find(link => link.pathname === location.pathname) : pages.querySelector('a');
+  const current = all('a', pages).find(link => link.pathname === location.pathname);
   current?.setAttribute('aria-current', 'page');
+
+  // A comment such as `<!-- demo: request -->` turns the code block after it
+  // into something to try. Without scripts, or on GitHub, it stays a block.
+  const comments = document.createTreeWalker(content, NodeFilter.SHOW_COMMENT);
+  const marks = [];
+  while (comments.nextNode()) marks.push(comments.currentNode);
+  for (const mark of marks) {
+    const demo = Demos[/^ demo: (\w+) $/.exec(mark.data)?.[1]];
+    const block = mark.nextElementSibling;
+    if (!demo || !block) continue;
+    const host = document.createElement('div');
+    demo(host, block.textContent);
+    block.replaceWith(host);
+  }
+  const edge = document.querySelector('.drips');
+  if (edge) Demos.drips(edge);
 
   /** Spreads butter over a code block, line by line, then lets it melt. */
   function spread(pre) {
@@ -54,7 +68,7 @@
     setTimeout(() => butter.remove(), 2400);
   }
 
-  for (const code of all('pre > code', article)) {
+  for (const code of all('pre > code[class*=language-]', content)) {
     const language = /language-(\w+)/.exec(code.className)?.[1];
     const text = code.textContent;
     code.innerHTML = Code.highlight(text, language);
@@ -82,8 +96,8 @@
 
   // On this page, with the section being read marked.
   const here = document.querySelector('.here');
-  const sections = all('h2[id]', article);
-  if (sections.length > 1) {
+  const sections = all('article h2[id]');
+  if (here && sections.length > 1) {
     const title = document.createElement('p');
     title.textContent = 'On this page';
     here.append(title);

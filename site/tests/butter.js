@@ -1,0 +1,47 @@
+// Runs the real `butter` on a small collection, for the tests that compare
+// the demos with it. `make site-check` builds it first.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { execFile } = require('node:child_process');
+
+const root = path.join(__dirname, '../..');
+const command = process.env.BUTTER ?? path.join(process.env.CARGO_TARGET_DIR ?? path.join(root, 'target'), 'debug/butter');
+
+/** A server that answers with `respond(request)`, closed when `t` ends. */
+async function serve(t, respond) {
+  const server = http.createServer((incoming, outgoing) => {
+    let body = '';
+    incoming.on('data', part => (body += part));
+    incoming.on('end', () => {
+      const { status, headers, body: answer } = respond({ method: incoming.method, url: incoming.url, body });
+      outgoing.writeHead(status, headers);
+      outgoing.end(answer);
+    });
+  });
+  await new Promise(ready => server.listen(0, '127.0.0.1', ready));
+  t.after(() => server.close());
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+/** A collection with one request in `orders/`, removed when `t` ends. */
+function collection(t, baseUrl) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'butter-site-'));
+  t.after(() => fs.rmSync(folder, { recursive: true }));
+  fs.mkdirSync(path.join(folder, 'orders'));
+  fs.mkdirSync(path.join(folder, 'environments'));
+  fs.writeFileSync(path.join(folder, 'collection.butter'), 'format = 1\nname = "Shop API"\n');
+  fs.writeFileSync(path.join(folder, 'environments/ci.butter'), `vars = [\n  { name = "baseUrl", value = "${baseUrl}" },\n]\n`);
+  const file = path.join(folder, 'orders/create-order.butter');
+  const run = (...args) =>
+    new Promise((resolve, reject) => {
+      execFile(command, args, { cwd: folder, maxBuffer: 1e8, env: { ...process.env, NO_COLOR: '1' } }, (error, stdout, stderr) => {
+        if (error && typeof error.code !== 'number') reject(error);
+        else resolve({ code: error?.code ?? 0, stdout, stderr });
+      });
+    });
+  return { write: text => fs.writeFileSync(file, text), run };
+}
+
+module.exports = { serve, collection };

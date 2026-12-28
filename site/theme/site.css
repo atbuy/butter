@@ -212,3 +212,6 @@ pre code { position: relative; z-index: 1; font: inherit; }
   .top, .pages, .here, .next, .copy { display: none; }
   .docs { display: block; }
 }
+
+/* The home page is one press away, on the logo. */
+.pages li:has(> .chapter-link-wrapper > a[href$="index.html"]) { display: none; }

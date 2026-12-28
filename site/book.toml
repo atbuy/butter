@@ -16,8 +16,17 @@ theme = "theme"
 site-url = "/butter/"
 input-404 = "../site/404.md"
 git-repository-url = "https://github.com/atbuy/butter"
-additional-css = ["theme/site.css"]
-additional-js = ["theme/code.js", "theme/site.js"]
+additional-css = ["theme/site.css", "theme/home.css", "demos/demos.css"]
+additional-js = [
+  "theme/code.js",
+  "demos/toml.js",
+  "demos/request-file.js",
+  "demos/assertions.js",
+  "demos/shop.js",
+  "demos/request.js",
+  "demos/drips.js",
+  "theme/site.js",
+]
 # Quotes and dashes stay as written, so options such as --env do too.
 smart-punctuation = false
 no-section-label = true

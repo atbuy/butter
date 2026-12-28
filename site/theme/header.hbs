@@ -1,0 +1,57 @@
+{{!-- The home page. mdBook gives a theme two files of its own to add, this
+and head.hbs; index.hbs uses this one for the page made from docs/README.md. --}}
+<main id="content" tabindex="-1">
+  <section class="slab">
+    <div class="wide intro">
+      <h1>Smooth API work,<br> from first request to CI</h1>
+      <div>
+        <p>Butter is a fast, private HTTP client for Linux. Build and test requests in a native app, keep them in Git as readable files, and run the same tests in CI. There is no account and no telemetry.</p>
+        <p class="actions"><a class="button solid" href="install.html">Install Butter</a><a class="button" href="first-request.html">Send a first request</a></p>
+      </div>
+    </div>
+    <div class="wide">
+<!-- demo: request -->
+<pre><code class="language-toml">name = "Create order"
+method = "POST"
+url = "\{{baseUrl}}/orders"
+
+headers = [
+  { name = "X-Request-Source", value = "checkout" },
+]
+
+assertions = [
+  { check = "res.status", expect = "eq 201" },
+  { check = "res.body.total", expect = "eq 73.5" }, # 3 x 24.5
+]
+
+[body]
+type = "json"
+content = '''
+{
+  "sku": "TPS-001",
+  "quantity": 3
+}
+'''
+</code></pre>
+    </div>
+  </section>
+  <svg class="drips" aria-hidden="true"></svg>
+  <section class="wide install">
+    <div>
+      <h2>Install it</h2>
+      <p>For x86-64 Linux. This puts the app and the <code>butter</code> command into <code>~/.local</code>.</p>
+      <p><a href="install.html#check-the-download">Check the download</a> or <a href="install.html#build-from-source">build from source</a></p>
+    </div>
+<pre><code class="language-sh">curl -sSfL https://github.com/atbuy/butter/releases/latest/download/butter-app-x86_64-linux.tar.gz | tar -xz
+./butter-app-x86_64-linux/install.sh
+</code></pre>
+  </section>
+  <section class="wide screenshot" aria-label="The app">
+    <img class="light" src="images/main-light.png" width="2400" height="1500" loading="lazy" alt="Butter with a collection of requests on the left, a request's query parameters in the middle and its JSON response on the right">
+    <img class="dark" src="images/main-dark.png" width="2400" height="1500" loading="lazy" alt="Butter with a collection of requests on the left, a request's query parameters in the middle and its JSON response on the right">
+  </section>
+  <section class="wide directory">
+    {{{ content }}}
+  </section>
+  <footer class="wide"><span>Butter is free software under the MIT license.</span><a href="{{ git_repository_url }}">Source on GitHub</a></footer>
+</main>
