@@ -9,7 +9,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#get-started">Get started</a> ·
-  <a href="#documentation">Documentation</a>
+  <a href="https://atbuy.github.io/butter/">Documentation</a>
 </p>
 
 <picture>
@@ -122,12 +122,14 @@ Import OpenAPI and Swagger descriptions, cURL commands, HAR files and collection
 
 ## Documentation
 
-- [Installing](docs/install.md)
-- [Git and secrets](docs/git.md)
-- [Scripts and tests](docs/scripts.md)
-- [Running tests in CI](docs/ci.md)
-- [Import, export and convert](docs/import-export.md)
-- [Themes, shortcuts and history](docs/customize.md)
+The documentation is at **[atbuy.github.io/butter](https://atbuy.github.io/butter/)**, with search, examples to try and a reference for every file and command.
+
+- [Installing](https://atbuy.github.io/butter/install.html)
+- [Git and secrets](https://atbuy.github.io/butter/git.html)
+- [Scripts and tests](https://atbuy.github.io/butter/scripts.html)
+- [Running tests in CI](https://atbuy.github.io/butter/ci.html)
+- [Import, export and convert](https://atbuy.github.io/butter/import-export.html)
+- [Themes, shortcuts and history](https://atbuy.github.io/butter/customize.html)
 
 ## License
 
