@@ -82,12 +82,28 @@ code, kbd, pre, input, textarea { font-variant-ligatures: none !important; } /* 
   background: var(--background);
 }
 
+.brand img { flex: none; }
 .brand { display: flex; align-items: center; gap: 0.5rem; margin-right: 1.25rem; color: inherit; font-size: 1.125rem; font-weight: 600; text-decoration: none; }
 .top nav { display: flex; gap: 0.125rem; margin-right: auto; }
 .top nav a, .github { padding: 0.5rem 0.75rem; border-radius: 6px; color: inherit; font-size: 0.9375rem; font-weight: 500; text-decoration: none; }
 .top nav a:hover, .github:hover, .icon:hover { background: var(--raised); }
 .icon { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; border-radius: 8px; background: none; }
 .menu { display: none; }
+
+.versions { position: relative; margin: 0 0.75rem 0 -0.75rem; font-size: 0.875rem; }
+.versions summary { display: flex; align-items: center; gap: 0.25rem; padding: 0.25rem 0.375rem 0.25rem 0.625rem; border: 1px solid var(--line); border-radius: 99px; color: var(--text-soft); font-weight: 500; list-style: none; cursor: pointer; white-space: nowrap; }
+.versions summary::-webkit-details-marker { display: none; }
+.versions summary:hover, .versions[open] summary { border-color: var(--edge); color: var(--text); }
+.versions summary svg { width: 1rem; height: 1rem; transition: transform 0.3s var(--settle); }
+.versions[open] summary svg { transform: rotate(180deg); }
+.versions ul { position: absolute; top: calc(100% + 0.5rem); left: 0; z-index: 6; min-width: 13rem; max-height: 60vh; margin: 0; padding: 0.375rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: 0 10px 28px rgb(0 0 0 / 14%); overflow-y: auto; list-style: none; animation: open 0.3s var(--settle); }
+@keyframes open { from { opacity: 0; transform: translateY(-6px); } }
+.versions li a { display: flex; justify-content: space-between; gap: 1.25rem; padding: 0.4375rem 0.625rem; border-radius: 6px; color: var(--text); text-decoration: none; }
+.versions li a:hover { background: var(--raised); }
+.versions li a[aria-current] { background: var(--selected); font-weight: 500; }
+.versions small { color: var(--text-soft); font-size: 0.8125rem; font-weight: 400; }
+.version-note { margin: 0; padding: 0.625rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--selected); font-size: 0.9375rem; text-align: center; }
+.version-note a { white-space: nowrap; }
 :root:not(.js) :is(.icon, .find) { display: none; }
 .find { display: flex; align-items: center; gap: 0.5rem; min-height: 2.375rem; padding: 0 0.625rem; border: 1px solid var(--edge); border-radius: 8px; background: var(--field); color: var(--text-soft); font-size: 0.9375rem; }
 .find:hover { color: var(--text); }
@@ -301,12 +317,19 @@ a .icon-external-link { width: 0.8125em; height: 0.8125em; margin-left: 0.25em; 
   .top nav, .find :is(span, kbd) { display: none; }
   .find { width: 2.75rem; height: 2.75rem; justify-content: center; border: 0; background: none; color: inherit; }
   .brand { margin-right: auto; }
+  .brand:has(+ .versions) { margin-right: 0.625rem; }
+  .versions { margin: 0 auto 0 0; }
   .docs { display: block; width: calc(100% - 2rem); }
   .pages { position: static; max-height: none; padding-bottom: 0; }
   .js .menu { display: grid; }
   .js .pages { display: none; }
   .js .pages.open { display: block; position: fixed; inset: var(--top) 0 0; z-index: 4; align-self: stretch; padding: 1.25rem 1rem; background: var(--background); }
 }
+
+/* The version menu needs the room more than the link to GitHub does, and
+   on the narrowest screens than Butter's name beside its logo. */
+@media (max-width: 30em) { .versions ~ .github { display: none; } }
+@media (max-width: 22.5em) { .brand:has(+ .versions) { font-size: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

@@ -25,6 +25,8 @@
 <header class="top">
   <button class="icon menu" type="button" data-tip="Pages" aria-label="Pages" aria-expanded="false" aria-controls="pages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <a class="brand" href="{{ path_to_root }}index.html"><img src="{{ resource "favicon.svg" }}" alt="" width="34" height="34">Butter</a>
+  {{!-- site/versions.py fills these two in when it publishes several versions. --}}
+  <!-- version menu -->
   <nav aria-label="Main">
     <a href="{{ path_to_root }}install.html">Install</a>
     <a href="{{ path_to_root }}scripts.html">Guides</a>
@@ -34,6 +36,7 @@
   <button class="icon theme" type="button" aria-label="Switch between light and dark" data-tip="Light or dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></button>
   <a class="github" href="{{ git_repository_url }}">GitHub</a>
 </header>
+<!-- version note -->
 {{#if (eq path "index.md")}}
 <nav class="pages" id="pages" aria-label="Pages">
   {{#toc}}{{/toc}}

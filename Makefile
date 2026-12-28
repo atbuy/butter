@@ -30,7 +30,7 @@ CLI_COMMANDS := run test new import convert export check-secrets completions man
 PACKAGE := butter-app-x86_64-linux
 STAGE := target/dist/$(PACKAGE)
 
-.PHONY: all build install install-files dist uninstall site site-check
+.PHONY: all build install install-files dist uninstall site site-versions site-check
 
 all: build
 
@@ -76,8 +76,12 @@ uninstall:
 site:
 	site/mdbook.sh build site
 
+# Every version's documentation in one folder, target/versions, to publish.
+site-versions: site
+	site/versions.py target/versions
+
 # Compares the demos with the real command too.
-site-check: site
+site-check: site-versions
 	$(CARGO) build --locked -p butter-cli
-	site/tests/links.py target/site
+	site/tests/links.py target/versions
 	node --test site/tests/*.test.js

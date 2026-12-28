@@ -32,6 +32,18 @@
       menu.focus();
     }
   });
+  // The version menu closes like any other.
+  const versions = document.querySelector('.versions');
+  addEventListener('click', ({ target }) => versions?.contains(target) || versions?.removeAttribute('open'));
+  versions?.addEventListener('focusout', ({ relatedTarget }) => {
+    if (relatedTarget && !versions.contains(relatedTarget)) versions.open = false;
+  });
+  versions?.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !versions.open) return;
+    versions.open = false;
+    versions.firstElementChild.focus();
+  });
+
   const current = all('a', pages).find(link => link.pathname === location.pathname);
   current?.setAttribute('aria-current', 'page');
 

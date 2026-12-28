@@ -1,6 +1,7 @@
 name: Docs
 
-# Builds the documentation site and checks its links, code and demos.
+# Builds the documentation of every version and checks its links, code and
+# demos. Each release is built from its tag, so this runs again after one.
 
 on:
   push:
@@ -25,15 +26,24 @@ on:
       - Makefile
       - .github/workflows/docs.yml
 
+  # Not on the tag itself: GitHub Pages is published from the main branch.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
 permissions:
   contents: read
 
 jobs:
   site:
     name: Build and check the site
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
+      # With the tags.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install system libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
       - uses: dtolnay/rust-toolchain@stable
