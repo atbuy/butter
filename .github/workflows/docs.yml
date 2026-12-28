@@ -1,7 +1,9 @@
 name: Docs
 
 # Builds the documentation of every version and checks its links, code and
-# demos. Each release is built from its tag, so this runs again after one.
+# demos, then publishes it from the main branch to
+# https://atbuy.github.io/butter/. Each release is built from its tag, so this
+# runs again after one.
 
 on:
   push:
@@ -25,7 +27,8 @@ on:
       - crates/butter-app/src/keymap.rs
       - Makefile
       - .github/workflows/docs.yml
-
+  # By hand, to publish again.
+  workflow_dispatch:
   # Not on the tag itself: GitHub Pages is published from the main branch.
   workflow_run:
     workflows: [Release]
@@ -49,3 +52,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: make site-check
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/versions
+
+  publish:
+    name: Publish
+    needs: site
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    # One at a time, and each to its end.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4

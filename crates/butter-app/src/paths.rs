@@ -96,7 +96,10 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 /// `path` with the home folder written as `~`, for display.
 pub fn display_path(path: &Path) -> String {
+    #[cfg(not(test))]
     let home = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(test)]
+    let home = TEST_HOME.with_borrow(Clone::clone);
     tilde(path, home.as_deref())
 }
 

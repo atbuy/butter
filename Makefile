@@ -30,7 +30,7 @@ CLI_COMMANDS := run test new import convert export check-secrets completions man
 PACKAGE := butter-app-x86_64-linux
 STAGE := target/dist/$(PACKAGE)
 
-.PHONY: all build install install-files dist uninstall site site-versions site-check
+.PHONY: all build install install-files dist uninstall docs-images site site-versions site-check
 
 all: build
 
@@ -70,6 +70,17 @@ uninstall:
 	rm -f $(MAN1)/butter.1 $(foreach c,$(CLI_COMMANDS),$(MAN1)/butter-$(c).1)
 	rm -f $(BASH_COMPLETION) $(ZSH_COMPLETION) $(FISH_COMPLETION)
 	-[ -n "$(DESTDIR)" ] || update-desktop-database -q $(DESTDIR)$(DATADIR)/applications 2>/dev/null
+
+# Takes the pictures in docs/images again, from the app itself. The recording
+# needs ffmpeg.
+SHOTS := target/screenshots/docs
+docs-images:
+	rm -rf $(SHOTS)
+	$(CARGO) test --locked -p butter-app docs_images -- --ignored
+	ffmpeg -v error -y -f concat -i $(SHOTS)/demo/frames.txt -loop 0 -vf \
+		"fps=15,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
+		$(SHOTS)/demo.gif
+	cp $(SHOTS)/*.png $(SHOTS)/demo.gif docs/images/
 
 # The documentation site, into target/site. `site/mdbook.sh serve site` shows
 # it at http://localhost:3000 and follows changes.

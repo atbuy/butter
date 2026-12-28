@@ -20,6 +20,8 @@ use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h
 use crate::settings::Appearance;
 use crate::ui::{self, Inactive as _};
 
+mod docs;
+
 /// Every kind of button and dropdown trigger the app uses, in a row each.
 struct Gallery {
     url: gpui::Entity<InputState>,
