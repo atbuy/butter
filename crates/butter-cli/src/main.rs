@@ -24,7 +24,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 /// folder, so they can be reviewed and versioned with Git. Secrets stay on
 /// this machine and never go into the files.
 #[derive(Debug, Parser)]
-#[command(name = "butter", version)]
+#[command(name = "butter", version = butter_core::VERSION)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -1075,7 +1075,7 @@ fn man(command: Option<&str>) -> Outcome {
 /// blocks as proper sections.
 fn render_man(page: &clap::Command, see_also: &str) -> std::io::Result<String> {
     let man = clap_mangen::Man::new(page.clone())
-        .source(format!("butter {}", env!("CARGO_PKG_VERSION")))
+        .source(format!("butter {}", butter_core::VERSION))
         .manual("Butter Manual");
     let mut out = Vec::new();
     man.render_title(&mut out)?;

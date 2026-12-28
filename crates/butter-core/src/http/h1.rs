@@ -8,8 +8,7 @@ use url::Url;
 
 use super::connect::{self, Connected, Stream};
 use super::{
-    ErrorKind, Hop, HttpRequest, Options, Raw, Response, SendError, SentRequest, Timing,
-    USER_AGENT, capped,
+    ErrorKind, Hop, HttpRequest, Options, Raw, Response, SendError, SentRequest, Timing, capped,
 };
 
 /// The largest response head accepted.
@@ -187,7 +186,7 @@ pub(super) fn headers_to_send(url: &Url, request: &HttpRequest) -> Vec<(String, 
         headers.insert(0, ("Host".to_owned(), authority(url)));
     }
     if !has(&headers, "user-agent") {
-        headers.push(("User-Agent".to_owned(), USER_AGENT.to_owned()));
+        headers.push(("User-Agent".to_owned(), super::user_agent()));
     }
     if !has(&headers, "accept") {
         headers.push(("Accept".to_owned(), "*/*".to_owned()));

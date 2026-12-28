@@ -8,6 +8,11 @@ PREFIX ?= $(HOME)/.local
 DESTDIR ?=
 CARGO ?= cargo
 
+# The version comes from the Git tag: 0.1.0 at v0.1.0, and 0.1.0-5-gf63cffb
+# five commits later.
+BUTTER_VERSION ?= $(or $(patsubst v%,%,$(shell git describe --tags --match 'v[0-9]*' 2>/dev/null)),dev)
+export BUTTER_VERSION
+
 BINDIR := $(PREFIX)/bin
 DATADIR := $(PREFIX)/share
 APP_ID := io.github.atbuy.Butter
@@ -21,14 +26,20 @@ ZSH_COMPLETION := $(DESTDIR)$(DATADIR)/zsh/site-functions/_butter
 FISH_COMPLETION := $(DESTDIR)$(DATADIR)/fish/vendor_completions.d/butter.fish
 CLI_COMMANDS := run test new import convert export check-secrets completions man
 
-.PHONY: all build install uninstall
+# What `make dist` packs, for a release.
+PACKAGE := butter-app-x86_64-linux
+STAGE := target/dist/$(PACKAGE)
+
+.PHONY: all build install install-files dist uninstall
 
 all: build
 
 build:
 	$(CARGO) build --release --locked -p butter-app -p butter-cli
 
-install: build
+install: build install-files
+
+install-files:
 	install -Dm755 $(RELEASE)/butter-app $(DESTDIR)$(BINDIR)/butter-app
 	install -Dm755 $(RELEASE)/butter $(DESTDIR)$(BINDIR)/butter
 	install -Dm644 crates/butter-app/assets/logo.svg $(ICON)
@@ -43,6 +54,15 @@ install: build
 	$(RELEASE)/butter completions fish > $(FISH_COMPLETION)
 	-[ -n "$(DESTDIR)" ] || update-desktop-database -q $(DESTDIR)$(DATADIR)/applications 2>/dev/null
 	-[ -n "$(DESTDIR)" ] || gtk-update-icon-cache -qtf $(DESTDIR)$(DATADIR)/icons/hicolor 2>/dev/null
+
+# The same files as an archive, with a script that installs them.
+dist: build
+	rm -rf $(STAGE)
+	$(MAKE) install-files DESTDIR=$(abspath $(STAGE)) PREFIX=
+	install -m644 dist/$(APP_ID).desktop.in $(STAGE)/share/applications/$(APP_ID).desktop
+	install -m755 dist/install.sh $(STAGE)/install.sh
+	install -m644 README.md LICENSE.md $(STAGE)/
+	tar -C target/dist --owner=0 --group=0 -czf target/dist/$(PACKAGE).tar.gz $(PACKAGE)
 
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/butter-app $(DESTDIR)$(BINDIR)/butter

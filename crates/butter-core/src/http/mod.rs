@@ -33,7 +33,9 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// The value of `User-Agent` when the request doesn't set one.
-pub const USER_AGENT: &str = concat!("butter/", env!("CARGO_PKG_VERSION"));
+pub fn user_agent() -> String {
+    format!("butter/{}", crate::VERSION)
+}
 
 /// A request ready to send: placeholders filled in, body encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]

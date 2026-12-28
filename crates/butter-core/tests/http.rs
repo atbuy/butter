@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use butter_core::http::{
     ChallengeAuth, Client, ClientIdentity, ErrorKind, HttpRequest, HttpVersion, IdentityError,
-    Options, USER_AGENT,
+    Options, user_agent,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -95,7 +95,8 @@ async fn sends_headers_as_written_and_records_the_exact_bytes() {
     let sent = &received.lock().unwrap()[0];
     let host = base.trim_start_matches("http://");
     let expected = format!(
-        "POST /items?page=2&q=a%20b HTTP/1.1\r\nHost: {host}\r\nX-API-Key: abc\r\ncontent-type: application/json\r\nX-Twice: 1\r\nX-Twice: 2\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nContent-Length: 7\r\n\r\n{{\"a\":1}}"
+        "POST /items?page=2&q=a%20b HTTP/1.1\r\nHost: {host}\r\nX-API-Key: abc\r\ncontent-type: application/json\r\nX-Twice: 1\r\nX-Twice: 2\r\nUser-Agent: {}\r\nAccept: */*\r\nContent-Length: 7\r\n\r\n{{\"a\":1}}",
+        user_agent()
     );
     assert_eq!(String::from_utf8_lossy(sent), expected);
 

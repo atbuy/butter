@@ -166,7 +166,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Command::Version) => {
-            println!("butter-app {}", env!("CARGO_PKG_VERSION"));
+            println!("butter-app {}", butter_core::VERSION);
             return ExitCode::SUCCESS;
         }
         Err(message) => {

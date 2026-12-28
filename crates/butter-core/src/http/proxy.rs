@@ -450,7 +450,7 @@ pub(super) async fn connect_tunnel(
 ) -> Result<(), SendError> {
     let mut request = format!(
         "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: {}\r\n",
-        super::USER_AGENT
+        super::user_agent()
     );
     if let Some(authorization) = proxy.authorization() {
         request.push_str("Proxy-Authorization: ");

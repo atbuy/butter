@@ -4,6 +4,14 @@
 //! collection files, sending requests, variables and secrets. The desktop app
 //! and the `butter` command are both built on it.
 
+/// Butter's version, such as `0.1.0`. A release is named by its Git tag, so
+/// whoever builds it says which it is with `BUTTER_VERSION`; other builds
+/// are `dev`.
+pub const VERSION: &str = match option_env!("BUTTER_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => "dev",
+};
+
 pub mod assertions;
 pub mod auth;
 mod body_fields;

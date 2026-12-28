@@ -383,7 +383,7 @@ impl Server {
             "initialize",
             json!({
                 "processId": std::process::id(),
-                "clientInfo": { "name": "Butter", "version": env!("CARGO_PKG_VERSION") },
+                "clientInfo": { "name": "Butter", "version": butter_core::VERSION },
                 "rootUri": root,
                 "rootPath": key.root,
                 "workspaceFolders": [{ "uri": root, "name": folder }],

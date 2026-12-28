@@ -26,15 +26,14 @@ Butter is a Linux desktop app for building, sending and testing HTTP requests, w
 
 ## Install
 
-You need Linux, Git and [Rust](https://rustup.rs) 1.100 or newer.
+On x86-64 Linux, download the latest release and install it into `~/.local`:
 
 ```sh
-git clone https://github.com/atbuy/butter.git
-cd butter
-make install
+curl -sSfL https://github.com/atbuy/butter/releases/latest/download/butter-app-x86_64-linux.tar.gz | tar -xz
+./butter-app-x86_64-linux/install.sh
 ```
 
-This installs the `butter-app` desktop app and the `butter` command into `~/.local`. If the build stops at a missing library, see [installing Butter](docs/install.md).
+This installs the `butter-app` desktop app and the `butter` command. To check the download, build from source or remove Butter, see [installing Butter](docs/install.md).
 
 ## Get started
 

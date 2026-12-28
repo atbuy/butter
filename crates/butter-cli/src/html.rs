@@ -130,7 +130,7 @@ pub fn write(info: &RunInfo, cases: &[Case], summary: &Summary) -> String {
     let _ = write!(
         out,
         "</main>\n<footer>Made by Butter {}</footer>\n</body>\n</html>\n",
-        env!("CARGO_PKG_VERSION")
+        butter_core::VERSION
     );
     out
 }

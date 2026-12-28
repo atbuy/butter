@@ -4,6 +4,8 @@ exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
+# Not the released version, which comes from the Git tag (see `VERSION` in
+# butter-core), so this stays as it is.
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
