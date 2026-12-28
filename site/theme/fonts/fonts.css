@@ -1,0 +1,8 @@
+/* The app's fonts, and Gabarito for page titles, cut down to the characters
+   the docs use. Their licences are beside them. */
+@font-face { font-family: Inter; font-weight: 400; font-display: swap; src: url("{{ resource "fonts/inter-400.woff2" }}") format("woff2"); }
+@font-face { font-family: Inter; font-weight: 500; font-display: swap; src: url("{{ resource "fonts/inter-500.woff2" }}") format("woff2"); }
+@font-face { font-family: Inter; font-weight: 600; font-display: swap; src: url("{{ resource "fonts/inter-600.woff2" }}") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; font-display: swap; src: url("{{ resource "fonts/jetbrains-mono-400.woff2" }}") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 500; font-display: swap; src: url("{{ resource "fonts/jetbrains-mono-500.woff2" }}") format("woff2"); }
+@font-face { font-family: Gabarito; font-weight: 700; font-display: swap; src: url("{{ resource "fonts/gabarito-700.woff2" }}") format("woff2"); }

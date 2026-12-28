@@ -1,0 +1,29 @@
+# The documentation site: the guides in ../docs, with the theme beside this
+# file. Build it with `make site`.
+
+[book]
+title = "Butter"
+description = "How to install and use Butter, a fast, private HTTP client for Linux."
+language = "en"
+src = "../docs"
+
+[build]
+build-dir = "../target/site"
+create-missing = false
+
+[output.html]
+theme = "theme"
+site-url = "/butter/"
+input-404 = "../site/404.md"
+git-repository-url = "https://github.com/atbuy/butter"
+additional-css = ["theme/site.css"]
+additional-js = ["theme/code.js", "theme/site.js"]
+# Quotes and dashes stay as written, so options such as --env do too.
+smart-punctuation = false
+no-section-label = true
+
+[output.html.print]
+enable = false
+
+[output.html.search]
+heading-split-level = 4

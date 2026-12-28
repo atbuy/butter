@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="{{ language }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<meta name="description" content="{{ description }}">
+{{#if base_url}}<base href="{{ base_url }}">{{/if}}
+<link rel="icon" href="{{ resource "favicon.svg" }}">
+<script>
+  // Before anything is drawn, so a chosen theme doesn't flash the other one.
+  document.documentElement.classList.add('js');
+  try {
+    const theme = localStorage.getItem('butter-theme');
+    if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+  } catch {}
+</script>
+<link rel="stylesheet" href="{{ resource "fonts/fonts.css" }}">
+{{#each additional_css}}
+<link rel="stylesheet" href="{{ resource this }}">
+{{/each}}
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="top">
+  <button class="icon menu" type="button" aria-label="Pages" aria-expanded="false" aria-controls="pages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <a class="brand" href="{{ path_to_root }}index.html"><img src="{{ resource "favicon.svg" }}" alt="" width="34" height="34">Butter</a>
+  <nav aria-label="Main">
+    <a href="{{ path_to_root }}install.html">Install</a>
+    <a href="{{ path_to_root }}scripts.html">Guides</a>
+  </nav>
+  <button class="icon theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></button>
+  <a class="github" href="{{ git_repository_url }}">GitHub</a>
+</header>
+<div class="docs">
+  <nav class="pages" id="pages" aria-label="Pages">
+    {{#toc}}{{/toc}}
+  </nav>
+  <main id="content" tabindex="-1">
+    <article>
+      {{{ content }}}
+    </article>
+    <nav class="next" aria-label="Previous and next page">
+      {{#if previous}}<a class="prev" rel="prev" href="{{ path_to_root }}{{ previous.link }}"><small>Previous</small>{{ previous.title }}</a>{{/if}}
+      {{#if next}}<a rel="next" href="{{ path_to_root }}{{ next.link }}"><small>Next</small>{{ next.title }}</a>{{/if}}
+    </nav>
+  </main>
+  <nav class="here" aria-label="On this page"></nav>
+</div>
+{{#each additional_js}}
+<script src="{{ resource this }}"></script>
+{{/each}}
+{{#if live_reload_endpoint}}
+<script>
+  new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/{{{ live_reload_endpoint }}}`).onmessage = e => { if (e.data === 'reload') location.reload(); };
+</script>
+{{/if}}
+</body>
+</html>

@@ -1,0 +1,29 @@
+name: Docs
+
+# Builds the documentation site and checks its links and code.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - site/**
+      - Makefile
+      - .github/workflows/docs.yml
+  pull_request:
+    paths:
+      - docs/**
+      - site/**
+      - Makefile
+      - .github/workflows/docs.yml
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    name: Build and check the site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make site-check

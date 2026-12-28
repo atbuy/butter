@@ -30,7 +30,7 @@ CLI_COMMANDS := run test new import convert export check-secrets completions man
 PACKAGE := butter-app-x86_64-linux
 STAGE := target/dist/$(PACKAGE)
 
-.PHONY: all build install install-files dist uninstall
+.PHONY: all build install install-files dist uninstall site site-check
 
 all: build
 
@@ -70,3 +70,12 @@ uninstall:
 	rm -f $(MAN1)/butter.1 $(foreach c,$(CLI_COMMANDS),$(MAN1)/butter-$(c).1)
 	rm -f $(BASH_COMPLETION) $(ZSH_COMPLETION) $(FISH_COMPLETION)
 	-[ -n "$(DESTDIR)" ] || update-desktop-database -q $(DESTDIR)$(DATADIR)/applications 2>/dev/null
+
+# The documentation site, into target/site. `site/mdbook.sh serve site` shows
+# it at http://localhost:3000 and follows changes.
+site:
+	site/mdbook.sh build site
+
+site-check: site
+	site/tests/links.py target/site
+	node --test site/tests/*.test.js
