@@ -407,6 +407,8 @@ impl RequestView {
         let (scripts, tests) =
             Self::make_script_editors(&request, python, &place, &mut subscriptions, window, cx);
         let response = cx.new(|_| ResponsePanel::new());
+        let format = session.read(cx).response_format(&path);
+        response.update(cx, |panel, cx| panel.set_format(format, cx));
         subscriptions.push(cx.subscribe_in(&response, window, Self::on_response_event));
         let section = Section::first_for(&request);
         Self {
@@ -569,6 +571,12 @@ impl RequestView {
             cx.emit(RequestViewEvent::ShowProxySettings);
             return;
         }
+        if let ResponsePanelEvent::FormatChosen(format) = event {
+            let (path, format) = (self.path.clone(), *format);
+            self.session
+                .update(cx, |session, _| session.set_response_format(path, format));
+            return;
+        }
         if matches!(event, ResponsePanelEvent::CompareWithLast) {
             self.compare_with_last(cx);
             return;
@@ -613,6 +621,7 @@ impl RequestView {
             | ResponsePanelEvent::ShowProxySettings
             | ResponsePanelEvent::CompareWithLast
             | ResponsePanelEvent::SaveAsExample
+            | ResponsePanelEvent::FormatChosen(_)
             | ResponsePanelEvent::GoTo(_) => Ok(()),
         });
         match kept {

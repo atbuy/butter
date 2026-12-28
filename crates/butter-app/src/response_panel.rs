@@ -4,7 +4,7 @@
 //! request failed.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -20,23 +20,27 @@ use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, Hsla, Image,
-    ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window,
-    div, img, px,
+    ImageFormat, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    Render, Resource, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Task, Window, div, img, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::kbd::Kbd;
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::tab::{Tab, TabBar};
+use gpui_component::text::TextView;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
+use url::Url;
 
 use crate::actions::{
     ChooseEnvironment, CompareWithLast, FindInText, RESPONSE_TEXT, SaveAsExample, WORKSPACE,
 };
 use crate::doc_view::{CODE_SIZE, DocView};
 use crate::engine::{Outcome, Sent, capitalized};
-use crate::response_text::{self, Doc};
+use crate::html_preview;
+use crate::response_text::{self, Body, Doc, Format};
 use crate::theme;
 use crate::ui;
 use crate::var_scope::MASK;
@@ -79,6 +83,12 @@ struct Shown {
     /// The body as text; `None` for binary data.
     pretty: Option<Entity<DocView>>,
     raw: Option<Entity<DocView>>,
+    /// The body as simple markup, when it is previewed.
+    preview: Option<SharedString>,
+    /// What Auto shows the body as.
+    found: Format,
+    /// What to know about the body as it is shown.
+    body_note: Option<&'static str>,
     /// The body, when it is a picture.
     image: Option<Arc<Image>>,
     /// The views are still being built.
@@ -111,6 +121,8 @@ pub enum ResponsePanelEvent {
     CompareWithLast,
     /// Keep the response as an example of its request.
     SaveAsExample,
+    /// Show this request's responses in this format from now on.
+    FormatChosen(Format),
 }
 
 pub struct ResponsePanel {
@@ -121,6 +133,8 @@ pub struct ResponsePanel {
     /// Whether there is a send before this one to compare it with.
     has_last: bool,
     view: View,
+    /// What the Pretty view shows the body as.
+    format: Format,
     /// Show secret values instead of hiding them.
     reveal: bool,
     /// A short note after Copy or Save, such as "Copied".
@@ -139,6 +153,7 @@ impl ResponsePanel {
             state: State::Idle,
             has_last: false,
             view: View::Pretty,
+            format: Format::Auto,
             reveal: false,
             note: None,
             work: Task::ready(()),
@@ -216,6 +231,9 @@ impl ResponsePanel {
             sent,
             pretty: None,
             raw: None,
+            preview: None,
+            found: Format::Auto,
+            body_note: None,
             image,
             building: true,
         }));
@@ -232,30 +250,40 @@ impl ResponsePanel {
         shown.building = true;
         let sent = Arc::clone(&shown.sent);
         let secrets = self.hidden(&sent);
+        let format = self.format;
+        // A picture is shown as one, unless a format is chosen.
+        let picture = self.shows_picture();
         self.work = cx.spawn(async move |this, cx| {
-            let (pretty, raw) = cx
+            let (found, body, raw) = cx
                 .background_spawn(async move {
                     let Outcome::Response(exchange) = &sent.outcome else {
-                        return (None, Doc::default());
+                        return (Format::Auto, Body::default(), Doc::default());
                     };
                     let last = exchange.last();
                     let response = &last.response;
-                    let pretty = response_text::pretty(
-                        &response.body,
-                        response.header("content-type"),
-                        &secrets,
-                    );
+                    let kind = response.header("content-type");
+                    let found = response_text::detect(&response.body, kind);
+                    let body = if picture {
+                        Body::default()
+                    } else {
+                        let url = Url::parse(&last.request.url).ok();
+                        response_text::body(&response.body, kind, &secrets, format, url.as_ref())
+                    };
                     let raw = response_text::raw(&last.raw.request, &last.raw.response, &secrets);
-                    (pretty, raw)
+                    (found, body, raw)
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let pretty = pretty
+                let pretty = body
+                    .doc
                     .map(|doc| cx.new(|cx| DocView::new("Response", Arc::new(doc), true, cx)));
                 let raw = cx.new(|cx| DocView::new("Raw exchange", Arc::new(raw), false, cx));
                 if let State::Sent(shown) = &mut this.state {
                     shown.pretty = pretty;
                     shown.raw = Some(raw);
+                    shown.preview = body.preview.map(Into::into);
+                    shown.body_note = body.note;
+                    shown.found = found;
                     shown.building = false;
                     cx.notify();
                 }
@@ -277,6 +305,24 @@ impl ResponsePanel {
     fn set_reveal(&mut self, reveal: bool, cx: &mut Context<Self>) {
         self.reveal = reveal;
         self.build(cx);
+    }
+
+    /// Whether the Pretty view shows the body as the picture it is.
+    fn shows_picture(&self) -> bool {
+        self.format == Format::Auto && self.shown().is_some_and(|s| s.image.is_some())
+    }
+
+    /// Shows the body as `format`, from this response on.
+    pub fn set_format(&mut self, format: Format, cx: &mut Context<Self>) {
+        if self.format != format {
+            self.format = format;
+            self.build(cx);
+        }
+    }
+
+    pub(crate) fn choose_format(&mut self, format: Format, cx: &mut Context<Self>) {
+        self.set_format(format, cx);
+        cx.emit(ResponsePanelEvent::FormatChosen(format));
     }
 
     fn shown(&self) -> Option<&Shown> {
@@ -387,7 +433,7 @@ impl ResponsePanel {
             return false;
         };
         match self.view {
-            View::Pretty => shown.pretty.is_some() && shown.image.is_none(),
+            View::Pretty => shown.pretty.is_some() || shown.preview.is_some(),
             View::Raw => shown.raw.is_some(),
             View::Headers => true,
             View::Tests => !self.check_rows().is_empty(),
@@ -400,12 +446,16 @@ impl ResponsePanel {
         let exchange = self.exchange()?;
         let response = exchange.response();
         match self.view {
-            View::Pretty => response_text::pretty_text(
-                &response.body,
-                response.header("content-type"),
-                &self.hidden(&shown.sent),
-            )
-            .map(|(text, _)| text),
+            View::Pretty if self.shows_picture() => None,
+            View::Pretty => {
+                let (text, ..) = response_text::body_text(
+                    &response.body,
+                    response.header("content-type"),
+                    &self.hidden(&shown.sent),
+                    self.format,
+                );
+                Some(text)
+            }
             View::Raw => shown
                 .raw
                 .as_ref()
@@ -465,13 +515,20 @@ impl ResponsePanel {
     }
 
     /// Writes an HTML body to a file of Butter's and opens it in the
-    /// browser. The page may load what it links to, so this only happens
+    /// browser, which finds the page's styles and images at the address it
+    /// came from. The page may load what it links to, so this only happens
     /// when asked.
     fn open_in_browser(&mut self, cx: &mut Context<Self>) {
         let Some(exchange) = self.exchange() else {
             return;
         };
-        let body = exchange.response().body.clone();
+        let response = exchange.response();
+        let url = Url::parse(&exchange.last().request.url).ok();
+        let body = html_preview::for_browser(
+            &response.body,
+            url.as_ref(),
+            response.header("content-type"),
+        );
         let Some(folder) = crate::paths::state_dir().map(|d| d.join("responses")) else {
             return;
         };
@@ -580,6 +637,16 @@ impl ResponsePanel {
     }
 
     #[cfg(test)]
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
+    #[cfg(test)]
+    pub fn preview_html(&self) -> Option<String> {
+        self.shown()?.preview.as_ref().map(ToString::to_string)
+    }
+
+    #[cfg(test)]
     pub fn shown_view(&self) -> View {
         self.view
     }
@@ -596,7 +663,7 @@ impl ResponsePanel {
 
     #[cfg(test)]
     pub fn has_image(&self) -> bool {
-        self.shown().is_some_and(|s| s.image.is_some())
+        self.shows_picture()
     }
 
     /// The Tests view as text: a mark, then the assertion or test, then
@@ -751,6 +818,7 @@ impl ResponsePanel {
                         .on_click(cx.listener(move |this, _, _, cx| this.set_reveal(!reveal, cx))),
                 )
             })
+            .children(self.render_format(cx))
             .into_any_element()
     }
 
@@ -925,6 +993,68 @@ impl ResponsePanel {
         })
     }
 
+    /// The menu of formats, on the Pretty view of a body.
+    fn render_format(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let shown = self.shown()?;
+        let empty = self.exchange()?.response().body.is_empty();
+        if self.view != View::Pretty || shown.building || empty {
+            return None;
+        }
+        let found = if shown.image.is_some() {
+            "Picture"
+        } else {
+            shown.found.label()
+        };
+        let format = self.format;
+        let label = match format {
+            Format::Auto => found,
+            chosen => chosen.label(),
+        };
+        let this = cx.entity().downgrade();
+        Some(
+            ui::button("response-format")
+                .debug_selector(|| "response-format".to_owned())
+                .ghost()
+                .xsmall()
+                .label(label)
+                .accessibility_label(format!("Show the body as: {label}"))
+                .dropdown_menu(move |menu, _, _| {
+                    Format::ALL.into_iter().fold(menu, |menu, one| {
+                        let this = this.clone();
+                        let label = match one {
+                            Format::Auto => format!("Auto ({found})"),
+                            other => other.label().to_owned(),
+                        };
+                        menu.item(PopupMenuItem::new(label).checked(one == format).on_click(
+                            move |_, _, cx| {
+                                this.update(cx, |this, cx| this.choose_format(one, cx)).ok();
+                            },
+                        ))
+                    })
+                }),
+        )
+    }
+
+    /// The page of a response, as text that can be selected. It loads
+    /// nothing: pictures are left out before it gets here, and again below.
+    fn render_preview(html: &SharedString, cx: &App) -> AnyElement {
+        div()
+            .id("response-preview")
+            .size_full()
+            .px_4()
+            .py_3()
+            .text_color(cx.theme().foreground)
+            .child(
+                TextView::html("preview", html.clone())
+                    .image_source(|_| {
+                        ImageSource::Resource(Resource::Path(Arc::from(Path::new(""))))
+                    })
+                    .selectable(true)
+                    .scrollable(true),
+            )
+            .into_any_element()
+    }
+
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
         let headers = self.headers().len();
@@ -1032,10 +1162,9 @@ impl ResponsePanel {
         let Some(exchange) = self.exchange() else {
             return div().into_any_element();
         };
-        let response = exchange.response();
         match self.view {
             View::Pretty => match (&shown.pretty, &shown.image) {
-                (_, Some(image)) => div()
+                (_, Some(image)) if self.shows_picture() => div()
                     .size_full()
                     .p_4()
                     .flex()
@@ -1048,13 +1177,29 @@ impl ResponsePanel {
                             .object_fit(ObjectFit::ScaleDown),
                     )
                     .into_any_element(),
-                (Some(view), None) if view.read(cx).doc().is_empty() => note("No body".to_owned()),
-                (Some(view), None) => view.clone().into_any_element(),
-                (None, None) => note(format!(
-                    "{} of {}",
-                    format_size(response.body.len()),
-                    response.header("content-type").unwrap_or("binary data")
-                )),
+                (Some(view), _) if view.read(cx).doc().is_empty() => note("No body".to_owned()),
+                (view, _) => {
+                    let body = match (view, &shown.preview) {
+                        (Some(view), _) => view.clone().into_any_element(),
+                        (None, Some(html)) => Self::render_preview(html, cx),
+                        (None, None) => div().into_any_element(),
+                    };
+                    v_flex()
+                        .size_full()
+                        .children(shown.body_note.map(|text| {
+                            div()
+                                .flex_none()
+                                .px_4()
+                                .py_1p5()
+                                .border_b_1()
+                                .border_color(cx.theme().border)
+                                .text_size(px(12.5))
+                                .text_color(colors.text_secondary)
+                                .child(text)
+                        }))
+                        .child(div().flex_1().min_h_0().child(body))
+                        .into_any_element()
+                }
             },
             View::Raw => shown
                 .raw

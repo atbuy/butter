@@ -1798,6 +1798,90 @@ impl Fixture {
     }
 }
 
+fn page_reply(kind: &str, body: &[u8]) -> Vec<u8> {
+    let mut reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    reply.extend_from_slice(body);
+    reply
+}
+
+#[gpui::test]
+fn a_response_is_shown_in_the_format_chosen(cx: &mut TestAppContext) {
+    use crate::response_text::Format;
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.executor().allow_parking();
+    let page = "<title>Oops</title><h1>Not found</h1><p>No such <b>order</b>.</p>";
+    let _server = f.send_to(
+        move |_| Some(page_reply("text/html", page.as_bytes())),
+        "/page",
+        cx,
+    );
+    let response = f.response(cx);
+    let lines =
+        |cx: &mut VisualTestContext| cx.read(|cx| response.read(cx).lines(View::Pretty, cx));
+    let choose = |format, cx: &mut VisualTestContext| {
+        response.update(cx, |r, cx| r.choose_format(format, cx));
+        cx.run_until_parked();
+    };
+    // Auto shows the source.
+    assert_eq!(lines(cx), [page]);
+
+    // The menu has every format; the preview is the fifth.
+    let menu = cx.debug_bounds("response-format").expect("the format menu");
+    cx.simulate_click(menu.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down down down down down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_entity(&response, |r, _| (r.format(), r.preview_html())),
+        (
+            Format::Preview,
+            Some("<h1>Not found</h1><p>No such <b>order</b>.</p>".to_owned())
+        )
+    );
+    assert!(!cx.read_entity(&response, |r, _| r.can_find()));
+    // Copy gives the page's source.
+    assert_eq!(cx.read(|cx| response.read(cx).copy_text(cx)).unwrap(), page);
+
+    choose(Format::Hex, cx);
+    assert!(lines(cx)[0].starts_with("00000000  3c 74 69 74 6c 65 3e 4f"));
+    choose(Format::Json, cx);
+    assert_eq!(lines(cx), [page]);
+    choose(Format::Text, cx);
+    assert_eq!(lines(cx), [page]);
+    choose(Format::Json, cx);
+
+    // It stays with the request, not with its tab.
+    let path = std::path::PathBuf::from(HEALTH);
+    let kept = f.session.clone();
+    assert_eq!(
+        cx.read_entity(&kept, |s, _| s.response_format(&path)),
+        Format::Json
+    );
+    kept.update(cx, |s, cx| {
+        s.request_moved(&path, Some(std::path::Path::new("moved.butter")), cx);
+        assert_eq!(s.response_format(&path), Format::Auto);
+        let moved = std::path::Path::new("moved.butter");
+        assert_eq!(s.response_format(moved), Format::Json);
+    });
+}
+
+#[gpui::test]
+fn binary_data_is_shown_in_hexadecimal(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    cx.executor().allow_parking();
+    let reply = |_: &str| Some(page_reply("application/octet-stream", &[0, 1, 0xff, b'A']));
+    let _server = f.send_to(reply, "/file", cx);
+    let response = f.response(cx);
+    assert_eq!(
+        cx.read(|cx| response.read(cx).lines(View::Pretty, cx)),
+        ["00000000  00 01 ff 41                                       ...A"]
+    );
+}
+
 #[gpui::test]
 fn the_body_can_be_searched(cx: &mut TestAppContext) {
     let (f, cx) = open(TabMode::Tabs, cx);

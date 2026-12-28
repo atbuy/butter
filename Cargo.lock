@@ -928,6 +928,7 @@ dependencies = [
  "async-channel",
  "butter-core",
  "butter-vim",
+ "encoding_rs",
  "env_logger",
  "futures-util",
  "gpui",
@@ -948,6 +949,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]

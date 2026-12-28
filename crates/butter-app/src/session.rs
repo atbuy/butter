@@ -18,6 +18,7 @@ use butter_core::sending::{Memory, Report};
 use gpui::{AppContext as _, Context, EventEmitter, Task};
 
 use crate::engine::{Job, Outcome, PythonRun, RunJob, Sent};
+use crate::response_text::Format;
 
 pub enum SessionEvent {
     /// Another environment was chosen, or none.
@@ -86,6 +87,9 @@ pub struct Session {
     /// Whether the collection's Python scripts run on this machine: `None`
     /// until the user answers.
     python_answer: Option<bool>,
+    /// The formats chosen for the responses of requests, by their paths.
+    /// They last until Butter or the collection is closed.
+    response_formats: BTreeMap<PathBuf, Format>,
 }
 
 /// Opens a collection's secret store, off the UI thread: the keyring may
@@ -110,6 +114,7 @@ impl Session {
             environment,
             memory: Memory::new(),
             captured: BTreeMap::new(),
+            response_formats: BTreeMap::new(),
             local,
             local_error,
             history: None,
@@ -333,6 +338,15 @@ impl Session {
             .map_err(|err| format!("Couldn't save the setting: {err}"))
     }
 
+    /// What to show a request's responses as.
+    pub fn response_format(&self, path: &Path) -> Format {
+        self.response_formats.get(path).copied().unwrap_or_default()
+    }
+
+    pub fn set_response_format(&mut self, path: PathBuf, format: Format) {
+        self.response_formats.insert(path, format);
+    }
+
     /// An environment was renamed: it stays chosen, and keeps asking before
     /// sending if it did.
     pub fn environment_renamed(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
@@ -368,6 +382,18 @@ impl Session {
     /// A request or folder was renamed, moved, or deleted when there is no
     /// `new`: what is kept for it on this machine follows.
     pub fn request_moved(&mut self, old: &Path, new: Option<&Path>, cx: &mut Context<Self>) {
+        let formats = std::mem::take(&mut self.response_formats);
+        self.response_formats = formats
+            .into_iter()
+            .filter_map(|(path, format)| match (path.strip_prefix(old), new) {
+                (Err(_), _) => Some((path, format)),
+                (Ok(_), None) => None,
+                (Ok(rest), Some(new)) if rest.as_os_str().is_empty() => {
+                    Some((new.to_owned(), format))
+                }
+                (Ok(rest), Some(new)) => Some((new.join(rest), format)),
+            })
+            .collect();
         if self.local_error.is_none() && self.local.request_moved(old, new) {
             if let Err(err) = self.local.save(&self.collection.root) {
                 log::warn!("can't save the collection's local settings: {err}");

@@ -1,8 +1,9 @@
-//! Turning response bytes into lines to show: JSON pretty-printed, HTML and
-//! XML coloured, raw messages with their bodies, binary data summed up, and
+//! Turning response bytes into lines to show: JSON and XML indented, HTML
+//! coloured, any bytes in hexadecimal, raw messages with their bodies, and
 //! secrets hidden. Plain functions, run off the UI thread for large
 //! responses.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -10,7 +11,10 @@ pub use butter_core::compare::is_text;
 use butter_core::http::format_size;
 use butter_core::json_format;
 use butter_core::vars::mask_secrets;
+use butter_core::xml_format;
+use url::Url;
 
+use crate::html_preview;
 use crate::var_scope::MASK;
 
 /// Lines longer than this are cut where shown; the rest is summed up.
@@ -19,6 +23,60 @@ const LONGEST_LINE: usize = 10_000;
 const TAB: &str = "    ";
 /// Search stops counting here.
 pub const MOST_MATCHES: usize = 100_000;
+
+/// The most bytes shown in hexadecimal.
+const MOST_HEX: usize = 1024 * 1024;
+const HEX_ROW: usize = 16;
+
+/// What the Pretty view shows a body as.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Format {
+    /// Whatever the body is found to be.
+    #[default]
+    Auto,
+    Json,
+    Xml,
+    Html,
+    /// An HTML page as text, headings, lists and tables.
+    Preview,
+    Text,
+    Hex,
+}
+
+impl Format {
+    pub const ALL: [Format; 7] = [
+        Format::Auto,
+        Format::Json,
+        Format::Xml,
+        Format::Html,
+        Format::Preview,
+        Format::Text,
+        Format::Hex,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::Auto => "Auto",
+            Format::Json => "JSON",
+            Format::Xml => "XML",
+            Format::Html => "HTML",
+            Format::Preview => "HTML preview",
+            Format::Text => "Text",
+            Format::Hex => "Hex",
+        }
+    }
+}
+
+/// A body ready to show in the Pretty view.
+#[derive(Debug, Default)]
+pub struct Body {
+    /// The lines; `None` for a preview.
+    pub doc: Option<Doc>,
+    /// The page as simple, safe markup, for a preview.
+    pub preview: Option<String>,
+    /// Something the reader should know, such as that it isn't valid JSON.
+    pub note: Option<&'static str>,
+}
 
 /// How a view's lines are coloured.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -203,6 +261,85 @@ fn looks_like_json(content_type: Option<&str>, text: &str) -> bool {
     declared || trimmed.starts_with('{') || trimmed.starts_with('[')
 }
 
+/// The body as text, or `None` for binary data: UTF-8, or else in the
+/// charset the server or the page names, or the one browsers read text in
+/// that names none.
+fn decode<'a>(body: &'a [u8], content_type: Option<&str>) -> Option<Cow<'a, str>> {
+    if is_text(body) {
+        return Some(String::from_utf8_lossy(body));
+    }
+    let declared = content_type.unwrap_or_default().to_ascii_lowercase();
+    let start = String::from_utf8_lossy(&body[..body.len().min(1024)]).to_ascii_lowercase();
+    let in_page = if declared.contains("html") || declared.contains("xml") {
+        charset(&start, &["charset=", "encoding="])
+    } else {
+        None
+    };
+    let encoding = charset(&declared, &["charset="])
+        .or(in_page)
+        .and_then(|name| encoding_rs::Encoding::for_label(name.as_bytes()))
+        .or_else(|| {
+            (declared.starts_with("text/") || declared.contains("xml"))
+                .then_some(encoding_rs::WINDOWS_1252)
+        })?;
+    let (text, ..) = encoding.decode(body);
+    is_text(text.as_bytes()).then_some(text)
+}
+
+/// The name after the first of `marks` in lowercase text.
+fn charset<'a>(text: &'a str, marks: &[&str]) -> Option<&'a str> {
+    let after = marks
+        .iter()
+        .find_map(|mark| text.find(mark).map(|at| &text[at + mark.len()..]))?
+        .trim_start_matches(['"', '\'']);
+    let end = after
+        .find(|c: char| !(c.is_ascii_alphanumeric() || "-_:.".contains(c)))
+        .unwrap_or(after.len());
+    Some(&after[..end])
+}
+
+/// What Auto shows a body with this content type as.
+pub fn detect(body: &[u8], content_type: Option<&str>) -> Format {
+    let Some(text) = decode(body, content_type) else {
+        return Format::Hex;
+    };
+    let declared = content_type.unwrap_or_default().to_ascii_lowercase();
+    if looks_like_json(content_type, &text) {
+        let says_so = declared.contains("/json") || declared.contains("+json");
+        if says_so || is_json(&text) {
+            return Format::Json;
+        }
+    }
+    if !looks_like_markup(content_type, &text) {
+        return Format::Text;
+    }
+    let start = text.trim_start();
+    let xml = !declared.contains("html")
+        && (declared.contains("xml")
+            || start.starts_with("<?xml")
+            || (!declared.contains("html")
+                && !is_page(start)
+                && xml_format::format(&text).is_some()));
+    if xml { Format::Xml } else { Format::Html }
+}
+
+/// Whether text is valid JSON. The formatter alone takes nearly anything.
+fn is_json(text: &str) -> bool {
+    match serde_json::from_str::<serde::de::IgnoredAny>(text) {
+        Ok(_) => true,
+        // Nested deeper than the parser goes, which the formatter doesn't mind.
+        Err(err) => err.to_string().starts_with("recursion limit"),
+    }
+}
+
+/// Whether text starts as an HTML page does.
+fn is_page(text: &str) -> bool {
+    ["<!doctype html", "<html"].iter().any(|start| {
+        text.get(..start.len())
+            .is_some_and(|t| t.eq_ignore_ascii_case(start))
+    })
+}
+
 /// Whether a body with this content type and text is HTML or XML.
 fn looks_like_markup(content_type: Option<&str>, text: &str) -> bool {
     let declared = content_type.is_some_and(|t| {
@@ -217,9 +354,8 @@ pub fn is_html(content_type: Option<&str>) -> bool {
     content_type.is_some_and(|t| t.to_ascii_lowercase().contains("text/html"))
 }
 
-/// The body as shown in the Pretty view and copied by Copy: JSON
-/// reindented, other text as it came. `None` for binary data.
-pub fn pretty_text(
+/// JSON reindented, other text as it came. `None` for binary data.
+fn pretty_text(
     body: &[u8],
     content_type: Option<&str>,
     secrets: &[String],
@@ -242,20 +378,138 @@ pub fn pretty_text(
     Some((text, syntax))
 }
 
-/// The body as shown in the Pretty view. `None` for binary data.
+/// The body as text in a format, how to colour it, and what the reader
+/// should know. This is what Copy copies: a preview's text is its page's.
+pub fn body_text(
+    body: &[u8],
+    content_type: Option<&str>,
+    secrets: &[String],
+    format: Format,
+) -> (String, Syntax, Option<&'static str>) {
+    let format = match format {
+        Format::Auto => detect(body, content_type),
+        chosen => chosen,
+    };
+    if format == Format::Hex {
+        return (hex(body, secrets), Syntax::Plain, None);
+    }
+    let text = decode(body, content_type).unwrap_or_else(|| String::from_utf8_lossy(body));
+    let text = mask_secrets(&text, secrets, MASK);
+    let empty = text.trim().is_empty();
+    match format {
+        Format::Json => match json_format::format(&text) {
+            _ if empty => (text, Syntax::Plain, None),
+            Ok(formatted) if is_json(&text) => (formatted, Syntax::Json, None),
+            _ => (
+                text,
+                Syntax::Plain,
+                Some("Not valid JSON, so it is shown as it came"),
+            ),
+        },
+        Format::Xml => match xml_format::format(&text) {
+            Some(formatted) => (formatted, Syntax::Markup, None),
+            None if empty => (text, Syntax::Plain, None),
+            None => (
+                text,
+                Syntax::Markup,
+                Some("Not valid XML, so it is shown as it came"),
+            ),
+        },
+        Format::Html | Format::Preview => (text, Syntax::Markup, None),
+        Format::Auto | Format::Text | Format::Hex => (text, Syntax::Plain, None),
+    }
+}
+
+/// The body as the Pretty view shows it in a format. `url` is where it came
+/// from, for the links of a preview.
+pub fn body(
+    body: &[u8],
+    content_type: Option<&str>,
+    secrets: &[String],
+    format: Format,
+    url: Option<&Url>,
+) -> Body {
+    let (text, syntax, note) = body_text(body, content_type, secrets, format);
+    if format == Format::Preview && !text.trim().is_empty() {
+        let page = html_preview::simplify(&text, url);
+        return Body {
+            doc: None,
+            note: if page.blank {
+                Some("This page has no text to show")
+            } else {
+                page.cut
+                    .then_some("Only the first part of this page is shown")
+            },
+            preview: Some(page.html),
+        };
+    }
+    Body {
+        doc: Some(doc(&text, syntax)),
+        preview: None,
+        note,
+    }
+}
+
+/// Bytes in rows: where the row starts, the bytes, and those that are ASCII.
+/// Secrets are dots in both.
+fn hex(body: &[u8], secrets: &[String]) -> String {
+    let shown = &body[..body.len().min(MOST_HEX)];
+    let mut hidden = vec![false; body.len()];
+    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+        for at in (0..body.len()).filter(|at| body[*at..].starts_with(secret.as_bytes())) {
+            hidden[at..at + secret.len()].fill(true);
+        }
+    }
+    let mut out = String::with_capacity(shown.len() * 5);
+    for (row, bytes) in shown.chunks(HEX_ROW).enumerate() {
+        let start = row * HEX_ROW;
+        let _ = write!(out, "{start:08x}  ");
+        for ix in 0..HEX_ROW {
+            match bytes.get(ix) {
+                Some(_) if hidden[start + ix] => out.push_str("•• "),
+                Some(byte) => {
+                    let _ = write!(out, "{byte:02x} ");
+                }
+                None => out.push_str("   "),
+            }
+            if ix == HEX_ROW / 2 - 1 {
+                out.push(' ');
+            }
+        }
+        out.push(' ');
+        for (ix, byte) in bytes.iter().enumerate() {
+            out.push(match byte {
+                _ if hidden[start + ix] => '•',
+                b' '..=b'~' => char::from(*byte),
+                _ => '.',
+            });
+        }
+        out.push('\n');
+    }
+    if body.len() > shown.len() {
+        let _ = writeln!(out, "… {} more", format_size(body.len() - shown.len()));
+    }
+    out
+}
+
+/// The body as the docs and examples show it. `None` for binary data.
 pub fn pretty(body: &[u8], content_type: Option<&str>, secrets: &[String]) -> Option<Doc> {
     let (text, syntax) = pretty_text(body, content_type, secrets)?;
+    Some(doc(&text, syntax))
+}
+
+fn doc(text: &str, syntax: Syntax) -> Doc {
     let mut doc = Doc {
         syntax,
         ..Doc::default()
     };
-    doc.push_text(&text);
+    doc.push_text(text);
     match syntax {
         Syntax::Json => doc.work_out_folds(),
         Syntax::Markup => doc.markup = markup_spans(&doc.text),
         Syntax::Plain => {}
     }
-    Some(doc)
+    doc
 }
 
 /// `text` as it is, without colors.
@@ -484,6 +738,113 @@ mod tests {
         assert_eq!(doc.syntax, Syntax::Plain);
         assert_eq!(texts(&doc), [format!("hello {MASK}").as_str(), "second"]);
         assert!(pretty(&[0x89, b'P', b'N', b'G', 0, 0], Some("image/png"), &[]).is_none());
+    }
+
+    #[test]
+    fn auto_goes_by_the_type_and_the_text() {
+        let cases: [(&[u8], Option<&str>, Format); 12] = [
+            (b"{\"a\":1}", None, Format::Json),
+            (b"{oops", Some("application/json"), Format::Json),
+            (b"[INFO] started", Some("text/plain"), Format::Text),
+            (b"<a><b/></a>", None, Format::Xml),
+            (b"<a/>", Some("application/atom+xml"), Format::Xml),
+            (
+                b"<?xml version=\"1.0\"?><a/>",
+                Some("text/plain"),
+                Format::Xml,
+            ),
+            (b"<p>Hi</p>", Some("text/html"), Format::Html),
+            (b"<p>Hi</p>", Some("application/xhtml+xml"), Format::Html),
+            (b"\n<!DOCTYPE HTML><p>Hi", None, Format::Html),
+            (b"<html></html>", None, Format::Html),
+            (b"plain", None, Format::Text),
+            (&[0, 159, 146, 150], None, Format::Hex),
+        ];
+        for (body, kind, format) in cases {
+            assert_eq!(detect(body, kind), format, "{kind:?} {body:?}");
+        }
+    }
+
+    #[test]
+    fn text_in_other_charsets_is_read() {
+        let latin = b"<p>Caf\xe9 \xa33</p>";
+        for kind in ["text/html; charset=ISO-8859-1", "text/html"] {
+            assert_eq!(decode(latin, Some(kind)).unwrap(), "<p>Café £3</p>");
+        }
+        let named = b"<meta charset=\"iso-8859-2\">\xb1";
+        assert!(decode(named, Some("text/html")).unwrap().ends_with('ą'));
+        let wide = b"\xff\xfeh\0i\0";
+        assert_eq!(
+            decode(wide, Some("text/plain; charset=utf-16")).unwrap(),
+            "hi"
+        );
+        assert_eq!(decode(latin, Some("application/octet-stream")), None);
+        assert_eq!(decode(b"\0\xff\x01", Some("text/plain")), None);
+    }
+
+    #[test]
+    fn a_chosen_format_that_does_not_fit_shows_the_text_and_says_so() {
+        let shown = |text: &str, format| {
+            let shown = body(text.as_bytes(), Some("text/plain"), &[], format, None);
+            (shown.doc.unwrap().text().to_owned(), shown.note)
+        };
+        assert_eq!(
+            shown("hello", Format::Json),
+            (
+                "hello".into(),
+                Some("Not valid JSON, so it is shown as it came")
+            )
+        );
+        assert_eq!(
+            shown("<a>", Format::Xml),
+            (
+                "<a>".into(),
+                Some("Not valid XML, so it is shown as it came")
+            )
+        );
+        assert_eq!(shown("", Format::Json), (String::new(), None));
+        assert_eq!(shown("[1]", Format::Json), ("[\n  1\n]".into(), None));
+        assert_eq!(shown("[1]", Format::Text), ("[1]".into(), None));
+    }
+
+    #[test]
+    fn a_preview_is_safe_markup_with_secrets_hidden() {
+        let html = b"<title>x</title><p>Token s3cret</p><img src=http://t/x>";
+        let shown = body(
+            html,
+            Some("text/html"),
+            &["s3cret".into()],
+            Format::Preview,
+            None,
+        );
+        assert!(shown.doc.is_none());
+        assert_eq!(
+            shown.preview.unwrap(),
+            format!("<p>Token {MASK}</p>[Image]")
+        );
+        let shown = body(b"<script>x</script>", None, &[], Format::Preview, None);
+        assert_eq!(shown.note, Some("This page has no text to show"));
+    }
+
+    #[test]
+    fn hexadecimal_shows_every_byte_but_secrets() {
+        let (text, ..) = body_text(
+            b"key=abc\x00\xff!0123456789",
+            None,
+            &["abc".into()],
+            Format::Hex,
+        );
+        assert_eq!(
+            text,
+            "00000000  6b 65 79 3d •• •• •• 00  ff 21 30 31 32 33 34 35  key=•••..!012345\n\
+             00000010  36 37 38 39                                       6789\n"
+        );
+        let (text, ..) = body_text(&vec![0; MOST_HEX + 2048], None, &[], Format::Hex);
+        assert!(
+            text.ends_with("… 2.0 kB more\n"),
+            "{}",
+            &text[text.len() - 30..]
+        );
     }
 
     #[test]

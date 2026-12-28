@@ -45,4 +45,5 @@ pub mod sending;
 pub mod snippet;
 pub mod url_params;
 pub mod vars;
+pub mod xml_format;
 pub mod yaml;

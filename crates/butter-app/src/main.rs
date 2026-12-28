@@ -32,6 +32,7 @@ mod git_panel;
 mod headers;
 mod history_list;
 mod history_view;
+mod html_preview;
 mod import_dialog;
 mod keymap;
 mod kv_table;
