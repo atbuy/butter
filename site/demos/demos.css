@@ -175,7 +175,7 @@ tr.found { background: var(--selected); }
 .terminal .typed pre { padding-bottom: 0.25rem; }
 .terminal .printed { padding-top: 0.25rem; }
 .terminal .printed .line { display: block; }
-.terminal .waiting { visibility: hidden; }
+.terminal .waiting { opacity: 0; }
 .terminal .came { animation: come 0.22s ease-out; }
 @keyframes come { from { opacity: 0; } }
 
