@@ -1669,11 +1669,13 @@ impl RequestView {
         let this = cx.entity().downgrade();
         TabBar::new("sections")
             .underline()
+            .large()
             .px_3()
             .selected_index(selected)
-            .children(
-                Section::ALL.map(|s| section_tab(s.label(), self.count(s), self.is_set(s), cx)),
-            )
+            .children(Section::ALL.map(|s| {
+                section_tab(s.label(), self.count(s), self.is_set(s), cx)
+                    .min_h(px(ui::HEADER_HEIGHT))
+            }))
             .on_click(move |ix, _, cx| {
                 this.update(cx, |this, cx| {
                     this.show_section(Section::ALL[*ix], cx);

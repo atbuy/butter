@@ -755,7 +755,7 @@ impl ResponsePanel {
             .flex_none()
             // The buttons go below the status where both don't fit.
             .flex_wrap()
-            .min_h(px(44.0))
+            .min_h(px(ui::HEADER_HEIGHT))
             .py(px(5.0))
             .px_3()
             .gap_x_3()
@@ -1089,9 +1089,9 @@ impl ResponsePanel {
         let headers = self.headers().len();
         let text_view = self.doc_view();
         let colors = theme::colors(cx);
+        // Close together, as the buttons have room around their icons and the
+        // tabs need the width.
         let tools = h_flex()
-            .gap_1()
-            .pr_2()
             .children(self.note.clone().map(|note| {
                 div()
                     .ml_3()
@@ -1140,6 +1140,7 @@ impl ResponsePanel {
         let checks = self.shown().map(|s| checks(&s.sent.report));
         TabBar::new("response-views")
             .underline()
+            .large()
             .px_3()
             .selected_index(selected)
             .children(View::ALL.map(|view| {

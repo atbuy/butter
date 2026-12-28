@@ -897,6 +897,7 @@ impl ExampleView {
     fn render_halves_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         TabBar::new("example-halves")
             .underline()
+            .large()
             .px_3()
             .selected_index(usize::from(self.shows_response))
             .children(["Request", "Response"].map(|label| ui::tab().label(label)))
@@ -973,6 +974,7 @@ impl ExampleView {
             .child(
                 TabBar::new("example-request")
                     .underline()
+                    .large()
                     .px_3()
                     .selected_index(selected)
                     .children(tabs)
@@ -1108,6 +1110,7 @@ impl ExampleView {
             .child(
                 TabBar::new("example-response")
                     .underline()
+                    .large()
                     .px_3()
                     .selected_index(selected)
                     .children(tabs)

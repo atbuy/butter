@@ -63,6 +63,10 @@ pub fn switch(id: impl Into<ElementId>) -> Switch {
     Switch::new(id).cursor_pointer()
 }
 
+/// The height of the first row of the request and of the response, which sit
+/// side by side.
+pub const HEADER_HEIGHT: f32 = 44.0;
+
 /// A tab that shows the pointer.
 pub fn tab() -> Tab {
     Tab::new().cursor_pointer()

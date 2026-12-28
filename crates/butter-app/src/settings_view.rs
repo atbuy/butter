@@ -879,6 +879,7 @@ impl SettingsView {
         let this = cx.entity().downgrade();
         TabBar::new("settings-sections")
             .underline()
+            .large()
             .px_3()
             .selected_index(selected)
             .children(sections.iter().map(|&s| {
