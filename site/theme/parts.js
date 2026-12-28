@@ -21,27 +21,45 @@ const Parts = (() => {
     setTimeout(() => butter.remove(), 2400);
   }
 
+  /** Puts a `$`, which is never copied, before each command. */
+  function prompts(code, text) {
+    if (/^#!|\[OPTIONS\]/m.test(text)) return; // A script, or how a command is written.
+    const starts = Code.commands(text);
+    const lines = code.innerHTML.split('\n');
+    code.innerHTML = lines.map((line, i) => (line ? `<span class="${starts[i] ? 'prompt' : 'after-prompt'}"></span>${line}` : line)).join('\n');
+  }
+
   /** Colours a `<pre><code class="language-…">` and gives it a copy button. */
   function dress(pre) {
     const code = pre.querySelector('code');
     const text = code.textContent;
-    code.innerHTML = Code.highlight(text, /language-(\w+)/.exec(code.className)?.[1]);
+    const language = /language-(\w+)/.exec(code.className)?.[1];
+    code.innerHTML = Code.highlight(text, language);
+    if (language === 'sh') prompts(code, text);
+    Tips.code(code, language);
 
     const box = document.createElement('div');
     const copy = document.createElement('button');
     box.className = 'copy-box';
     copy.className = 'copy';
     copy.type = 'button';
-    copy.textContent = 'Copy';
+    const face = (icon, label) => {
+      copy.innerHTML = Icons(icon);
+      copy.setAttribute('aria-label', label);
+      copy.dataset.tip = label;
+    };
+    face('copy', 'Copy');
     copy.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(text.trimEnd());
-        copy.textContent = 'Copied';
+        face('check', 'Copied');
+        Tips.refresh(copy);
         spread(pre);
       } catch {
-        copy.textContent = "Couldn't copy";
+        face('copy', "Couldn't copy");
+        Tips.refresh(copy);
       }
-      setTimeout(() => (copy.textContent = 'Copy'), 1500);
+      setTimeout(() => face('copy', 'Copy'), 1500);
     });
     pre.replaceWith(box);
     box.append(pre, copy);

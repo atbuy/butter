@@ -165,6 +165,20 @@
 .shortcuts-demo p { min-height: 1.6em; margin: 0.375rem 0 0; color: var(--text-soft); font-size: 0.9375rem; }
 tr.found { background: var(--selected); }
 
+/* A command and what it prints */
+
+.terminal .demo-bar { display: flex; align-items: center; justify-content: space-between; }
+.terminal .demo-bar span, .terminal .play { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; }
+.terminal .demo-bar span { color: var(--text-soft); font-weight: 500; }
+.terminal .demo-bar svg { width: 1rem; height: 1rem; }
+.terminal pre { margin: 0; border: 0; border-radius: 0; background: none; }
+.terminal .typed pre { padding-bottom: 0.25rem; }
+.terminal .printed { padding-top: 0.25rem; }
+.terminal .printed .line { display: block; }
+.terminal .waiting { visibility: hidden; }
+.terminal .came { animation: come 0.22s ease-out; }
+@keyframes come { from { opacity: 0; } }
+
 /* By the demo's own width: it is narrower in a guide than on the home page. */
 @container (max-width: 45rem) {
   .request, .checks-demo { grid-template-columns: minmax(0, 1fr); }

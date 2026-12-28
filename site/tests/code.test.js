@@ -43,6 +43,19 @@ test('shell commands', () => {
   assert.deepEqual(kinds('apt-get install a \\\n  b', 'sh'), ['function:apt-get', 'keyword:install', 'mark:\\']);
 });
 
+test('loops, chains and quoted variables in the shell', () => {
+  assert.deepEqual(kinds('for env in a b; do\n  butter test . || exit 1\ndone', 'sh'), [
+    'keyword:for', 'keyword:in', 'mark:;', 'keyword:do', 'function:butter', 'keyword:test', 'mark:||', 'function:exit', 'keyword:done',
+  ]);
+  assert.match(Code.highlight('echo "$PWD/out"', 'sh'), /code-string">&#34;<span class="code-variable">\$PWD<\/span>/);
+});
+
+test('a prompt goes before each command and nothing else', () => {
+  const starts = text => Code.commands(text).map(Number).join('');
+  assert.equal(starts('# first\nbutter run a \\\n  --env ci\n\nbutter test .'), '01001');
+  assert.equal(starts('for env in a b; do\n  butter test .\ndone'), '100');
+});
+
 test('variables stand out inside strings', () => {
   assert.match(Code.highlight('url = "{{baseUrl}}/orders"', 'toml'), /code-string">&#34;<span class="code-variable">\{\{baseUrl\}\}</);
 });

@@ -13,10 +13,13 @@ Butter reads:
 
 - OpenAPI 3.0 and 3.1, and Swagger 2.0 descriptions
 - cURL commands, which you can also paste into the URL field
-- HAR files
+- <abbr title="HTTP Archive: requests and responses saved from a browser's network tools">HAR</abbr> files
 - collections, environments and workspaces exported from other API clients
 
-It reports anything it couldn't convert, and `butter import` then exits with an error. Add `--dry-run` to see what would be imported without writing anything.
+It reports anything it couldn't convert, and `butter import` then exits with an error.
+
+> [!TIP]
+> Add `--dry-run` to see what would be imported without writing anything.
 
 Import a newer version of an API description into the same collection to add its new operations and keep your edits.
 
@@ -46,7 +49,8 @@ A collection, or one folder of it, exports to:
 | `bru`            | A folder of `.bru` files                          |
 | `opencollection` | A folder of [OpenCollection](https://www.opencollection.com) files |
 
-Secret values are left out unless you add `--include-secrets`.
+> [!NOTE]
+> Secret values are left out unless you add `--include-secrets`.
 
 Examples are exported to every format except `workspace`, which has no place for them.
 

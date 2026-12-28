@@ -7,7 +7,7 @@ Butter runs your own `git`, so your credentials, SSH keys, hooks and settings wo
 Open it with `Ctrl+Shift+G`. From there you can:
 
 - see each changed file as a diff, with the changed words marked
-- stage, unstage or discard whole files or single hunks
+- stage, unstage or discard whole files or single <abbr title="Changed lines that are next to each other in a file">hunks</abbr>
 - commit or amend with `Ctrl+Enter`
 - fetch, pull and push, with progress and a Stop button
 - see every git command Butter ran, under **Commands**
@@ -22,7 +22,7 @@ A request changed on both sides of a merge is shown field by field, so you can t
 
 ## Secrets
 
-Mark a variable as secret and its file keeps only the name. The value goes to your system's keyring or, when none is running, to `.butter/secrets.json` in the collection, which is encrypted and ignored by Git. Butter also points out plain values that look like a token or password.
+Mark a variable as secret and its file keeps only the name. The value goes to your system's <abbr title="Where your desktop keeps passwords, such as GNOME Keyring or KWallet">keyring</abbr> or, when none is running, to `.butter/secrets.json` in the collection, which is encrypted and ignored by Git. Butter also points out plain values that look like a token or password.
 
 Before a commit, Butter checks the staged changes for:
 

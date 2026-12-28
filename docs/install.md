@@ -11,7 +11,7 @@ cd butter-app-x86_64-linux
 sudo PREFIX=/usr/local ./install.sh     # or for every user
 ```
 
-This has the desktop app and the `butter` command, for systems with glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12 and Fedora 36. If a library is missing, `install.sh` names it and installs nothing. The app also needs a Vulkan or OpenGL driver, which desktops usually have. On Debian and Ubuntu, the libraries are:
+This has the desktop app and the `butter` command, for systems with <abbr title="The C library most Linux programs use. ldd --version shows yours.">glibc</abbr> 2.35 or newer, such as Ubuntu 22.04, Debian 12 and Fedora 36. If a library is missing, `install.sh` names it and installs nothing. The app also needs a Vulkan or OpenGL driver, which desktops usually have. On Debian and Ubuntu, the libraries are:
 
 ```sh
 sudo apt-get install libdbus-1-3 libxcb1 libxkbcommon0 libxkbcommon-x11-0
@@ -62,7 +62,8 @@ This installs:
 - `butter-app`, the desktop app, with its launcher entry and icon
 - `butter`, the command, with its manual pages and shell completions for Bash, Zsh and fish
 
-If your shell can't find `butter`, add `~/.local/bin` to your `PATH`.
+> [!TIP]
+> If your shell can't find `butter`, add `~/.local/bin` to your `PATH`.
 
 ## Only the command
 

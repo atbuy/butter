@@ -55,6 +55,31 @@
     // What the demo hasn't taken into itself.
     if (!demo.keeps) for (const element of elements) if (!host.contains(element)) element.remove();
   });
+
+  // Icons: for each page, on links to other sites and on notes.
+  for (const link of all('.pages a, .directory li > a:first-child')) {
+    link.insertAdjacentHTML('afterbegin', Icons.page(/([\w-]+)\.html$/.exec(link.pathname)?.[1]));
+  }
+  for (const link of all('article a[href^="https://"]')) link.insertAdjacentHTML('beforeend', Icons('external-link'));
+  for (const title of all('.blockquote-tag-title')) {
+    const [, kind] = /blockquote-tag-(\w+)/.exec(title.parentElement.className);
+    title.innerHTML = Icons.note(kind) + title.textContent.trim();
+  }
+
+  // Back to the top, once the reader has left it.
+  const up = document.createElement('button');
+  up.type = 'button';
+  up.className = 'up';
+  up.innerHTML = `${Icons('arrow-up')}Back to top`;
+  up.addEventListener('click', () => {
+    scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    content?.focus({ preventScroll: true });
+  });
+  document.body.append(up);
+  const far = () => up.classList.toggle('shown', scrollY > 200);
+  addEventListener('scroll', far, { passive: true });
+  far();
+
   const edge = document.querySelector('.drips');
   if (edge) Demos.drips(edge);
 

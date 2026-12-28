@@ -20,6 +20,7 @@ input-404 = "../site/404.md"
 git-repository-url = "https://github.com/atbuy/butter"
 additional-css = ["theme/site.css", "theme/home.css", "demos/demos.css"]
 additional-js = [
+  "theme/icons.js",
   "theme/code.js",
   "theme/parts.js",
   "demos/toml.js",
@@ -33,6 +34,10 @@ additional-js = [
   "demos/shortcuts.js",
   "demos/variables.js",
   "demos/drips.js",
+  "demos/terminal.js",
+  "theme/tips-data.js",
+  "theme/explain.js",
+  "theme/tips.js",
   "theme/site.js",
   "theme/search.js",
 ]

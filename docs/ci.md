@@ -39,7 +39,10 @@ These values win over the environment's, the folders' and the requests'. When th
 
 ## Python scripts
 
-Python scripts aren't sandboxed, so they run only once they are allowed. At a terminal, `butter test` asks the first time and keeps the answer for the collection on that machine; in CI, pass `--allow-python`. Without it, a collection with Python scripts stops the job before anything is sent.
+> [!WARNING]
+> Python scripts aren't sandboxed: they can do anything your account can. Allow only collections you trust.
+
+Python scripts run only once they are allowed. At a terminal, `butter test` asks the first time and keeps the answer for the collection on that machine; in CI, pass `--allow-python`. Without it, a collection with Python scripts stops the job before anything is sent.
 
 `--python`, or the `BUTTER_PYTHON` variable, picks the Python that runs them:
 
@@ -61,11 +64,40 @@ Give `--reporter` once for each report:
 | Format   | What it is                                                                                           |
 |----------|------------------------------------------------------------------------------------------------------|
 | `pretty` | Readable lines as the run goes, with the failures listed again at the end.                           |
-| `junit`  | JUnit XML, which CI systems show as test results: a suite for each request, a case for each check.   |
+| `junit`  | <abbr title="A file format for test results that nearly every CI system reads">JUnit XML</abbr>, which CI systems show as test results: a suite for each request, a case for each check.   |
 | `html`   | One self-contained page, to keep as an artifact: the summary, and each failed request with its checks, console output and response. |
 | `json`   | Every request with its response, checks and script output, and the totals, for your own tools.       |
 
 `--reporter FORMAT=FILE` writes to a file and makes its folder when needed. Readable lines are printed while the run goes unless another report goes to standard output.
+
+This is a run as `pretty` prints it:
+
+<!-- demo: terminal -->
+
+```sh
+butter test . --env ci
+```
+
+```output
+Shop API · ci · 3 requests
+
+  auth
+    ✓ POST    Log in        200 OK             785 µs      74 B
+        ✓ res.status eq 200
+  orders
+    ✓ GET     List orders   200 OK             394 µs      40 B
+        ✓ res.status eq 200
+        ✓ res.body.orders.length gt 0
+    ✓ POST    Create order  201 Created        245 µs      74 B
+        ✓ res.status eq 201
+        ✓ charges for every item
+
+3 requests: 3 passed · 23 ms
+4 assertions: 4 passed
+1 test: 1 passed
+```
+
+<!-- end demo -->
 
 ## Choosing requests
 

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs the mdBook release the site is made with, downloading it the first
-# time: `site/mdbook.sh build site`. It is checked against a known hash.
+# time: `site/mdbook.sh build site`. It is checked against a known hash. Node
+# makes the tooltips' texts first.
 set -eu
 
 version=0.5.4
@@ -15,4 +16,5 @@ if [ ! -x "$dir/mdbook" ]; then
     echo "$sha256  $dir/$name" | sha256sum -c --quiet
     tar -xzf "$dir/$name" -C "$dir"
 fi
+node site/tips.js
 exec "$dir/mdbook" "$@"

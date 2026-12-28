@@ -26,6 +26,9 @@
   --code-comment: light-dark(#6a6660, #8c8881);
   --mono: "JetBrains Mono", ui-monospace, monospace;
   --top: 4rem;
+  --pat: light-dark(#fbe7a6, #f5c84c);
+  --red: light-dark(#b3372f, #e58078);
+  --settle: cubic-bezier(0, 1, 0.35, 1);
 }
 
 :root[data-theme="light"] { color-scheme: light; }
@@ -45,7 +48,7 @@ body {
 
 button { font: inherit; color: inherit; cursor: pointer; }
 img { display: block; max-width: 100%; height: auto; }
-svg { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+svg { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 a:hover { text-decoration-thickness: 2px; }
@@ -165,10 +168,19 @@ pre {
 
 pre code { position: relative; z-index: 1; font: inherit; }
 .copy-box { position: relative; }
-.copy { position: absolute; top: 0.5rem; right: 0.5rem; z-index: 2; padding: 0.3125rem 0.625rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text-soft); font-size: 0.8125rem; font-weight: 500; opacity: 0; }
+.copy { position: absolute; top: 0.5rem; right: 0.5rem; z-index: 2; display: grid; place-items: center; width: 2.125rem; height: 2.125rem; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text-soft); opacity: 0; transition: opacity 0.15s; }
 .copy-box:hover > .copy, .copy:focus-visible { opacity: 1; }
 .copy:hover { border-color: var(--edge); color: var(--text); }
 @media (hover: none) { .copy { opacity: 1; } }
+.copy svg { width: 1.0625rem; height: 1.0625rem; }
+.copy .icon-check { color: var(--code-string); }
+.copy .icon-check path { stroke-dasharray: 24; animation: draw 0.3s ease-out; }
+@keyframes draw { from { stroke-dashoffset: 24; } }
+
+/* Before a command, and never copied or selected */
+.prompt::before, .after-prompt::before { display: inline-block; width: 2ch; color: var(--edge); user-select: none; }
+.prompt::before { content: "$"; }
+.after-prompt::before { content: ""; }
 
 .code-property { color: var(--code-property); }
 .code-string { color: var(--code-string); }
@@ -178,6 +190,10 @@ pre code { position: relative; z-index: 1; font: inherit; }
 .code-variable { color: var(--code-variable); }
 .code-comment { color: var(--code-comment); }
 .code-mark { color: var(--text-soft); }
+.code-fail { color: var(--red); }
+.code-get { color: var(--code-string); font-weight: 500; }
+.code-post { color: var(--code-number); font-weight: 500; }
+.code-title { font-weight: 500; }
 
 /* Butter spreads over what was just touched, then melts away */
 
@@ -193,6 +209,64 @@ pre code { position: relative; z-index: 1; font: inherit; }
   25%, 60% { --melt: var(--spread); background-size: 100% 100%; }
   100% { --melt: transparent; background-size: 100% 100%; }
 }
+
+/* Tooltips: a pat of butter that drips towards its word, whose dotted line
+   fills with butter while it is open */
+
+.term, .has-tip { cursor: help; background: linear-gradient(var(--butter), var(--butter)) 0 100% / 0 2px no-repeat; transition: background-size 0.3s var(--settle); }
+.term, pre:hover .has-tip { text-decoration: underline dotted var(--edge); text-underline-offset: 4px; }
+.term.tipped, pre .has-tip.tipped { background-size: 100% 2px; text-decoration-color: transparent; }
+
+.tip {
+  position: absolute; top: 0; left: 0; z-index: 30; width: max-content; max-width: min(22rem, 100vw - 1.5rem);
+  border-radius: 12px; background: var(--pat); color: #1f1a0c; box-shadow: 0 10px 26px rgb(60 42 0 / 20%);
+  font-size: 0.875rem; line-height: 1.5; opacity: 0; visibility: hidden;
+  transform: translateY(8px) scale(0.97); transform-origin: var(--tail) 0;
+  transition: transform 0.2s, opacity 0.15s, visibility 0s 0.2s;
+}
+.tip.above { transform: translateY(-8px) scale(0.97); transform-origin: var(--tail) 100%; }
+.tip.shown { opacity: 1; visibility: visible; transform: none; transition: transform 0.4s var(--settle), opacity 0.25s; }
+.tip.above::before {
+  content: ""; position: absolute; bottom: -15px; left: calc(var(--tail) - 16px); width: 32px; height: 16px; background: var(--pat); transform-origin: 50% 0;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 16'%3E%3Cpath d='M0 0h32v1c-8 0-11 2-11 6v3.500a5 5 0 0 1-10 0V7C11 3 8 1 0 1z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
+}
+.tip.above.shown::before { animation: drip 0.55s 0.1s cubic-bezier(0.3, 1.5, 0.5, 1) both; }
+@keyframes drip { from { transform: scaleY(0.15); } }
+/* Lets the pointer cross from the word to a link in the tooltip. */
+.tip::after { content: ""; position: absolute; inset: -14px 0; z-index: -1; }
+.tip[data-kind="label"] { padding: 0.375rem 0.6875rem; pointer-events: none; }
+.tip[data-kind="card"] { padding: 0.75rem 0.875rem; }
+.tip b { display: block; font-weight: 600; }
+.tip .mono { font: 500 0.8125rem/1.5 var(--mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
+.tip p { margin: 0.25rem 0 0; }
+.tip :is(p, a) { color: #4a3d17; }
+.tip a { display: inline-block; margin-top: 0.4375rem; font-weight: 500; }
+
+/* Icons */
+
+.pages a { display: flex; align-items: flex-start; gap: 0.625rem; }
+.pages a svg { width: 1.0625rem; height: 1.0625rem; margin-top: 0.21875rem; opacity: 0.8; }
+.pages a[aria-current] svg { color: var(--link); opacity: 1; }
+.directory li > a:first-child svg { width: 1.125rem; height: 1.125rem; margin-right: 0.5rem; vertical-align: -0.1875rem; color: var(--link); }
+a .icon-external-link { width: 0.8125em; height: 0.8125em; margin-left: 0.25em; vertical-align: -0.0625em; }
+
+/* Notes */
+
+.blockquote-tag { --tone: var(--code-function); margin: 1.5rem 0; padding: 0.875rem 1.125rem 0.875rem 3rem; border-radius: 9px; background: color-mix(in srgb, var(--tone) 9%, var(--background)); position: relative; }
+.blockquote-tag-tip { --tone: var(--code-string); }
+.blockquote-tag-warning { --tone: var(--code-number); }
+.blockquote-tag-caution { --tone: var(--red); }
+.blockquote-tag p { margin: 0.25rem 0 0; }
+.blockquote-tag .blockquote-tag-title { margin: 0; color: var(--tone); font-weight: 600; }
+.blockquote-tag-title svg { position: absolute; top: 1.0625rem; left: 1.125rem; }
+
+/* Back to top */
+
+.up { position: fixed; bottom: 1.5rem; left: 50%; z-index: 15; display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.5rem 1rem 0.5rem 0.75rem; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); color: var(--text); font-size: 0.875rem; font-weight: 500; box-shadow: 0 6px 20px rgb(0 0 0 / 14%); opacity: 0; visibility: hidden; transform: translate(-50%, 0.75rem); transition: transform 0.2s, opacity 0.15s, visibility 0s 0.2s, background-color 0.15s; }
+.up.shown { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition: transform 0.4s var(--settle), opacity 0.25s, background-color 0.15s; }
+.up:hover { border-color: var(--butter); background: var(--butter); color: #1a1710; }
+.up svg { width: 1.0625rem; height: 1.0625rem; transition: transform 0.3s var(--settle); }
+.up:hover svg { transform: translateY(-2px); }
 
 /* Search */
 
@@ -236,10 +310,11 @@ pre code { position: relative; z-index: 1; font: inherit; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  .tip, .tip.above { transform: none; }
 }
 
 @media print {
-  .top, .pages, .here, .next, .copy, .search { display: none; }
+  .top, .pages, .here, .next, .copy, .tip, .up, .search { display: none; }
   .docs { display: block; }
 }
 

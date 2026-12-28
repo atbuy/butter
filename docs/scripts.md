@@ -95,7 +95,10 @@ def _():
 
 ## Python
 
-Python scripts can run in Butter's own environment, the project's `.venv`, the system's Python, a pyenv version, a conda environment or any interpreter you pick. They aren't sandboxed, so Butter asks before it runs a collection's Python scripts for the first time.
+Python scripts can run in Butter's own environment, the project's `.venv`, the system's Python, a pyenv version, a conda environment or any interpreter you pick.
+
+> [!WARNING]
+> Python scripts aren't sandboxed: they can do anything your account can. Butter asks before it runs a collection's Python scripts for the first time. Allow only collections you trust.
 
 ## Help while you type
 
