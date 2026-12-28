@@ -38,7 +38,7 @@ fn icon(id: &str) -> &'static str {
         "showGitPanel" => "icons/git-branch.svg",
         "renameItem" => "icons/pencil.svg",
         "deleteItem" => "icons/trash.svg",
-        "revealItem" | "openCollection" => "icons/folder-open.svg",
+        "revealItem" | "openCollection" | "switchCollection" => "icons/folder-open.svg",
         "folderSettings" | "collectionSettings" | "editEnvironments" => "icons/settings-2.svg",
         "openSettings" => "icons/settings.svg",
         "newRequest" | "newCollection" => "icons/plus.svg",
@@ -475,7 +475,9 @@ fn offer(
         "goBack" => (Area::App, back),
         "goForward" => (Area::App, forward),
         "newRequest" | "newFolder" | "exportCollection" | "convertCollection"
-        | "collectionSettings" | "runCollection" | "editEnvironments" => (Area::Collection, true),
+        | "collectionSettings" | "runCollection" | "editEnvironments" | "switchCollection" => {
+            (Area::Collection, true)
+        }
         "chooseEnvironment" => (Area::Collection, !open.collection.environments.is_empty()),
         "showGitPanel" => (Area::Collection, open.git.is_some()),
         "toggleSidebar" | "toggleHistory" | "focusSidebar" => (Area::App, true),

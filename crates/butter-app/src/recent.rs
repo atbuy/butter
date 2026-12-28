@@ -61,6 +61,12 @@ impl Recent {
         &self.collections
     }
 
+    /// The folder of the collection opened last, if it is still there.
+    pub fn last(&self) -> Option<&Path> {
+        let last = self.collections.first()?.path.as_path();
+        last.exists().then_some(last)
+    }
+
     /// Puts the collection at the top of the list.
     pub fn add(&mut self, path: &Path, name: &str) {
         let environment = self.environment(path).map(str::to_owned);

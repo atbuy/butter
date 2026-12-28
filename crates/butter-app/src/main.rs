@@ -7,6 +7,7 @@ mod body_editor;
 mod certificates_view;
 mod client_certificate_form;
 mod code_editor;
+mod collection_switcher;
 mod compare_environments;
 mod compare_view;
 mod conflict_view;
@@ -87,8 +88,8 @@ const APP_ID: &str = "io.github.atbuy.Butter";
 const USAGE: &str = "\
 Usage: butter-app [PATH]
 
-Opens Butter. With PATH, opens the collection holding it: the collection
-folder, a folder inside it, or one of its files.
+Opens Butter with the collection used last. With PATH, opens the collection
+holding it: the collection folder, a folder inside it, or one of its files.
 
 Options:
   -h, --help     Print this help

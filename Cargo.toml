@@ -30,3 +30,6 @@ gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 # cosmic-text with font matching that reads each font's weight axis once
 # (see vendor/cosmic-text/BUTTER-PATCH.md).
 cosmic-text = { path = "vendor/cosmic-text" }
+# gpui-component with the pointer cursor on menu items
+# (see vendor/gpui-component/BUTTER-PATCH.md).
+gpui-component = { path = "vendor/gpui-component" }

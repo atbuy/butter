@@ -36,8 +36,8 @@ use crate::actions::{
     RunFolder, SaveAsExample, SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext,
     SelectPrevious, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs, ShowGitPanel,
     ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders, ShowScript, ShowTestResults,
-    ShowTests, ShowTimeline, ShowVars, ToggleCopySecrets, ToggleCopyVariables, ToggleFolder,
-    ToggleHistory, ToggleSidebar,
+    ShowTests, ShowTimeline, ShowVars, SwitchCollection, ToggleCopySecrets, ToggleCopyVariables,
+    ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use gpui_component::input::ShowCompletions;
 
@@ -174,6 +174,14 @@ pub const COMMANDS: &[Command] = &[
         Window,
         OpenCollection,
         ["ctrl-o"]
+    ),
+    command!(
+        "switchCollection",
+        "Switch collection",
+        General,
+        Window,
+        SwitchCollection,
+        ["ctrl-shift-o"]
     ),
     command!(
         "newCollection",

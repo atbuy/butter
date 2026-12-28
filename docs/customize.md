@@ -18,6 +18,7 @@ Change any shortcut in Settings by pressing the new keys. These are some of the 
 | `Ctrl+N`           | New request                         |
 | `Ctrl+L`           | Go to the URL                       |
 | `Ctrl+E`           | Choose an environment               |
+| `Ctrl+Shift+O`     | Switch to another collection        |
 | `Ctrl+H`           | Show the history or the requests    |
 | `Ctrl+B`           | Show or hide the sidebar            |
 | `Ctrl+Shift+G`     | Open the Git panel                  |

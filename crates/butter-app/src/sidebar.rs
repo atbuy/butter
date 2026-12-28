@@ -708,12 +708,13 @@ impl Sidebar {
         }
         self.select_only(path.clone());
         match kind {
-            RowKind::Folder if event.click_count() == 1 => self.set_expanded(ix, !open, cx),
+            // Every click counts, however quickly it follows the last.
+            RowKind::Folder => self.set_expanded(ix, !open, cx),
             RowKind::Request | RowKind::Example => cx.emit(SidebarEvent::Open {
                 path,
                 keep: event.click_count() > 1,
             }),
-            RowKind::Folder | RowKind::Broken => {}
+            RowKind::Broken => {}
         }
         cx.notify();
     }
@@ -1456,6 +1457,8 @@ impl Sidebar {
             .relative()
             .child(
                 h_flex()
+                    // gpui only redraws for a hover style on an element with an id.
+                    .id("fill")
                     .size_full()
                     .pl(indent)
                     .pr(px(8.0))

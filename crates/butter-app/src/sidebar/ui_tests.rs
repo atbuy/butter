@@ -1,15 +1,17 @@
 //! The sidebar driven as a person would: keys, clicks and drags in a
 //! headless window, with the results checked on disk.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use butter_core::collection::{Collection, Kind};
 use gpui::{
     AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers, MouseButton,
-    ParentElement as _, Point, Render, Styled as _, Subscription, TestAppContext,
-    VisualTestContext, Window, div, point, px, size,
+    MouseDownEvent, MouseUpEvent, ParentElement as _, Point, Render, Styled as _, Subscription,
+    TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use gpui_component::Root;
 
@@ -274,6 +276,48 @@ fn clicking_selects_and_opens_or_closes_folders(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_folder_closes_and_opens_as_fast_as_it_is_clicked(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let at = row_point(0, 0.5);
+    // Quick clicks count up, as those of a double click do.
+    for (click_count, rows) in [(1, 6), (2, 7), (3, 6), (4, 7)] {
+        cx.simulate_event(MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        cx.run_until_parked();
+        assert_eq!(f.rows(cx).len(), rows, "after click {click_count}");
+    }
+}
+
+#[gpui::test]
+fn the_row_under_the_pointer_is_drawn_again_to_light_up(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let sidebar = f.sidebar(cx);
+    let drawn = Rc::new(Cell::new(0));
+    let _watch = cx.update(|_, cx| {
+        let drawn = drawn.clone();
+        cx.observe(&sidebar, move |_, _| drawn.set(drawn.get() + 1))
+    });
+    // A folder, then a request.
+    for row in [0, 1] {
+        let before = drawn.get();
+        cx.simulate_mouse_move(row_point(row, 0.5), None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(drawn.get() > before, "row {row} stayed as it was");
+    }
+}
+
+#[gpui::test]
 fn f2_renames_the_file_and_the_request(cx: &mut TestAppContext) {
     let (f, cx) = open(cx);
     cx.simulate_keystrokes("down down f2");
@@ -462,6 +506,28 @@ fn right_click_selects_the_row(cx: &mut TestAppContext) {
         f.selected(cx).as_deref(),
         Some(Path::new("orders/create-order.butter"))
     );
+}
+
+/// The cursor asked for where the mouse is.
+fn cursor(cx: &VisualTestContext) -> serde_json::Value {
+    cx.read(|cx| cx.debug_state()["windows"][0]["cursor_style"].clone())
+}
+
+#[gpui::test]
+fn menu_items_show_the_pointer(cx: &mut TestAppContext) {
+    let (_f, cx) = open(cx);
+    let at = row_point(0, 0.5);
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    // The menu opens at the pointer; its first item is just inside.
+    cx.simulate_mouse_move(at + point(px(40.), px(16.)), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cursor(cx), "PointingHand");
+    // Its padding is not an item.
+    cx.simulate_mouse_move(at + point(px(40.), px(2.)), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_ne!(cursor(cx), "PointingHand");
 }
 
 #[gpui::test]

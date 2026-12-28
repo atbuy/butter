@@ -11,6 +11,8 @@ actions!(
         OpenPalette,
         /// Pick a collection folder to open.
         OpenCollection,
+        /// Show the recent collections to switch to.
+        SwitchCollection,
         /// Make a new collection and open it.
         NewCollection,
         /// Import cURL commands or a HAR file, into the open collection or a

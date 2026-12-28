@@ -321,6 +321,8 @@ impl HistoryList {
             .px(px(6.0))
             .child(
                 h_flex()
+                    // gpui only redraws for a hover style on an element with an id.
+                    .id("fill")
                     .size_full()
                     .pl(px(8.0))
                     .pr(px(8.0))
@@ -404,6 +406,8 @@ impl HistoryList {
             .px(px(6.0))
             .child(
                 h_flex()
+                    // gpui only redraws for a hover style on an element with an id.
+                    .id("fill")
                     .size_full()
                     .pl(px(8.0))
                     .pr(px(8.0))

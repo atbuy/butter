@@ -123,10 +123,78 @@ fn a_collection_opens_from_the_start_screen_and_is_remembered(cx: &mut TestAppCo
         .expect("the collection wasn't remembered");
     assert!(recent.contains("Shop API"), "{recent}");
 
-    // A new window offers it on the start screen.
+    // A new window opens it again.
     let (_, vcx) = window(None, cx);
+    assert_eq!(title(vcx), "Shop API — Butter");
+
+    // With its folder gone, the start screen lists it instead.
+    fs::rename(&f.root, f.dir.path().join("moved")).unwrap();
+    let (w, vcx) = window(None, cx);
+    assert!(vcx.read_entity(&w, |w, _| matches!(w.screen, Screen::Start)));
     let names = labels(&a11y_tree(vcx), "Button");
     assert!(names.iter().any(|n| n.starts_with("Shop API")), "{names:?}");
+}
+
+/// A second collection beside the fixture's, named "Bank API".
+fn another_collection(f: &Fixture) -> PathBuf {
+    let root = f.dir.path().join("bank");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("collection.butter"), "name = \"Bank API\"\n").unwrap();
+    root
+}
+
+#[gpui::test]
+fn the_collection_is_switched_from_the_header(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let bank = another_collection(&f);
+    let (w, cx) = window(Some(bank), cx);
+    w.update_in(cx, |w, window, cx| w.open(f.root.clone(), window, cx));
+    cx.run_until_parked();
+    assert_eq!(title(cx), "Shop API — Butter");
+
+    // The open collection comes first, then the one before it.
+    cx.simulate_keystrokes("ctrl-shift-o");
+    cx.run_until_parked();
+    let items = labels(&a11y_tree(cx), "MenuItem");
+    let checked = labels(&a11y_tree(cx), "MenuItemCheckBox");
+    assert!(
+        [items.clone(), checked.clone()]
+            .concat()
+            .iter()
+            .any(|n| n == "Bank API"),
+        "{items:?} {checked:?}"
+    );
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert_eq!(title(cx), "Bank API — Butter");
+
+    // Shortcuts still reach the window.
+    cx.simulate_keystrokes("ctrl-shift-o down down enter");
+    cx.run_until_parked();
+    assert_eq!(title(cx), "Shop API — Butter");
+
+    // Choosing the open one changes nothing.
+    cx.simulate_keystrokes("ctrl-shift-o down enter");
+    cx.run_until_parked();
+    assert_eq!(title(cx), "Shop API — Butter");
+}
+
+#[gpui::test]
+fn switching_collections_asks_about_unsaved_edits(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let bank = another_collection(&f);
+    let (w, cx) = window(Some(bank), cx);
+    w.update_in(cx, |w, window, cx| w.open(f.root.clone(), window, cx));
+    cx.run_until_parked();
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter ctrl-l ctrl-a");
+    cx.simulate_input("https://example.com");
+    cx.run_until_parked();
+    assert_eq!(unsaved(&w, cx), 1);
+    cx.simulate_keystrokes("ctrl-shift-o down down enter");
+    cx.run_until_parked();
+    assert_eq!(title(cx), "Shop API — Butter");
+    assert_eq!(unsaved(&w, cx), 1);
 }
 
 #[gpui::test]

@@ -1186,3 +1186,81 @@ fn environment_colors() {
         );
     }
 }
+
+/// Renders the window with its collections menu open, and with the pointer
+/// over a folder, in dark and light.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn collection_switcher() {
+    let home = tempfile::tempdir().unwrap();
+    crate::paths::use_test_home(&home.path().join("home"));
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../butter-core/tests/fixtures/collections");
+    let root = home.path().join("shop");
+    crate::sidebar::ui_tests::copy_dir(&fixtures.join("shop-butter"), &root);
+    let bank = home.path().join("bank");
+    std::fs::create_dir(&bank).unwrap();
+    std::fs::write(bank.join("collection.butter"), "name = \"Bank API\"\n").unwrap();
+    let mut recent = crate::recent::Recent::load();
+    recent.add(&bank, "Bank API");
+    recent.add(&root, "Shop API");
+    recent.save().unwrap();
+
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+        crate::actions::init(cx);
+        crate::vim_mode::init(false, cx);
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for what in ["menu", "hover"] {
+            let window = cx
+                .open_window(size(px(900.0), px(420.0)), |window, cx| {
+                    let mut settings = crate::settings::Settings::default();
+                    settings.appearance = appearance;
+                    // No path: the collection used last opens.
+                    let view = cx.new(|cx| {
+                        crate::workspace::Workspace::new(settings, None, None, window, cx)
+                    });
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                })
+                .unwrap();
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| {
+                if what == "menu" {
+                    window.dispatch_action(Box::new(crate::actions::SwitchCollection), cx);
+                } else {
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position: gpui::point(px(120.0), px(155.0)),
+                            pressed_button: None,
+                            modifiers: gpui::Modifiers::none(),
+                        }),
+                        cx,
+                    );
+                }
+            })
+            .unwrap();
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(300));
+            }
+            let path = dir.join(format!("collection-{what}-{name}.png"));
+            cx.capture_screenshot(window.into())
+                .unwrap()
+                .save(&path)
+                .unwrap();
+            println!("{}", path.display());
+        }
+    }
+}

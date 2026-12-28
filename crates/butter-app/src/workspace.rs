@@ -31,8 +31,9 @@ use crate::actions::{
     SaveAsExample, SaveRequest, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs,
     ShowGitPanel, ShowHeaders, ShowHistory, ShowParams, ShowPretty, ShowRaw, ShowRequests,
     ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
-    ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
+    SwitchCollection, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
 };
+use crate::collection_switcher::{CollectionSwitcher, CollectionSwitcherEvent};
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
 use crate::env_switcher::EnvSwitcher;
@@ -61,12 +62,18 @@ const SIDEBAR_WIDTH: f32 = 260.0;
 /// How long to wait after a file changes before reading the collection
 /// again, so a `git pull` touching many files causes one reload.
 const RELOAD_DELAY: Duration = Duration::from_millis(150);
+/// How long a collection may take to open before the window says so. Most
+/// open sooner, and the start screen would only flash by.
+const OPENING_DELAY: Duration = Duration::from_millis(150);
 
 /// What the window shows.
 enum Screen {
     Start,
-    /// A collection is being read; the start screen stays up meanwhile.
-    Opening(PathBuf),
+    /// A collection is being read. The start screen shows it, once `slow`.
+    Opening {
+        path: PathBuf,
+        slow: bool,
+    },
     Collection(Box<Open>),
 }
 
@@ -80,12 +87,13 @@ struct Open {
     editor: Entity<Editor>,
     session: Entity<Session>,
     environments: Entity<EnvSwitcher>,
+    collections: Entity<CollectionSwitcher>,
     /// The Environments dialog, while open.
     env_editor: Option<(Entity<EnvEditor>, Subscription)>,
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
@@ -125,6 +133,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Opens the collection holding `open`, or else the one used last.
     pub fn new(
         settings: Settings,
         notice: Option<String>,
@@ -165,6 +174,7 @@ impl Workspace {
             focus,
             _subscriptions: vec![follow_desktop, focus_lost, vim_mode::observe(cx)],
         };
+        let open = open.or_else(|| this.recent.last().map(Path::to_owned));
         if let Some(path) = open {
             this.open(path, window, cx);
         }
@@ -228,8 +238,24 @@ impl Workspace {
     fn open_now(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open_generation += 1;
         let generation = self.open_generation;
-        self.screen = Screen::Opening(path.clone());
+        self.screen = Screen::Opening {
+            path: path.clone(),
+            slow: false,
+        };
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OPENING_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.open_generation == generation
+                    && let Screen::Opening { slow, .. } = &mut this.screen
+                {
+                    *slow = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
             let result = cx
@@ -278,6 +304,10 @@ impl Workspace {
                 });
                 let history = cx.new(|cx| HistoryList::new(session.clone(), window, cx));
                 let environments = cx.new(|cx| EnvSwitcher::new(session.clone(), cx));
+                let collections = cx.new(|cx| {
+                    let recent = self.recent.collections().to_vec();
+                    CollectionSwitcher::new(session.clone(), recent, cx)
+                });
                 let mode = self.settings.tab_mode;
                 let editor =
                     cx.new(|cx| Editor::new(Arc::clone(&collection), session.clone(), mode, cx));
@@ -288,6 +318,10 @@ impl Workspace {
                         this.on_session_event(&session, event, cx);
                     }),
                     cx.subscribe_in(&history, window, Self::on_history_event),
+                    cx.subscribe_in(&collections, window, |this, _, event, window, cx| {
+                        let CollectionSwitcherEvent::Open(path) = event;
+                        this.open(path.clone(), window, cx);
+                    }),
                 ];
                 let (watcher, reloads) = Self::watch(&collection.root, window, cx);
                 sidebar.update(cx, |sidebar, cx| {
@@ -301,6 +335,7 @@ impl Workspace {
                     editor,
                     session,
                     environments,
+                    collections,
                     env_editor: None,
                     _watcher: watcher,
                     _reloads: reloads,
@@ -1202,7 +1237,7 @@ impl Workspace {
                 name: open.collection.name.clone(),
                 format: open.collection.format,
             },
-            Screen::Start | Screen::Opening(_) => {
+            Screen::Start | Screen::Opening { .. } => {
                 let recent = self.recent.collections().first().map(|c| c.path.clone());
                 crate::import_dialog::Destination::New {
                     location: crate::new_collection::NewCollection::default_location(
@@ -1285,6 +1320,18 @@ impl Workspace {
             .set_environment(&session.collection().root, session.environment());
         if let Err(err) = self.recent.save() {
             log::warn!("can't save the recent collections: {err}");
+        }
+    }
+
+    fn on_switch_collection(
+        &mut self,
+        _: &SwitchCollection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Screen::Collection(open) = &self.screen {
+            open.collections
+                .update(cx, |switcher, cx| switcher.toggle(window, cx));
         }
     }
 
@@ -1669,7 +1716,7 @@ impl Workspace {
     fn render_start(&self, cx: &Context<Self>) -> AnyElement {
         let colors = theme::colors(cx);
         let opening = match &self.screen {
-            Screen::Opening(path) => Some(display_path(path)),
+            Screen::Opening { path, .. } => Some(display_path(path)),
             _ => None,
         };
         let recent = self.recent.collections().to_vec();
@@ -1920,42 +1967,9 @@ impl Workspace {
             .border_b_1()
             .border_color(theme.border)
             .child(ui::logo(22.0))
-            .child(
-                div()
-                    .id("collection-name")
-                    .min_w_0()
-                    .ml(px(-6.0))
-                    .px(px(6.0))
-                    .py_1()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(colors.raised))
-                    .font_semibold()
-                    .truncate()
-                    .child(collection.name.clone())
-                    .role(gpui::Role::Button)
-                    .aria_label(collection.name.clone())
-                    .aria_description("Collection settings")
-                    .tooltip(|window, cx| ui::tooltip("Collection settings").build(window, cx))
-                    .on_click(|_: &ClickEvent, window, cx| {
-                        window.dispatch_action(Box::new(CollectionSettings), cx);
-                    }),
-            )
+            .child(div().min_w_0().ml(px(-6.0)).child(open.collections.clone()))
             .child(div().flex_1())
             .child(open.environments.clone())
-            .child(
-                ui::button("open")
-                    .ghost()
-                    .icon(IconName::FolderOpen)
-                    .tooltip_with_action(
-                        "Open collection",
-                        &OpenCollection,
-                        Some(actions::WORKSPACE),
-                    )
-                    .on_click(|_: &ClickEvent, window, cx| {
-                        window.dispatch_action(Box::new(OpenCollection), cx);
-                    }),
-            )
             .child(self.appearance_button())
             .child(Self::settings_button())
             // The border takes the colour too, and is the line's other half.
@@ -2170,7 +2184,8 @@ impl Render for Workspace {
         let theme = cx.theme();
         let content = match &self.screen {
             Screen::Collection(open) => self.render_collection(open, cx),
-            Screen::Start | Screen::Opening(_) => v_flex()
+            Screen::Opening { slow: false, .. } => div().into_any_element(),
+            Screen::Start | Screen::Opening { .. } => v_flex()
                 .size_full()
                 .child(
                     h_flex()
@@ -2188,6 +2203,7 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_switch_collection))
             .on_action(cx.listener(Self::on_new_collection))
             .on_action(cx.listener(Self::on_import))
             .on_drop(cx.listener(Self::on_drop_paths))
