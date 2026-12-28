@@ -1472,7 +1472,8 @@ fn one_that_cannot_be_sent_says_why(cx: &mut TestAppContext) {
 #[gpui::test]
 fn closing_the_results_leaves_the_requests_on_their_way(cx: &mut TestAppContext) {
     let server = serve(|_| {
-        std::thread::sleep(Duration::from_millis(100));
+        // Long enough to still be on their way on a busy machine.
+        std::thread::sleep(Duration::from_millis(500));
         Some(json_reply("{}"))
     });
     let f = fixture(cx);
