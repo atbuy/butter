@@ -37,6 +37,7 @@ mod import_dialog;
 mod keymap;
 mod kv_table;
 mod language_server;
+mod layout;
 mod motion;
 mod new_collection;
 mod palette;

@@ -1827,3 +1827,47 @@ fn enter_without_a_name_keeps_the_new_collection_dialog(cx: &mut TestAppContext)
     assert!(f.dir.path().join("second-shop/collection.butter").is_file());
     assert_eq!(title(cx), "Second Shop — Butter");
 }
+
+#[gpui::test]
+fn the_sidebar_is_dragged_wider_and_stays_so(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let left = gpui::MouseButton::Left;
+    let none = gpui::Modifiers::none();
+    let width =
+        |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("sidebar").unwrap().size.width);
+    {
+        let (_w, cx) = window(Some(f.root.clone()), cx);
+        assert_eq!(width(cx), crate::layout::SIDEBAR);
+        let edge = cx.debug_bounds("sidebar-edge").unwrap().center();
+        cx.simulate_mouse_down(edge, left, none);
+        for x in [300., 350., 400.] {
+            cx.simulate_mouse_move(gpui::point(px(x), edge.y), left, none);
+        }
+        cx.simulate_mouse_up(gpui::point(px(400.), edge.y), left, none);
+        cx.run_until_parked();
+        assert_eq!(width(cx), 400.);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    // The next window has it too, until its edge is double-clicked.
+    let (_w, cx) = window(Some(f.root.clone()), cx);
+    assert_eq!(width(cx), 400.);
+    let edge = cx.debug_bounds("sidebar-edge").unwrap().center();
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: edge,
+            modifiers: none,
+            button: left,
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: edge,
+            modifiers: none,
+            button: left,
+            click_count,
+        });
+    }
+    cx.run_until_parked();
+    assert_eq!(width(cx), crate::layout::SIDEBAR);
+}

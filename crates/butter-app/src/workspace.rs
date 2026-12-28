@@ -11,11 +11,12 @@ use gpui::AppContext as _;
 use gpui::BorrowAppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    AnyElement, App, Axis, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
     Window, div, px,
 };
+use gpui_base::{InteractiveElementExt as _, resize_handle};
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
@@ -40,6 +41,7 @@ use crate::env_switcher::EnvSwitcher;
 use crate::example_view::Answered;
 use crate::flight::Target;
 use crate::history_list::{HistoryList, HistoryListEvent};
+use crate::layout::Layout;
 use crate::palette::Palette;
 use crate::paths::display_path;
 use crate::recent::Recent;
@@ -58,7 +60,11 @@ mod commands;
 
 const HEADER_HEIGHT: f32 = 46.0;
 const STATUS_HEIGHT: f32 = 28.0;
-const SIDEBAR_WIDTH: f32 = 260.0;
+/// How long the sidebar's edge rests before its place is saved.
+const LAYOUT_SAVE_DELAY: Duration = Duration::from_millis(300);
+
+/// What is dragged at the sidebar's edge.
+struct SidebarEdge;
 /// How long to wait after a file changes before reading the collection
 /// again, so a `git pull` touching many files causes one reload.
 const RELOAD_DELAY: Duration = Duration::from_millis(150);
@@ -120,6 +126,9 @@ pub struct Workspace {
     settings: Settings,
     recent: Recent,
     sidebar_open: bool,
+    layout: Layout,
+    /// Saves the layout once the dragging pauses.
+    layout_save: Option<Task<()>>,
     /// A problem to show until dismissed, such as a collection that failed
     /// to open.
     /// Counts opens, so a slow open that finishes after a newer one is ignored.
@@ -168,6 +177,8 @@ impl Workspace {
             settings,
             recent: Recent::load(),
             sidebar_open: true,
+            layout: Layout::load(),
+            layout_save: None,
             open_generation: 0,
             settings_dialog: None,
             palette: None,
@@ -1679,6 +1690,35 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Gives the sidebar this width, or its usual one.
+    fn resize_sidebar(&mut self, width: Option<f32>, window: &Window, cx: &mut Context<Self>) {
+        let within = f32::from(window.viewport_size().width);
+        if !self.layout.set_sidebar(width, within) {
+            return;
+        }
+        cx.notify();
+        self.layout_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LAYOUT_SAVE_DELAY).await;
+            this.update(cx, |this, _| {
+                if let Err(err) = this.layout.save() {
+                    log::warn!("can't save the layout: {err}");
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// The line between the sidebar and the rest, which can be dragged. A
+    /// double click gives the sidebar its usual width again.
+    fn sidebar_edge(cx: &Context<Self>) -> impl IntoElement + use<> {
+        resize_handle("sidebar-edge", Axis::Horizontal)
+            .debug_selector(|| "sidebar-edge".to_owned())
+            .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| gpui::Empty))
+            .on_double_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.resize_sidebar(None, window, cx);
+            }))
+    }
+
     fn on_cycle_appearance(
         &mut self,
         _: &CycleAppearance,
@@ -1948,7 +1988,8 @@ impl Workspace {
             .children(vim.map(|s| render_vim_status(s, cx)))
     }
 
-    fn render_collection(&self, open: &Open, cx: &Context<Self>) -> AnyElement {
+    fn render_collection(&self, open: &Open, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let sidebar_width = self.layout.sidebar(window.viewport_size().width.into());
         let collection = &open.collection;
         let theme = cx.theme();
         let colors = theme::colors(cx);
@@ -1977,9 +2018,11 @@ impl Workspace {
             .children(line.map(environment_line));
 
         let main = v_flex()
+            .relative()
             .flex_1()
             .min_w_0()
-            .child(div().flex_1().min_h_0().child(open.editor.clone()));
+            .child(div().flex_1().min_h_0().child(open.editor.clone()))
+            .when(self.sidebar_open, |main| main.child(Self::sidebar_edge(cx)));
 
         let git = open.git.as_ref().and_then(|g| g.status.as_deref());
         let status = Self::render_status_bar(collection, git, cx);
@@ -1992,13 +2035,18 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
+                    .on_drag_move(cx.listener(
+                        |this, event: &DragMoveEvent<SidebarEdge>, window, cx| {
+                            let width = event.event.position.x - event.bounds.left();
+                            this.resize_sidebar(Some(width.into()), window, cx);
+                        },
+                    ))
                     .when(self.sidebar_open, |this| {
                         this.child(
                             div()
-                                .w(px(SIDEBAR_WIDTH))
+                                .debug_selector(|| "sidebar".to_owned())
+                                .w(px(sidebar_width))
                                 .flex_none()
-                                .border_r_1()
-                                .border_color(theme.border)
                                 .map(|d| {
                                     if open.showing_history {
                                         d.child(open.history.clone())
@@ -2180,10 +2228,10 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let content = match &self.screen {
-            Screen::Collection(open) => self.render_collection(open, cx),
+            Screen::Collection(open) => self.render_collection(open, window, cx),
             Screen::Opening { slow: false, .. } => div().into_any_element(),
             Screen::Start | Screen::Opening { .. } => v_flex()
                 .size_full()

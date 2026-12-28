@@ -24,6 +24,8 @@ Change any shortcut in Settings by pressing the new keys. These are some of the 
 | `Ctrl+Shift+G`     | Open the Git panel                  |
 | `Ctrl+Shift+Enter` | Run the collection                  |
 
+Drag the sidebar's edge to make it wider or narrower, and double-click it to go back to the usual width. Butter remembers the width.
+
 Settings also has Vim keys for the editors, and lets you choose between tabs, a preview tab or no tabs.
 
 ## History
