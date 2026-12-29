@@ -431,6 +431,7 @@ fn run_on_this_thread(
         reach: Reach::Everything,
         specifications: None,
         check_tests: false,
+        before_each: None,
     };
     let mut memory = job.memory.clone();
     let started = std::time::SystemTime::now();
@@ -506,6 +507,7 @@ fn keep(job: &RunJob, ran: &Ran) -> Option<String> {
         warnings: &ran.warnings,
         scripts: Some(&ran.report),
         run: Some(&job.run_id),
+        agent: None,
     };
     match store.add(&record, &job.collection.root) {
         Ok(summary) => Some(summary.id),

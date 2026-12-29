@@ -30,7 +30,7 @@ use serde_json::Value as Json;
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::collection::{Collection, Folder, RequestEntry};
-use crate::http::{Client, Exchange, HttpRequest, Options, SendError};
+use crate::http::{Client, ErrorKind, Exchange, HttpRequest, Options, SendError};
 use crate::model::{Environment, Request};
 use crate::prepare::Reach;
 use crate::script::Limits;
@@ -406,7 +406,13 @@ pub struct Runner<'a> {
     /// Whether to look for tests that can't fail (see [`weak_tests`]): one
     /// fails the request.
     pub check_tests: bool,
+    /// Asked before each request goes, once it is prepared; an error is why
+    /// it doesn't. It may take its time.
+    pub before_each: Option<&'a BeforeEach<'a>>,
 }
+
+/// See [`Runner::before_each`].
+pub type BeforeEach<'a> = dyn Fn(&Ran) -> Result<(), String> + Sync + 'a;
 
 impl Runner<'_> {
     /// The requests each round sends.
@@ -750,6 +756,14 @@ impl Runner<'_> {
     /// Sends a prepared request. `None` when the run was cancelled
     /// meanwhile.
     async fn transmit(&self, begun: &OnItsWay) -> Option<Result<Exchange, SendError>> {
+        if let Some(ask) = self.before_each
+            && let Err(why) = ask(&begun.ran)
+        {
+            if self.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            return Some(Err(SendError::new(ErrorKind::NotAllowed, why)));
+        }
         let options = begun.ready.options(self.options);
         let sending = self.client.send(&begun.ready.prepared.request, &options);
         unless_cancelled(sending, self.cancel).await

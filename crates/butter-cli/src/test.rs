@@ -154,10 +154,8 @@ pub async fn test(args: TestArgs) -> Outcome {
         Err(message) => return usage(&message),
     };
     let items = runner::requests(&plan.collection, &plan.start, settings.only.as_deref());
-    if let Err(message) = confirm::before_sending(&plan, &args.send, &items, settings.rounds()) {
-        return usage(&message);
-    }
-    let (python, specifications) = match run::checks(&plan, &args.send) {
+    let confirmed = confirm::before_sending(&plan, &args.send, &items, settings.rounds());
+    let (python, specifications) = match confirmed.and_then(|()| run::checks(&plan, &args.send)) {
         Ok(checks) => checks,
         Err(message) => return usage(&message),
     };
@@ -199,6 +197,7 @@ pub async fn test(args: TestArgs) -> Outcome {
         reach: butter_core::prepare::Reach::Everything,
         specifications: specifications.as_ref(),
         check_tests: args.check_tests,
+        before_each: None,
     };
     let mut memory = Memory::new();
     let mut done = |ran: &Ran| {

@@ -84,6 +84,31 @@ impl Homes {
     }
 }
 
+/// What to call the agent that calls itself `name`, and `title` for people.
+pub fn agent_name(name: &str, title: Option<&str>) -> String {
+    let known = match name {
+        "claude-code" => Some(Program::ClaudeCode),
+        "opencode" => Some(Program::OpenCode),
+        name if name.starts_with("codex") => Some(Program::Codex),
+        _ => None,
+    };
+    if let Some(program) = known {
+        return program.name().to_owned();
+    }
+    // It can say anything: one short line of it is shown.
+    let said: String = title
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(name)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(40)
+        .collect();
+    match said.trim() {
+        "" => "An agent".to_owned(),
+        said => said.to_owned(),
+    }
+}
+
 /// A change to an agent's settings file, to show before it is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {

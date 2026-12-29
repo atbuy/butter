@@ -1396,7 +1396,9 @@ fn agents() {
     let dir = out_dir();
     std::fs::create_dir_all(&dir).unwrap();
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-        for what in ["page", "connect", "tab"] {
+        for what in [
+            "page", "connect", "tab", "waiting", "ask", "change", "refused",
+        ] {
             let mut workspace = None;
             let window = cx
                 .open_window(size(px(1180.0), px(900.0)), |window, cx| {
@@ -1438,6 +1440,18 @@ fn agents() {
                             s.protection_changed(cx);
                         });
                         w.show_agent_permissions(window, cx);
+                        return;
+                    }
+                    if matches!(what, "waiting" | "ask" | "change" | "refused") {
+                        w.agents_bar().update(cx, |bar, cx| {
+                            bar.pretend(what == "waiting" || what == "ask", cx);
+                            if what != "waiting" {
+                                bar.toggle(cx);
+                            }
+                            if what == "change" || what == "refused" {
+                                bar.show(usize::from(what == "refused"), cx);
+                            }
+                        });
                         return;
                     }
                     let page = crate::settings_dialog::Section::Agents;

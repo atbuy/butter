@@ -116,6 +116,7 @@ fn add(store: &Store, root: &Path, outcome: &Result<Exchange, SendError>, secret
                 warnings: &[],
                 scripts: None,
                 run: None,
+                agent: None,
             },
             root,
         )
@@ -145,6 +146,7 @@ fn many_sends_are_kept_in_one_go() {
         warnings: &[],
         scripts: None,
         run: None,
+        agent: None,
     });
     store.add_all(records, &s.root).unwrap();
     let list = store.list();
@@ -339,6 +341,7 @@ fn script_results_are_kept_with_secrets_masked() {
                 warnings: &[],
                 scripts: Some(&report),
                 run: None,
+                agent: None,
             },
             &s.root,
         )
@@ -635,6 +638,7 @@ fn add_in_run(store: &Store, root: &Path, run: Option<&str>) -> String {
                 warnings: &[],
                 scripts: None,
                 run,
+                agent: None,
             },
             root,
         )

@@ -17,6 +17,7 @@
 
 pub mod connect;
 mod hide;
+pub mod live;
 
 pub use hide::{DISTINCT, HIDDEN, Hide};
 
@@ -25,7 +26,8 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -67,6 +69,9 @@ pub struct Agents {
     /// Whether agents may use Butter at all.
     #[serde(default)]
     pub enabled: bool,
+    /// Whether the user stopped them for now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// By the collection's folder.
     #[serde(default)]
     collections: BTreeMap<PathBuf, Permissions>,
@@ -77,6 +82,7 @@ impl Default for Agents {
         Self {
             version: VERSION,
             enabled: false,
+            stopped: false,
             collections: BTreeMap::new(),
         }
     }
@@ -130,10 +136,12 @@ impl Agents {
     /// Returns why agents may do nothing at all.
     pub fn for_agent(file: &Path) -> Result<Self, Refusal> {
         let agents = Self::load(file).map_err(Refusal::Unreadable)?;
-        if agents.enabled {
-            Ok(agents)
-        } else {
+        if !agents.enabled {
             Err(Refusal::TurnedOff)
+        } else if agents.stopped {
+            Err(Refusal::Stopped)
+        } else {
+            Ok(agents)
         }
     }
 
@@ -406,6 +414,13 @@ impl Connection {
     }
 }
 
+const CHANGE: &str = "The user can change this in Butter, in the collection's Agents settings.";
+
+/// A refusal's text without what it says to the agent, to show to the user.
+pub fn reason(refusal: &str) -> &str {
+    refusal.trim_end().trim_end_matches(CHANGE).trim_end()
+}
+
 /// Why an agent may not do something, worded for the agent: what isn't
 /// allowed, and that the user is the one to change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,12 +429,16 @@ pub enum Refusal {
     Unreadable(String),
     /// Agents are turned off.
     TurnedOff,
+    /// The user stopped agents for now.
+    Stopped,
     /// The environment, or sending without one, isn't allowed.
     Environment(Option<String>),
     /// The environment is protected with a password.
     Protected(String),
-    /// The user wants to be asked, which only the app can do.
+    /// The user wants to be asked first, and wasn't.
     Asks(Option<String>),
+    /// The user was asked, or couldn't be, and it wasn't a yes.
+    NotAllowed(Option<String>, live::Answer),
     Method {
         method: String,
         environment: Option<String>,
@@ -438,8 +457,6 @@ pub enum Refusal {
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        const CHANGE: &str =
-            "The user can change this in Butter, in the collection's Agents settings.";
         let with = |environment: &Option<String>| match environment {
             Some(name) => format!("with the environment `{name}`"),
             None => "without an environment".to_owned(),
@@ -452,6 +469,9 @@ impl fmt::Display for Refusal {
             Refusal::TurnedOff => f.write_str(
                 "AI agents are turned off in Butter. The user can turn them on in Butter's settings.",
             ),
+            Refusal::Stopped => f.write_str(
+                "the user stopped agents in Butter. They can let them continue there.",
+            ),
             Refusal::Environment(environment) => {
                 write!(f, "agents may not send {}. {CHANGE}", with(environment))
             }
@@ -461,9 +481,26 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Asks(environment) => write!(
                 f,
-                "the user wants to be asked before agents send {}, and can't be asked here. {CHANGE}",
+                "the user wants to be asked before agents send {}, and wasn't. {CHANGE}",
                 with(environment)
             ),
+            Refusal::NotAllowed(environment, answer) => match answer {
+                live::Answer::Late => write!(
+                    f,
+                    "the user was asked in Butter and didn't answer in time. Ask them to look \
+                     there before you try again."
+                ),
+                live::Answer::NotOpen => write!(
+                    f,
+                    "the user wants to be asked before agents send {}, and Butter isn't open with \
+                     this collection. Ask them to open it before you try again.",
+                    with(environment)
+                ),
+                live::Answer::Stopped => f.write_str("it was cancelled before the user answered."),
+                live::Answer::No | live::Answer::Yes => {
+                    f.write_str("the user was asked, and didn't allow this request.")
+                }
+            },
             Refusal::Method {
                 method,
                 environment,
@@ -502,12 +539,16 @@ pub struct Grant {
     root: PathBuf,
     environment: Option<String>,
     protection: Protection,
+    /// Whether the user said yes to the request about to go.
+    allowed: Arc<AtomicBool>,
 }
 
 impl Grant {
     /// Asks the permissions in `file` whether agents may send with
     /// `environment` in the collection at `root`. `protection` is the
     /// collection's: a protected environment is refused, unlocked or not.
+    ///
+    /// When the user wants to be asked, nothing goes until [`Self::allow`].
     ///
     /// # Errors
     ///
@@ -523,6 +564,7 @@ impl Grant {
             root: root.to_path_buf(),
             environment: environment.map(str::to_owned),
             protection: protection.clone(),
+            allowed: Arc::default(),
         };
         grant.permissions()?;
         Ok(grant)
@@ -544,8 +586,7 @@ impl Grant {
         let rule = permissions.rule(self.environment.as_deref());
         match rule.access {
             Access::Off => Err(Refusal::Environment(self.environment.clone())),
-            Access::Ask => Err(Refusal::Asks(self.environment.clone())),
-            Access::Read | Access::Allow => Ok((permissions, rule)),
+            Access::Read | Access::Ask | Access::Allow => Ok((permissions, rule)),
         }
     }
 
@@ -561,6 +602,33 @@ impl Grant {
         Ok(Reach::Collection {
             dotenv: permissions.dotenv,
         })
+    }
+
+    /// Whether the user wants to be asked about the request to `address`
+    /// before it goes. What was allowed before counts no more.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it wouldn't go even then, as far as that is known.
+    pub fn asks(&self, address: &str) -> Result<bool, Refusal> {
+        self.allowed.store(false, Ordering::SeqCst);
+        let (_, rule) = self.permissions()?;
+        if rule.access != Access::Ask {
+            return Ok(false);
+        }
+        // One that isn't an address fails by itself.
+        if let Ok(url) = Url::parse(address)
+            && let (Some(name), Some(port)) = (url.host_str(), url.port_or_known_default())
+        {
+            self.check_host(&rule, format!("{name}:{port}"))?;
+        }
+        Ok(true)
+    }
+
+    /// The user said yes to the next request. That holds for where its
+    /// answers lead too, among the hosts of the environment.
+    pub fn allow(&self) {
+        self.allowed.store(true, Ordering::SeqCst);
     }
 
     /// `base` with the approved proxy and certificates, sending only what is
@@ -590,6 +658,9 @@ impl Grant {
         let (permissions, rule) = self.permissions()?;
         if rule.access == Access::Read {
             self.check_reads(leaving)?;
+        }
+        if rule.access == Access::Ask && !self.allowed.load(Ordering::SeqCst) {
+            return Err(Refusal::Asks(self.environment.clone()));
         }
         let url = leaving.url;
         let port = url.port_or_known_default().unwrap_or_default();

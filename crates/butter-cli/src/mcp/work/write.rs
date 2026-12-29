@@ -124,8 +124,16 @@ enum Placement {
     Query,
 }
 
+/// What was done, to which request, and its files before.
+type Written = (Changed, PathBuf, Before);
+
 impl Butter {
-    pub(super) fn write_request(&self, agents: &Agents, asked: &WriteRequest) -> Answer {
+    pub(super) fn write_request(
+        &self,
+        agents: &Agents,
+        asked: &WriteRequest,
+        call: &Call,
+    ) -> Answer {
         let collection = self.collection(asked.collection.as_deref())?;
         let permissions = agents.permissions(&collection.root);
         match permissions.files {
@@ -153,11 +161,16 @@ impl Butter {
                     .to_owned(),
             ),
         };
-        let (what, path) = done.map_err(|why| hide.text(&format!("Not saved: {why}")))?;
+        let (what, path, before) = done.map_err(|why| hide.text(&format!("Not saved: {why}")))?;
         let collection =
             Collection::open(&collection.root).map_err(|err| format!("Saved, but {err}"))?;
         let (_, entry) = find(&collection, &slashes(&path))?;
+        self.changed(&collection.root, entry, what, before, call);
         let request = &entry.request;
+        let what = match what {
+            Changed::Created => "Created",
+            _ => "Saved",
+        };
         let mut out = format!(
             "{what} {}: {} {}\n",
             slashes(&path),
@@ -181,7 +194,7 @@ fn edit(
     request: &str,
     asked: &WriteRequest,
     writer: &Writer<'_>,
-) -> Result<(&'static str, PathBuf), String> {
+) -> Result<Written, String> {
     let (_, entry) = find(collection, request)?;
     if asked.folder.is_some() {
         return Err("a request can't be moved here: leave out `folder`.".to_owned());
@@ -199,8 +212,9 @@ fn edit(
     if wanted == current {
         return Err("nothing would change.".to_owned());
     }
+    let before = Before::of(&collection.root, &entry.path);
     file.save_request(&wanted).map_err(|err| err.to_string())?;
-    Ok(("Saved", entry.path.clone()))
+    Ok((Changed::Request, entry.path.clone(), before))
 }
 
 fn create(
@@ -208,13 +222,17 @@ fn create(
     name: &str,
     asked: &WriteRequest,
     writer: &Writer<'_>,
-) -> Result<(&'static str, PathBuf), String> {
+) -> Result<Written, String> {
     if asked.version.is_some() {
         return Err("a new request has no `version`: leave it out.".to_owned());
     }
     if asked.url.is_none() {
         return Err("a new request needs a `url`.".to_owned());
     }
+    let created = |path: PathBuf| {
+        let before = Before::of(&collection.root, &path).none();
+        (Changed::Created, path, before)
+    };
     let new = Request {
         name: name.trim().to_owned(),
         method: Some(Method::Get),
@@ -242,7 +260,7 @@ fn create(
         let path = collection
             .add_request(&dir, &wanted)
             .map_err(|err| err.to_string())?;
-        return Ok(("Created", path));
+        return Ok(created(path));
     }
 
     let mut made: Option<PathBuf> = None;
@@ -267,7 +285,7 @@ fn create(
         // Made just now, and only for this request.
         let _ = fs::remove_dir_all(collection.root.join(made));
     }
-    Ok(("Created", added?))
+    Ok(created(added?))
 }
 
 /// The folder that is there, and the names of those to make inside it.

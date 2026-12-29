@@ -394,6 +394,8 @@ impl AgentsView {
             .choice(Access::Off, "Off")
             .choice(Access::Read, "Read")
             .tip("GET, HEAD and OPTIONS")
+            .choice(Access::Ask, "Ask")
+            .tip("Ask me before each request")
             .choice(Access::Allow, "Allow")
             .strong()
             .on_pick(move |access, _, cx| {

@@ -108,6 +108,11 @@ impl Shop {
             dir.path().join("state/agents.json"),
             dir.path().canonicalize().unwrap(),
         );
+        let butter = Butter {
+            // Never the user's own.
+            settings: Some(dir.path().join("settings.json")),
+            ..butter
+        };
         let shop = Self {
             dir,
             butter,
@@ -197,6 +202,8 @@ impl Shop {
         let call = Call {
             cancel: Arc::default(),
             progress: Box::new(|_, _| {}),
+            waiting: Box::new(|| {}),
+            agent: "Claude Code".into(),
         };
         self.butter.call(tool, arguments, &call)
     }
@@ -446,6 +453,8 @@ fn a_cancelled_call_sends_nothing_more() {
     let call = Call {
         cancel: Arc::new(AtomicBool::new(true)),
         progress: Box::new(|_, _| {}),
+        waiting: Box::new(|| {}),
+        agent: "Claude Code".into(),
     };
     let Value::Object(arguments) = json!({"request": "2-me.butter", "environment": "local"}) else {
         unreachable!()
@@ -1170,4 +1179,254 @@ fn tests_that_cannot_fail_are_found() {
             .unwrap_err(),
         &["Not checked"],
     );
+}
+
+impl Shop {
+    fn live(&self) -> Live {
+        Live::new(&self.butter.file, &self.root())
+    }
+
+    fn history(&self) -> Vec<history::Summary> {
+        let base = self.dir.path().join("state/history");
+        Store::for_collection(&base, &self.root(), history::Limits::default()).list()
+    }
+
+    /// Calls a tool, answering every question with `answer`.
+    fn answering(
+        &self,
+        answer: impl Fn(&live::Ask) -> bool + Sync,
+        call: impl FnOnce() -> Answer,
+    ) -> (Answer, Vec<live::Ask>) {
+        let live = self.live();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let user = scope.spawn(|| {
+                let mut asked = Vec::new();
+                while !done.load(Ordering::Relaxed) {
+                    for ask in live.asks() {
+                        live.answer(&ask.id, answer(&ask)).unwrap();
+                        asked.push(ask);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                asked
+            });
+            let said = call();
+            done.store(true, Ordering::Relaxed);
+            (said, user.join().unwrap())
+        })
+    }
+}
+
+#[test]
+fn the_user_is_asked_before_each_request() {
+    let shop = Shop::new();
+    shop.permit(|p| p.set_rule(Some("staging"), shop.rule(Access::Ask)));
+    has(
+        &shop.call("list_environments", json!({})).unwrap(),
+        &["staging\n  allowed  every method, and the user is asked"],
+    );
+    // Without the app nobody can be asked.
+    let why = shop.send("1-login", "staging").unwrap_err();
+    has(
+        &why,
+        &["Butter isn't open with this collection", "Tell the user"],
+    );
+    assert_eq!(shop.asked(), 0);
+
+    let _open = shop.live().open().unwrap();
+    let (said, asked) = shop.answering(|_| true, || shop.send("3-key", "staging"));
+    has(&said.unwrap(), &["200 OK"]);
+    assert_eq!(shop.asked(), 1);
+    let ask = &asked[0];
+    assert_eq!(
+        (ask.agent.as_str(), ask.item.name.as_str(), ask.url.as_str()),
+        (
+            "Claude Code",
+            "3-key",
+            format!("http://{}/echo", shop.host).as_str()
+        )
+    );
+    // The user is shown what the agent may see, as this is kept in a file.
+    assert_eq!(
+        ask.headers,
+        [("Authorization".to_owned(), HIDDEN.to_owned())]
+    );
+
+    let (said, _) = shop.answering(|_| false, || shop.send("3-key", "staging"));
+    has(
+        &said.unwrap_err(),
+        &["didn't allow this request", "Tell the user"],
+    );
+    assert_eq!(shop.asked(), 1);
+
+    // It isn't about a host that isn't open anyway, nor another environment.
+    shop.write(
+        "5-far.butter",
+        "name = \"far\"\nmethod = \"GET\"\nurl = \"http://127.0.0.2:9/\"\n",
+    );
+    let (said, asked) = shop.answering(|_| true, || shop.send("5-far", "staging"));
+    has(&said.unwrap_err(), &["may not send to `127.0.0.2:9`"]);
+    assert_eq!(asked, []);
+    let (_, asked) = shop.answering(|_| true, || shop.send("1-login", "local"));
+    assert_eq!(asked, []);
+}
+
+#[test]
+fn a_yes_is_for_one_request_and_a_no_ends_the_run() {
+    let shop = Shop::new();
+    shop.permit(|p| p.set_rule(Some("local"), shop.rule(Access::Ask)));
+    let _open = shop.live().open().unwrap();
+    let run = || shop.call("run_tests", json!({"environment": "local"}));
+    let (said, asked) = shop.answering(|_| true, run);
+    has(&said.unwrap(), &["3 of 3 passed"]);
+    assert_eq!(asked.len(), 3);
+    // A token from the run isn't shown either.
+    assert_eq!(asked[1].headers[0].1, HIDDEN);
+
+    let before = shop.asked();
+    let (said, asked) = shop.answering(|ask| ask.item.name != "2-me", run);
+    has(
+        &said.unwrap(),
+        &["The run stopped at the request the user didn't allow"],
+    );
+    assert_eq!((asked.len(), shop.asked()), (2, before + 1));
+
+    // Where an answer leads is no new question, and still held to the hosts.
+    shop.request("4-away", "GET", "/away", "");
+    let (said, asked) = shop.answering(|_| true, || shop.send("4-away", "local"));
+    has(&said.unwrap_err(), &["may not send to `127.0.0.2:9`"]);
+    assert_eq!(asked.len(), 1);
+}
+
+#[test]
+fn no_answer_and_stopping_send_nothing() {
+    let mut shop = Shop::new();
+    shop.permit(|p| p.set_rule(Some("local"), shop.rule(Access::Ask)));
+    let _open = shop.live().open().unwrap();
+    shop.butter.patience = Duration::from_millis(80);
+    has(
+        &shop.send("1-login", "local").unwrap_err(),
+        &["didn't answer in time"],
+    );
+    // Stopped in the app while it asks.
+    shop.butter.patience = Duration::from_secs(20);
+    let started = Instant::now();
+    let halt = |on| Agents::change(&shop.butter.file, |agents| agents.stopped = on).unwrap();
+    let said = std::thread::scope(|scope| {
+        let asking = scope.spawn(|| shop.send("1-login", "local"));
+        while shop.live().asks().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        halt(true);
+        asking.join().unwrap()
+    });
+    has(&said.unwrap_err(), &["the user stopped agents"]);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(shop.live().asks(), []);
+    has(
+        &shop.call("list_requests", json!({})).unwrap_err(),
+        &["the user stopped agents"],
+    );
+    halt(false);
+    shop.call("list_requests", json!({})).unwrap();
+    assert_eq!(shop.asked(), 0);
+}
+
+#[test]
+fn the_app_is_told_what_agents_do() {
+    let shop = Shop::new();
+    shop.write(
+        "3-key.test.js",
+        "test('a', () => { expect(res.status).to.equal(200); });\ntest('b', () => { expect(res.status).to.equal(1); });\n",
+    );
+    shop.send("3-key", "local").unwrap();
+    shop.request("4-away", "GET", "/away", "");
+    shop.send("4-away", "local").unwrap_err();
+    shop.permit(|p| {
+        p.files = FileChanges::Everything;
+        p.set_rule(Some("staging"), shop.rule(Access::Off));
+    });
+    shop.send("3-key", "staging").unwrap_err();
+    shop.call(
+        "set_tests",
+        json!({"request": "3-key", "version": shop.version("3-key"), "tests": "test('c', () => { expect(res.status).to.equal(200); });"}),
+    )
+    .unwrap();
+    shop.call(
+        "write_request",
+        json!({"name": "New one", "url": "{{base}}/new"}),
+    )
+    .unwrap();
+
+    let live = shop.live();
+    let all = live.activity();
+    assert!(all.iter().all(|a| a.agent == "Claude Code"));
+    let history = shop.history();
+    assert_eq!(history.len(), 2);
+    assert!(
+        history
+            .iter()
+            .all(|s| s.agent.as_deref() == Some("Claude Code"))
+    );
+    let dids: Vec<&Did> = all.iter().map(|a| &a.did).collect();
+    let [
+        Did::Changed {
+            what: Changed::Created,
+            files: made,
+            ..
+        },
+        Did::Changed {
+            what: Changed::Tests,
+            files,
+            ..
+        },
+        Did::Refused {
+            why: off,
+            answer: None,
+            ..
+        },
+        Did::Refused { why: away, .. },
+        Did::Sent {
+            status: Some(200),
+            passed: 1,
+            checks: 2,
+            entry: Some(entry),
+            ..
+        },
+    ] = dids[..]
+    else {
+        panic!("{all:#?}")
+    };
+    assert_eq!(entry, &history[1].id);
+    assert_eq!(off, "agents may not send with the environment `staging`.");
+    has(away, &["127.0.0.2:9"]);
+    lacks(away, &["The user can change this"]);
+    assert_eq!((made.len(), &made[0].before), (1, &None));
+    assert_eq!(files[0].path, "3-key.test.js");
+    // Both are undone from the app.
+    live.undo(&all[1].id, &shop.root()).unwrap();
+    has(&shop.read("3-key.test.js"), &["test('b'"]);
+    live.undo(&all[0].id, &shop.root()).unwrap();
+    assert!(!shop.root().join(&made[0].path).exists());
+    // No secret is on the disk.
+    let kept = fs::read_to_string(live.dir().join("activity.jsonl")).unwrap();
+    lacks(&kept, &["s3cret"]);
+    let base = shop.dir.path().join("state/history");
+    let store = Store::for_collection(&base, &shop.root(), history::Limits::default());
+    let entry = store.load(entry).unwrap();
+    lacks(&serde_json::to_string(&entry).unwrap(), &["s3cret"]);
+
+    // Without a history the app still shows that it was sent.
+    fs::write(
+        shop.dir.path().join("settings.json"),
+        r#"{"keepHistory": false}"#,
+    )
+    .unwrap();
+    shop.send("1-login", "local").unwrap();
+    assert_eq!(shop.history().len(), 2);
+    assert!(matches!(
+        live.activity()[0].did,
+        Did::Sent { entry: None, .. }
+    ));
 }

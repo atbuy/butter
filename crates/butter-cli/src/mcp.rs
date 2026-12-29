@@ -14,7 +14,9 @@ use std::io::IsTerminal as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use butter_core::agent::connect::agent_name;
 use butter_core::agent::{Agents, Refusal};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -33,7 +35,8 @@ pub fn serve(dir: &Path) -> Outcome {
     let started = butter_core::agent::file()
         .ok_or_else(|| "there is no home folder to read the permissions from".to_owned())
         .and_then(|file| match Agents::for_agent(&file) {
-            Ok(_) => Ok(file),
+            // They can be let go on while the agent runs.
+            Ok(_) | Err(Refusal::Stopped) => Ok(file),
             Err(Refusal::TurnedOff) => Err("AI agents are turned off.\n       \
                  Turn them on in Butter: Settings, Agents."
                 .to_owned()),
@@ -83,6 +86,17 @@ pub fn serve(dir: &Path) -> Outcome {
     }
 }
 
+/// How often a call looks at whether agents may go on.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// What a call has to say while it works.
+enum Told {
+    /// So many requests of so many are done.
+    Done(f64, f64),
+    /// The user is being asked.
+    Waiting,
+}
+
 struct Server {
     butter: Arc<Butter>,
 }
@@ -125,11 +139,20 @@ impl ServerHandler for Server {
         let cancel = Arc::new(AtomicBool::new(false));
         let _stop = StopOnDrop(cancel.clone());
         let (tell, mut told) = mpsc::unbounded_channel();
+        let waiting = tell.clone();
+        let client = context.client_info();
         let call = Call {
-            cancel,
+            cancel: cancel.clone(),
             progress: Box::new(move |done, total| {
-                let _ = tell.send((done, total));
+                let _ = tell.send(Told::Done(done, total));
             }),
+            waiting: Box::new(move || {
+                let _ = waiting.send(Told::Waiting);
+            }),
+            agent: client.map_or_else(
+                || agent_name("", None),
+                |client| agent_name(&client.name, client.title.as_deref()),
+            ),
         };
         let butter = self.butter.clone();
         // Scripts block, and so does the keyring.
@@ -138,17 +161,36 @@ impl ServerHandler for Server {
             butter.call(&request.name, arguments, &call)
         });
         let token = context.meta.get_progress_token();
+        let mut look = tokio::time::interval(LOOK_EVERY);
+        let mut so_far = 0.0;
         let answer = loop {
             tokio::select! {
-                Some((done, total)) = told.recv() => {
+                Some(told) = told.recv() => {
                     // An agent that asked to hear of it waits longer.
                     if let Some(token) = &token {
-                        let progress = ProgressNotificationParam::new(token.clone(), done)
-                            .with_total(total);
+                        let progress = |done| ProgressNotificationParam::new(token.clone(), done);
+                        let progress = match told {
+                            Told::Done(done, total) => {
+                                so_far = done;
+                                progress(done).with_total(total)
+                            }
+                            Told::Waiting => {
+                                // It has to grow each time.
+                                so_far += 0.01;
+                                progress(so_far)
+                                    .with_message("Waiting for the user's answer in Butter")
+                            }
+                        };
                         let _ = context.peer.notify_progress(progress).await;
                     }
                 }
                 answer = &mut work => break answer,
+                // Stopping agents in the app stops what they are doing.
+                _ = look.tick() => {
+                    if !self.butter.goes_on() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
                 () = context.ct.cancelled() => {
                     return Err(ErrorData::internal_error("cancelled", None));
                 }

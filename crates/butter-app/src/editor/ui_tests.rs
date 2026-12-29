@@ -279,6 +279,7 @@ fn changes_on_disk_show_unless_there_are_edits(cx: &mut TestAppContext) {
                 | super::TabView::Git(_)
                 | super::TabView::GitPanel(_)
                 | super::TabView::Runner(_)
+                | super::TabView::Agent(_)
                 | super::TabView::Together(_) => unreachable!(),
             })
             .collect();

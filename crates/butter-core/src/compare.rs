@@ -328,7 +328,7 @@ fn lines(left: &str, right: &str) -> Comparison {
     out
 }
 
-fn hash_of<T: Hash + ?Sized>(value: &T) -> u64 {
+pub(crate) fn hash_of<T: Hash + ?Sized>(value: &T) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     hasher.finish()
@@ -336,14 +336,14 @@ fn hash_of<T: Hash + ?Sized>(value: &T) -> u64 {
 
 /// What to do to go from one list to another.
 #[derive(Debug, PartialEq, Eq)]
-enum Step {
+pub(crate) enum Step {
     Same(usize, usize),
     /// The items in the first range became those in the second.
     Changed(Range<usize>, Range<usize>),
 }
 
 /// The steps from `left` to `right`, in order.
-fn steps(left: &[u64], right: &[u64]) -> Vec<Step> {
+pub(crate) fn steps(left: &[u64], right: &[u64]) -> Vec<Step> {
     let mut out = Vec::new();
     let (mut l, mut r) = (0, 0);
     let end = (left.len(), right.len());

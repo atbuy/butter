@@ -13,7 +13,7 @@ use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
 };
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use jiff::Zoned;
 
 use crate::engine::Sent;
@@ -109,6 +109,11 @@ impl HistoryView {
         PathBuf::from(&self.summary.path)
     }
 
+    /// The AI agent that sent it.
+    pub fn agent(&self) -> Option<&str> {
+        self.summary.agent.as_deref()
+    }
+
     #[cfg(test)]
     pub fn response(&self) -> Entity<ResponsePanel> {
         self.response.clone()
@@ -167,6 +172,15 @@ impl HistoryView {
                     .text_sm()
                     .child(div().min_w_0().truncate().child(self.summary.url.clone())),
             )
+            .children(self.agent().map(|agent| {
+                h_flex()
+                    .flex_none()
+                    .px_1()
+                    .gap(px(6.0))
+                    .text_size(px(12.5))
+                    .child(Icon::empty().path("icons/bot.svg").xsmall())
+                    .child(agent.to_owned())
+            }))
             .child(
                 div()
                     .flex_none()

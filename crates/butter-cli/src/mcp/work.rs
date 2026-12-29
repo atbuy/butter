@@ -3,6 +3,7 @@
 //! The permissions are read again for every call. Nothing is answered that
 //! hasn't been through [`Hide`].
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs;
@@ -12,9 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use butter_core::agent::{Access, Agents, FileChanges, Grant, HIDDEN, Hide, Permissions, Refusal};
+use butter_core::agent::live::{self, Before, Changed, Did, Item, Live};
+use butter_core::agent::{
+    self, Access, Agents, FileChanges, Grant, HIDDEN, Hide, Permissions, Refusal,
+};
 use butter_core::assertions;
 use butter_core::collection::{Collection, Folder, Format, Node, RequestEntry, RequestFile};
+use butter_core::history::{self, Record, Store};
 use butter_core::http::{Client, ErrorKind, Hop, Options, Response, SendError, format_duration};
 use butter_core::model::{Auth, Body, Environment, KeyValue, PartValue, Request};
 use butter_core::protect::Protection;
@@ -37,6 +42,11 @@ use crate::report::phase_name;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// A run starts no more requests after this long.
 const RUN_FOR: Duration = Duration::from_secs(25);
+/// The same when the user is asked about each request: another question
+/// has to fit in before agents stop waiting.
+const RUN_FOR_ASKING: Duration = Duration::from_secs(5);
+/// How often an agent is told that the user hasn't answered yet.
+const STILL_WAITING: Duration = Duration::from_secs(5);
 /// The most of a body shown, in characters.
 const BODY: usize = 20_000;
 /// The same, for each request that failed in a run.
@@ -68,7 +78,11 @@ pub struct Call {
     /// Set when the agent cancels it.
     pub cancel: Arc<AtomicBool>,
     /// Told how many requests of a run are done, and of how many.
-    pub progress: Box<dyn Fn(f64, f64) + Send>,
+    pub progress: Box<dyn Fn(f64, f64) + Send + Sync>,
+    /// Told now and then while the user is asked.
+    pub waiting: Box<dyn Fn() + Send + Sync>,
+    /// What to call the agent.
+    pub agent: String,
 }
 
 /// What a tool answers; an error is worded for the agent.
@@ -82,7 +96,11 @@ pub struct Butter {
     file: PathBuf,
     /// Where collections are looked for.
     dir: PathBuf,
+    /// The app's settings, which say whether sent requests are kept.
+    settings: Option<PathBuf>,
     run_for: Duration,
+    /// How long the user has to answer.
+    patience: Duration,
     /// What scripts set, for each collection and environment apart: a token
     /// from one environment never goes to another.
     memories: Mutex<Memories>,
@@ -195,7 +213,10 @@ impl Butter {
         Self {
             file,
             dir,
+            settings: butter_core::python::defaults_file()
+                .map(|file| file.with_file_name("settings.json")),
             run_for: RUN_FOR,
+            patience: live::PATIENCE,
             memories: Mutex::default(),
             last: Mutex::default(),
             writing: Mutex::default(),
@@ -216,9 +237,9 @@ impl Butter {
             "check_response" => self.check_response(&read(arguments)?),
             "check_tests" => self.check_tests(&agents, &read(arguments)?, call),
             "list_untested" => self.list_untested(&agents, &read(arguments)?),
-            "write_request" => self.write_request(&agents, &read(arguments)?),
+            "write_request" => self.write_request(&agents, &read(arguments)?, call),
             "test_guide" => Ok(tools::TEST_GUIDE.to_owned()),
-            "set_tests" => self.set_tests(&agents, &read(arguments)?),
+            "set_tests" => self.set_tests(&agents, &read(arguments)?, call),
             _ => Err(format!("There is no tool named `{name}`.")),
         }
     }
@@ -398,6 +419,7 @@ impl Butter {
             let rule = permissions.rule(environment.map(|e| e.name.as_str()));
             let access = match rule.access {
                 Access::Read => "GET, HEAD and OPTIONS only",
+                Access::Ask => "every method, and the user is asked about each request",
                 _ => "every method",
             };
             let hosts = if rule.hosts.is_empty() {
@@ -739,7 +761,16 @@ impl Butter {
         let environment = environment.map(known).transpose()?;
         let name = environment.map(|e| e.name.as_str());
         let protection = Protection::new(root);
-        let refuse = |why: Refusal| format!("Not sent: {}{}", refused(&why), choices());
+        let live = Live::new(&self.file, root);
+        let refuse = |why: Refusal| {
+            let did = Did::Refused {
+                environment: name.map(str::to_owned),
+                why: agent::reason(&why.to_string()).to_owned(),
+                answer: None,
+            };
+            note(&live, call, item_at(collection, start), did);
+            format!("Not sent: {}{}", refused(&why), choices())
+        };
         let grant = Grant::new(&self.file, root, &protection, name).map_err(refuse)?;
         let reach = grant.reach().map_err(refuse)?;
         let open = || open_secrets(root, &protection);
@@ -770,13 +801,9 @@ impl Butter {
             reach,
             specifications: None,
             check_tests: false,
+            before_each: None,
         };
-        let names: Vec<String> = runner
-            .requests()
-            .iter()
-            .map(|(_, entry)| entry.request.name.clone())
-            .collect();
-        let mut sent = Sent {
+        let sent = Sent {
             environment: name.unwrap_or("none").to_owned(),
             hide,
             ran: Vec::new(),
@@ -784,6 +811,57 @@ impl Butter {
             warnings,
             totals: runner::Totals::default(),
             next: None,
+            said_no: false,
+        };
+        let job = Job {
+            collection,
+            environment: name,
+            live: &live,
+            grant: &grant,
+            call,
+            run_for: if permissions.rule(name).access == Access::Ask {
+                self.run_for.min(RUN_FOR_ASKING)
+            } else {
+                self.run_for
+            },
+        };
+        self.go(&job, &runner, sent, &mut memory)
+    }
+
+    /// Runs what was prepared, telling the agent and the app as it goes.
+    fn go(
+        &self,
+        job: &Job<'_>,
+        runner: &Runner<'_>,
+        mut sent: Sent,
+        memory: &mut Memory,
+    ) -> Result<Sent, String> {
+        let Job {
+            collection, call, ..
+        } = *job;
+        let names: Vec<String> = runner
+            .requests()
+            .iter()
+            .map(|(_, entry)| entry.request.name.clone())
+            .collect();
+        // What is hidden so far, for the user to be shown too.
+        let shown = Mutex::new(sent.hide.clone());
+        let answer = Mutex::new(None);
+        let before_each = |ran: &Ran| {
+            let mut hide = lock(&shown).clone();
+            learn(&mut hide, ran);
+            let said = self.ask(job, ran, &hide)?;
+            *lock(&answer) = said;
+            match said {
+                None | Some(live::Answer::Yes) => Ok(()),
+                Some(no) => {
+                    Err(Refusal::NotAllowed(job.environment.map(str::to_owned), no).to_string())
+                }
+            }
+        };
+        let runner = Runner {
+            before_each: Some(&before_each),
+            ..*runner
         };
         let specifications = Specifications::of(collection);
         sent.warnings
@@ -794,15 +872,21 @@ impl Butter {
             .enable_all()
             .build()
             .map_err(|err| format!("Not sent: {err}"))?;
-        sent.totals = runtime.block_on(runner.run(&mut memory, |event| match event {
+        sent.totals = runtime.block_on(runner.run(memory, |event| match event {
             Event::Sending { .. } => {}
             Event::Warning(warning) => sent.warnings.push(warning),
             Event::Done(mut ran) => {
                 learn(&mut sent.hide, &ran);
+                lock(&shown).clone_from(&sent.hide);
+                let answer = lock(&answer).take();
+                self.record(job, &ran, &sent.hide, answer);
                 self.compare(collection, &specifications, &ran, &mut sent);
                 #[allow(clippy::cast_precision_loss, reason = "counts of requests")]
                 (call.progress)((sent.ran.len() + 1) as f64, names.len() as f64);
-                if started.elapsed() >= self.run_for {
+                if answer.is_some_and(|said| said != live::Answer::Yes) {
+                    sent.said_no = names.len() > 1;
+                    call.cancel.store(true, Ordering::Relaxed);
+                } else if started.elapsed() >= job.run_for {
                     let chosen = ran.report.control.next_request.as_ref();
                     next = chosen
                         .and_then(|chosen| names.iter().position(|n| n == chosen))
@@ -823,7 +907,165 @@ impl Butter {
                 .filter(|value| value.len() >= butter_core::agent::DISTINCT)
                 .map(str::to_owned),
         );
+        if let Err(why) = Agents::for_agent(&self.file) {
+            return Err(format!(
+                "Stopped after {}; one on its way may have arrived. {}",
+                count(sent.ran.len(), "request", "requests"),
+                refused(&why)
+            ));
+        }
         Ok(sent)
+    }
+
+    /// Asks the user about a request, when they want to be asked.
+    fn ask(&self, job: &Job<'_>, ran: &Ran, hide: &Hide) -> Result<Option<live::Answer>, String> {
+        let Job {
+            live, grant, call, ..
+        } = *job;
+        let Some(request) = &ran.request else {
+            return Ok(None);
+        };
+        if !grant.asks(&request.url).map_err(|why| why.to_string())? {
+            return Ok(None);
+        }
+        let mut hide = hide.clone();
+        hide.learn_headers(&request.headers);
+        hide.learn_body(&request.body);
+        let text = match std::str::from_utf8(&request.body) {
+            Ok(text) => cut(&hide.body(text), BODY),
+            Err(_) => format!("{} bytes of binary data", request.body.len()),
+        };
+        let ask = live::Ask {
+            id: String::new(),
+            until: 0,
+            agent: call.agent.clone(),
+            item: item_of(ran, &hide),
+            environment: job.environment.map(str::to_owned),
+            url: hide.text(&request.url),
+            headers: request
+                .headers
+                .iter()
+                .map(|(name, value)| (name.clone(), hide.value_of(name, value)))
+                .collect(),
+            body: text,
+        };
+        let told = Cell::new(Instant::now());
+        (call.waiting)();
+        let answer = live
+            .ask(ask, self.patience, || {
+                if told.get().elapsed() >= STILL_WAITING {
+                    told.set(Instant::now());
+                    (call.waiting)();
+                }
+                call.cancel.load(Ordering::Relaxed) || Agents::for_agent(&self.file).is_err()
+            })
+            .map_err(|err| format!("the user can't be asked: {err}."))?;
+        match answer {
+            live::Answer::Yes => grant.allow(),
+            live::Answer::Stopped => call.cancel.store(true, Ordering::Relaxed),
+            _ => {}
+        }
+        Ok(Some(answer))
+    }
+
+    /// Tells the app what came of a request, and keeps it in the history.
+    fn record(&self, job: &Job<'_>, ran: &Ran, hide: &Hide, answer: Option<live::Answer>) {
+        let environment = job.environment.map(str::to_owned);
+        let refused = |why: &str, answer| Did::Refused {
+            environment: environment.clone(),
+            why: hide.text(agent::reason(why)),
+            answer,
+        };
+        let did = match (&ran.result, answer) {
+            (
+                RanResult::NotSent(err),
+                Some(no @ (live::Answer::No | live::Answer::Late | live::Answer::NotOpen)),
+            ) => refused(&err.message, Some(no)),
+            (RanResult::NotSent(err), _) if err.kind == ErrorKind::NotAllowed => {
+                self.keep_history(job, ran);
+                refused(&err.message, None)
+            }
+            (RanResult::Skipped | RanResult::NotPrepared(_), _) => return,
+            (RanResult::Response(_) | RanResult::NotSent(_), _) => {
+                let (passed, failed) = ran.assertion_counts();
+                let passed = passed + ran.report.passed();
+                Did::Sent {
+                    environment: environment.clone(),
+                    status: match &ran.result {
+                        RanResult::Response(exchange) => Some(exchange.response().status),
+                        _ => None,
+                    },
+                    passed,
+                    checks: passed + failed + ran.report.failed(),
+                    entry: self.keep_history(job, ran),
+                }
+            }
+        };
+        note(job.live, job.call, item_of(ran, hide), did);
+    }
+
+    /// Keeps a request in the app's history, unless the user doesn't want
+    /// that, and returns the entry.
+    fn keep_history(&self, job: &Job<'_>, ran: &Ran) -> Option<String> {
+        let collection = job.collection;
+        let kept = self
+            .settings
+            .as_ref()
+            .and_then(|file| fs::read_to_string(file).ok())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .is_none_or(|settings| settings["keepHistory"] != Value::Bool(false));
+        let outcome = match &ran.result {
+            RanResult::Response(exchange) => Ok(exchange),
+            RanResult::NotSent(err)
+                if err.kind != ErrorKind::NotAllowed || !err.hops.is_empty() =>
+            {
+                Err(err)
+            }
+            _ => return None,
+        };
+        let requests = collection.requests();
+        let (_, entry) = requests.iter().find(|(_, entry)| entry.path == ran.file)?;
+        if !kept {
+            return None;
+        }
+        let record = Record {
+            path: &ran.file,
+            request: &entry.request,
+            environment: job.environment,
+            outcome,
+            secrets: &ran.secrets,
+            warnings: &ran.warnings,
+            scripts: Some(&ran.report),
+            run: None,
+            agent: Some(&job.call.agent),
+        };
+        let base = self.file.with_file_name("history");
+        Store::for_collection(&base, &collection.root, history::Limits::default())
+            .add(&record, &collection.root)
+            .ok()
+            .map(|summary| summary.id)
+    }
+
+    /// Tells the app that a request's files changed.
+    fn changed(
+        &self,
+        root: &Path,
+        entry: &RequestEntry,
+        what: Changed,
+        before: Before,
+        call: &Call,
+    ) {
+        let did = Did::Changed {
+            what,
+            files: before.changes(),
+            undone: false,
+        };
+        note(&Live::new(&self.file, root), call, item_for(entry), did);
+    }
+
+    /// Whether agents may go on.
+    pub fn goes_on(&self) -> bool {
+        Agents::for_agent(&self.file).is_ok()
     }
 
     /// What scripts set in an environment.
@@ -909,7 +1151,7 @@ impl Butter {
 
     // ----- Writing tests -----
 
-    fn set_tests(&self, agents: &Agents, asked: &SetTests) -> Answer {
+    fn set_tests(&self, agents: &Agents, asked: &SetTests, call: &Call) -> Answer {
         let collection = self.collection(asked.collection.as_deref())?;
         if agents.permissions(&collection.root).files == FileChanges::None {
             return Err(format!("Not saved: {}", refused(&Refusal::Files)));
@@ -938,8 +1180,10 @@ impl Butter {
             }
             None => current.tests.as_deref(),
         };
+        let before = Before::of(&collection.root, &entry.path);
         file.save_checks(&assertions, tests)
             .map_err(|err| format!("Not saved: {err}"))?;
+        self.changed(&collection.root, entry, Changed::Tests, before, call);
         let mut out = format!(
             "Saved {}: {}",
             slashes(&entry.path),
@@ -1180,6 +1424,17 @@ fn examined_text(examined: &Examined) -> String {
     out
 }
 
+/// Something to send, as far as the user allows it.
+struct Job<'a> {
+    collection: &'a Collection,
+    environment: Option<&'a str>,
+    live: &'a Live,
+    grant: &'a Grant,
+    call: &'a Call,
+    /// How long until the agent has to ask for the rest.
+    run_for: Duration,
+}
+
 /// What a run did.
 struct Sent {
     environment: String,
@@ -1192,6 +1447,51 @@ struct Sent {
     totals: runner::Totals,
     /// The place of the request to go on from, when time ran out.
     next: Option<usize>,
+    /// The user didn't allow a request of a run.
+    said_no: bool,
+}
+
+/// Tells the app what an agent did. The answer to the agent doesn't depend
+/// on whether that works.
+fn note(live: &Live, call: &Call, item: Item, did: Did) {
+    let _ = live.add(&call.agent, item, did);
+}
+
+fn item_for(entry: &RequestEntry) -> Item {
+    Item {
+        path: slashes(&entry.path),
+        name: entry.request.name.clone(),
+        method: entry
+            .request
+            .method
+            .map_or("GET", |m| m.as_str())
+            .to_owned(),
+    }
+}
+
+fn item_of(ran: &Ran, hide: &Hide) -> Item {
+    Item {
+        path: slashes(&ran.file),
+        name: hide.text(&ran.name),
+        method: ran.method.clone(),
+    }
+}
+
+/// The request at `start`, or the run of a folder.
+fn item_at(collection: &Collection, start: &Path) -> Item {
+    match collection.find(start) {
+        Some(Node::Request(entry)) => item_for(entry),
+        Some(Node::Folder(folder)) => Item {
+            path: slashes(start),
+            name: folder.name.clone(),
+            method: "RUN".to_owned(),
+        },
+        None => Item {
+            path: String::new(),
+            name: collection.name.clone(),
+            method: "RUN".to_owned(),
+        },
+    }
 }
 
 /// A refusal, as a sentence for the agent.
@@ -1211,7 +1511,7 @@ fn allowed<'a>(
 ) -> Vec<Option<&'a Environment>> {
     let protection = Protection::new(&collection.root);
     let sends = |name: Option<&str>| {
-        matches!(permissions.rule(name).access, Access::Read | Access::Allow)
+        permissions.rule(name).access != Access::Off
             && name.is_none_or(|name| protection.is_protected(name).is_ok_and(|yes| !yes))
     };
     collection
@@ -1718,6 +2018,9 @@ fn summary(sent: &Sent, asked: usize) -> String {
         totals.assertions_failed + totals.tests_failed
     );
     match totals.stopped {
+        Some(Stopped::Cancelled) if sent.said_no => {
+            out.push_str("The run stopped at the request the user didn't allow.\n");
+        }
         Some(Stopped::Cancelled) if sent.next.is_none() => out.push_str("It was cancelled.\n"),
         Some(Stopped::Script) => out.push_str("A script stopped the run.\n"),
         Some(Stopped::TooManySends) => {

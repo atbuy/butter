@@ -142,6 +142,7 @@ async fn run(
         reach: butter_core::prepare::Reach::Everything,
         specifications: None,
         check_tests: false,
+        before_each: None,
     };
     let mut ran = Vec::new();
     let mut sending = Vec::new();

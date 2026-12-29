@@ -2,7 +2,10 @@
 //! changed within a changed line, and single hunks as patches, to stage,
 //! unstage or discard one hunk at a time.
 
+use std::fmt::Write as _;
 use std::ops::Range;
+
+use crate::compare::{Step, hash_of, steps};
 
 /// What a line of a diff is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +107,44 @@ impl FileDiff {
             mark_changed_words(&mut hunk.lines);
         }
         diff
+    }
+
+    /// What makes `after` out of `before`, with three lines around it.
+    pub fn between(before: &str, after: &str) -> Self {
+        const AROUND: usize = 3;
+        let (old, new): (Vec<&str>, Vec<&str>) =
+            (before.lines().collect(), after.lines().collect());
+        let hashes = |lines: &[&str]| lines.iter().map(hash_of).collect::<Vec<_>>();
+        // Each line with how many came before it on both sides.
+        let mut lines: Vec<(char, &str, usize, usize)> = Vec::new();
+        for step in steps(&hashes(&old), &hashes(&new)) {
+            match step {
+                Step::Same(l, r) => lines.push((' ', old[l], l, r)),
+                Step::Changed(l, r) => {
+                    lines.extend(l.clone().map(|n| ('-', old[n], n, r.start)));
+                    lines.extend(r.map(|n| ('+', new[n], l.end, n)));
+                }
+            }
+        }
+        let near = |at: usize| {
+            let end = (at + AROUND + 1).min(lines.len());
+            lines[at.saturating_sub(AROUND)..end]
+                .iter()
+                .any(|line| line.0 != ' ')
+        };
+        let mut text = String::new();
+        let mut inside = false;
+        for (at, (sign, line, l, r)) in lines.iter().enumerate() {
+            let shown = near(at);
+            if shown && !inside {
+                let _ = writeln!(text, "@@ -{} +{} @@", l + 1, r + 1);
+            }
+            inside = shown;
+            if shown {
+                let _ = writeln!(text, "{sign}{line}");
+            }
+        }
+        Self::parse(&text)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -292,6 +333,34 @@ index 1111111..2222222 100644
 +docs = \"New\"
 \\ No newline at end of file
 ";
+
+    #[test]
+    fn two_texts_are_compared_without_git() {
+        let before: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
+        let mut after = before.clone();
+        after[1] = "line two".to_owned();
+        after.push("more".to_owned());
+        let diff = FileDiff::between(&before.join("\n"), &after.join("\n"));
+        assert_eq!(diff.hunks.len(), 2);
+        let changed = |hunk: &Hunk| -> Vec<(LineKind, Option<u32>, Option<u32>)> {
+            hunk.lines
+                .iter()
+                .filter(|l| l.kind != LineKind::Context)
+                .map(|l| (l.kind, l.old, l.new))
+                .collect()
+        };
+        assert_eq!(
+            changed(&diff.hunks[0]),
+            [
+                (LineKind::Removed, Some(2), None),
+                (LineKind::Added, None, Some(2))
+            ]
+        );
+        assert_eq!(changed(&diff.hunks[1]), [(LineKind::Added, None, Some(21))]);
+        assert_eq!(diff.hunks[1].lines.len(), 4);
+        assert!(FileDiff::between("a\n", "a\n").is_empty());
+        assert_eq!(FileDiff::between("", "a\nb\n").hunks[0].lines.len(), 2);
+    }
 
     #[test]
     fn hunks_and_line_numbers_are_read() {

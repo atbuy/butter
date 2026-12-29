@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use butter_core::agent::connect::Homes;
+use butter_core::agent::live::Live;
 use butter_core::agent::{Agents, Permissions};
 use gpui::{App, Global};
 
@@ -74,6 +75,26 @@ fn change(cx: &mut App, change: impl FnOnce(&mut Agents)) -> Result<(), String> 
 /// Returns why it can't be kept.
 pub fn enable(on: bool, cx: &mut App) -> Result<(), String> {
     change(cx, |agents| agents.enabled = on)
+}
+
+/// Whether the user stopped agents for now.
+pub fn stopped(cx: &App) -> bool {
+    cx.try_global::<State>()
+        .is_some_and(|state| state.agents.stopped)
+}
+
+/// Stops agents in every collection, or lets them go on.
+///
+/// # Errors
+///
+/// Returns why it can't be kept.
+pub fn stop(stop: bool, cx: &mut App) -> Result<(), String> {
+    change(cx, |agents| agents.stopped = stop)
+}
+
+/// Where agents and the app meet for the collection at `root`.
+pub fn live(root: &Path) -> Option<Live> {
+    Some(Live::new(&file()?, root))
 }
 
 /// Changes what agents may do in the collection at `root`, and keeps it.

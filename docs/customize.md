@@ -30,6 +30,6 @@ Settings also has Vim keys for the editors, and lets you choose between tabs, a 
 
 ## History
 
-Every request you send is kept on your computer with its response, grouped by day and searchable. Open an entry to see what came back, or restore it into the request's editor. A collection run is kept as one entry.
+Every request you send is kept on your computer with its response, grouped by day and searchable. Open an entry to see what came back, or restore it into the request's editor. A collection run is kept as one entry. What [AI agents](agents.md#seeing-what-agents-do) send is kept too, marked with a robot.
 
 Secret values are masked before anything is written. You can switch history off in Settings.

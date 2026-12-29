@@ -60,6 +60,7 @@ impl ToKeep {
             warnings: &self.sent.warnings,
             scripts: Some(&self.sent.report),
             run: None,
+            agent: None,
         })
     }
 }
@@ -296,6 +297,12 @@ impl Session {
             })
             .ok();
         });
+    }
+
+    /// The sends as read again just now.
+    pub fn set_history(&mut self, sent: Vec<Summary>, cx: &mut Context<Self>) {
+        self.sent = sent;
+        cx.notify();
     }
 
     /// Reads the history again, as after a run kept its sends.

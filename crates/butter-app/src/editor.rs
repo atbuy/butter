@@ -29,6 +29,8 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 
+use crate::agent_view::{AgentView, AgentViewEvent, Shown as ShownAgent};
+use crate::agents_bar::AgentsBar;
 use crate::example_view::{ExampleView, ExampleViewEvent};
 use crate::examples;
 use crate::flight::Target;
@@ -60,6 +62,8 @@ pub enum EditorEvent {
     Notice(String),
     /// The Git panel changed the repository.
     GitChanged,
+    /// Something was chosen on the page of what an agent did or asks.
+    Agent(AgentViewEvent),
     /// A response was saved as the example that goes by this path.
     ExampleSaved(PathBuf),
 }
@@ -78,6 +82,7 @@ pub enum TabView {
     Runner(Entity<RunnerView>),
     Together(Entity<TogetherView>),
     Example(Entity<ExampleView>),
+    Agent(Entity<AgentView>),
 }
 
 impl TabView {
@@ -93,6 +98,7 @@ impl TabView {
             TabView::Runner(view) => view.read(cx).path(),
             TabView::Together(view) => view.read(cx).path(),
             TabView::Example(view) => view.read(cx).path(),
+            TabView::Agent(view) => view.read(cx).shown().tab_path(),
         }
     }
 
@@ -107,7 +113,8 @@ impl TabView {
             TabView::History(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => None,
+            | TabView::Together(_)
+            | TabView::Agent(_) => None,
             TabView::Git(view) => Some(view.read(cx).request_path().to_owned()),
             TabView::Example(view) => Some(view.read(cx).path()),
         }
@@ -123,6 +130,7 @@ impl TabView {
             TabView::Runner(view) => format!("Run · {}", view.read(cx).name()),
             TabView::Together(view) => view.read(cx).name(),
             TabView::Example(view) => view.read(cx).name().to_owned(),
+            TabView::Agent(view) => view.read(cx).name().to_owned(),
         }
     }
 
@@ -138,6 +146,7 @@ impl TabView {
             TabView::Runner(view) => view.focus_handle(cx),
             TabView::Together(view) => view.focus_handle(cx),
             TabView::Example(view) => view.focus_handle(cx),
+            TabView::Agent(view) => view.focus_handle(cx),
         }
     }
 
@@ -161,7 +170,8 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => String::new(),
+            | TabView::Together(_)
+            | TabView::Agent(_) => String::new(),
         }
     }
 
@@ -174,7 +184,8 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => false,
+            | TabView::Together(_)
+            | TabView::Agent(_) => false,
         }
     }
 
@@ -197,7 +208,8 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => Task::ready(true),
+            | TabView::Together(_)
+            | TabView::Agent(_) => Task::ready(true),
         }
     }
 
@@ -210,7 +222,8 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => {}
+            | TabView::Together(_)
+            | TabView::Agent(_) => {}
         }
     }
 
@@ -223,7 +236,8 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => {}
+            | TabView::Together(_)
+            | TabView::Agent(_) => {}
         }
     }
 
@@ -242,7 +256,8 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => {}
+            | TabView::Together(_)
+            | TabView::Agent(_) => {}
         }
     }
 
@@ -255,7 +270,8 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Runner(_)
-            | TabView::Together(_) => {}
+            | TabView::Together(_)
+            | TabView::Agent(_) => {}
         }
     }
 
@@ -269,6 +285,7 @@ impl TabView {
             TabView::Runner(view) => view.clone().into_any_element(),
             TabView::Together(view) => view.clone().into_any_element(),
             TabView::Example(view) => view.clone().into_any_element(),
+            TabView::Agent(view) => view.clone().into_any_element(),
         }
     }
 }
@@ -409,6 +426,7 @@ impl Editor {
             | TabView::GitPanel(_)
             | TabView::Runner(_)
             | TabView::Together(_)
+            | TabView::Agent(_)
             | TabView::Example(_) => None,
         }
     }
@@ -461,6 +479,7 @@ impl Editor {
             | TabView::GitPanel(_)
             | TabView::Runner(_)
             | TabView::Together(_)
+            | TabView::Agent(_)
             | TabView::Example(_) => None,
         }
     }
@@ -1208,6 +1227,75 @@ impl Editor {
         self.activate(ix, true, cx);
     }
 
+    /// Shows what an agent asks or did next to the active tab, in place of
+    /// another such tab.
+    pub fn open_agent(&mut self, shown: ShownAgent, cx: &mut Context<Self>) {
+        if let Some(ix) = self.position(&shown.tab_path(), cx) {
+            self.activate(ix, true, cx);
+            return;
+        }
+        let session = self.session.clone();
+        let view = cx.new(|cx| AgentView::new(shown, session, cx));
+        let subscription = cx.subscribe(&view, |_, _, event: &AgentViewEvent, cx| {
+            cx.emit(EditorEvent::Agent(event.clone()));
+        });
+        let tab = OpenTab {
+            view: TabView::Agent(view),
+            preview: false,
+            _subscription: subscription,
+        };
+        let other = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.view, TabView::Agent(_)));
+        let ix = if let Some(ix) = other {
+            self.tabs[ix] = tab;
+            ix
+        } else {
+            let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
+            self.tabs.insert(ix, tab);
+            ix
+        };
+        self.activate(ix, true, cx);
+    }
+
+    /// What of an agent's is shown in the active tab.
+    #[cfg(test)]
+    pub fn active_agent(&self) -> Option<&Entity<AgentView>> {
+        match self.active_tab()? {
+            TabView::Agent(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// Brings the agent's tab up to date, and closes the one of a request
+    /// that no longer waits for an answer.
+    pub fn agents_changed(&mut self, bar: &Entity<AgentsBar>, cx: &mut Context<Self>) {
+        let view = self.tabs.iter().find_map(|t| match &t.view {
+            TabView::Agent(view) => Some(view.clone()),
+            _ => None,
+        });
+        let Some(view) = view else {
+            return;
+        };
+        let shown = view.read(cx).shown().clone();
+        match shown {
+            ShownAgent::Ask(ask) => {
+                if !bar.read(cx).asks().iter().any(|a| a.id == ask.id) {
+                    self.remove(&TabView::Agent(view), cx);
+                    // It can't be opened again.
+                    self.closed.pop();
+                }
+            }
+            ShownAgent::Did(did) => {
+                let now = bar.read(cx).activity().find(|a| a.id == did.id).cloned();
+                if let Some(now) = now {
+                    view.update(cx, |view, cx| view.set_happened(&now, cx));
+                }
+            }
+        }
+    }
+
     /// Shows the runner of the folder at `start` (empty for the
     /// collection), opening it next to the active tab if it isn't open.
     pub fn open_runner(
@@ -1525,7 +1613,7 @@ impl Editor {
                         _ => false,
                     }
                 }
-                TabView::History(_) | TabView::Together(_) => true,
+                TabView::History(_) | TabView::Together(_) | TabView::Agent(_) => true,
                 TabView::Git(view) => matches!(
                     self.collection.find(view.read(cx).request_path()),
                     Some(Node::Request(_))
@@ -1773,7 +1861,12 @@ impl Editor {
                 ui::status_badge(view.read(cx).status(), cx).into_any_element()
             }
             TabView::Settings(_) => tab_icon("icons/settings-2.svg", colors.text_secondary),
-            TabView::History(_) => tab_icon("icons/history.svg", colors.text_secondary),
+            TabView::History(view) if view.read(cx).agent().is_none() => {
+                tab_icon("icons/history.svg", colors.text_secondary)
+            }
+            TabView::History(_) | TabView::Agent(_) => {
+                tab_icon("icons/bot.svg", colors.text_secondary)
+            }
             TabView::Git(_) => tab_icon("icons/git-commit-horizontal.svg", colors.text_secondary),
             TabView::GitPanel(_) => tab_icon("icons/git-branch.svg", colors.text_secondary),
             TabView::Runner(_) => tab_icon("icons/play.svg", colors.text_secondary),

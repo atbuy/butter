@@ -1,6 +1,7 @@
 //! AI agents: turning them on, connecting them, and what they may do with a
 //! collection.
 
+use butter_core::agent::live::{Answer, Ask, Changed, Did, FileChange, Item, Live};
 use butter_core::agent::{Access, Agents, FileChanges, Permissions};
 use butter_core::local::{ProxyMode, ProxySetting};
 use gpui_component::WindowExt;
@@ -303,4 +304,256 @@ fn every_control_about_agents_has_a_name(cx: &mut TestAppContext) {
     click("connect-Codex", cx);
     missing.extend(unnamed("connecting", &a11y_tree(cx)));
     assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+fn live(f: &Fixture) -> Live {
+    Live::new(&file(f), &f.root)
+}
+
+fn item(path: &str, name: &str) -> Item {
+    Item {
+        path: path.to_owned(),
+        name: name.to_owned(),
+        method: "GET".to_owned(),
+    }
+}
+
+/// Asks as an agent's server does, and gives what the user said.
+fn ask(live: &Live) -> std::thread::JoinHandle<Answer> {
+    let ask = Ask {
+        id: String::new(),
+        until: 0,
+        agent: "Claude Code".into(),
+        item: item("health.butter", "Health check"),
+        environment: Some("local".into()),
+        url: "http://localhost:8080/health".into(),
+        headers: vec![("Accept".into(), "application/json".into())],
+        body: r#"{"a":1}"#.into(),
+    };
+    let before = live.asks().len();
+    let asking = {
+        let live = live.clone();
+        let wait = std::time::Duration::from_secs(40);
+        std::thread::spawn(move || live.ask(ask, wait, || false).unwrap())
+    };
+    while live.asks().len() == before {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    asking
+}
+
+/// Reads what the server wrote, as the watcher has the app do.
+fn look(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<crate::agents_bar::AgentsBar> {
+    let bar = cx.read_entity(w, |w, _| w.agents_bar());
+    bar.update(cx, crate::agents_bar::AgentsBar::refresh);
+    cx.run_until_parked();
+    bar
+}
+
+fn agent_page(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    cx.read_entity(w, |w, cx| match &w.screen {
+        Screen::Collection(open) => {
+            let view = open.editor.read(cx).active_agent()?;
+            Some(view.read(cx).name().to_owned())
+        }
+        _ => None,
+    })
+}
+
+#[gpui::test]
+fn the_bar_is_there_only_while_agents_are_on(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    let live = live(&f);
+    assert!(cx.debug_bounds("agents-bar").is_none());
+    // Nothing is made for those who don't use agents.
+    assert!(!live.dir().exists());
+
+    cx.update(|_, cx| crate::agents::enable(true, cx).unwrap());
+    cx.run_until_parked();
+    assert!(live.is_open());
+    click("agents-bar", cx);
+    let bar = look(&w, cx);
+    assert!(cx.read_entity(&bar, |b, _| b.is_open()));
+    // Nothing is connected in the tests' home.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    click("connect-agent", cx);
+    let dialog = cx.read_entity(&w, |w, _| w.settings_dialog().is_some());
+    assert!(dialog);
+
+    cx.update(|_, cx| crate::agents::enable(false, cx).unwrap());
+    cx.run_until_parked();
+    assert!(!live.is_open());
+    assert!(cx.debug_bounds("agents-bar").is_none());
+}
+
+#[gpui::test]
+fn an_agent_waits_for_the_answer(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    cx.update(|_, cx| crate::agents::enable(true, cx).unwrap());
+    cx.run_until_parked();
+    let live = live(&f);
+
+    // A hidden sidebar comes back, as the bar is in it. The tab stays.
+    cx.simulate_keystrokes("ctrl-b");
+    assert!(cx.debug_bounds("agents-bar").is_none());
+    let asking = ask(&live);
+    look(&w, cx);
+    assert_eq!(agent_page(&w, cx), None);
+    // Typing answers nothing.
+    cx.simulate_keystrokes("enter space");
+    assert_eq!(live.asks().len(), 1);
+
+    // Opening the bar shows it whole. Answered there, the page closes, and
+    // what came of it takes its place.
+    click("agents-bar", cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    assert_eq!(agent_page(&w, cx).as_deref(), Some("Waiting for you"));
+    let id = live.asks()[0].id.clone();
+    let view = cx.read_entity(&w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.editor.read(cx).active_agent().cloned().unwrap(),
+        _ => unreachable!(),
+    });
+    view.update(cx, |_, cx| {
+        cx.emit(crate::agent_view::AgentViewEvent::Answer { id, yes: false });
+    });
+    cx.run_until_parked();
+    assert_eq!(asking.join().unwrap(), Answer::No);
+    assert_eq!(agent_page(&w, cx), None);
+    let refused = Did::Refused {
+        environment: Some("local".into()),
+        why: "no".into(),
+        answer: Some(Answer::No),
+    };
+    live.add(
+        "Claude Code",
+        item("health.butter", "Health check"),
+        refused,
+    )
+    .unwrap();
+    look(&w, cx);
+    assert_eq!(agent_page(&w, cx).as_deref(), Some("Health check"));
+
+    // Answered in the bar, the main area stays as it is.
+    let asking = ask(&live);
+    look(&w, cx);
+    let id = live.asks()[0].id.clone();
+    let allow: &'static str = Box::leak(format!("agent-allow-{id}").into_boxed_str());
+    click(allow, cx);
+    assert_eq!(asking.join().unwrap(), Answer::Yes);
+    assert_eq!(agent_page(&w, cx).as_deref(), Some("Health check"));
+
+    // Turned off, nobody can answer.
+    let asking = ask(&live);
+    look(&w, cx);
+    cx.update(|_, cx| crate::agents::enable(false, cx).unwrap());
+    cx.run_until_parked();
+    assert_eq!(asking.join().unwrap(), Answer::NotOpen);
+}
+
+#[gpui::test]
+fn what_agents_did_is_shown_and_undone(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    cx.update(|_, cx| crate::agents::enable(true, cx).unwrap());
+    cx.run_until_parked();
+    let live = live(&f);
+    let made = f.root.join("made.test.js");
+    fs::write(&made, "test('a', () => {});\n").unwrap();
+    let changed = Did::Changed {
+        what: Changed::Tests,
+        files: vec![FileChange {
+            path: "made.test.js".into(),
+            before: None,
+            after: Some("test('a', () => {});\n".into()),
+        }],
+        undone: false,
+    };
+    live.add("Codex", item("health.butter", "Health check"), changed)
+        .unwrap();
+    look(&w, cx);
+    click("agents-bar", cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    click("agent-did-0", cx);
+    assert_eq!(agent_page(&w, cx).as_deref(), Some("Health check"));
+    click("agent-undo", cx);
+    assert!(!made.exists());
+    look(&w, cx);
+    assert!(cx.debug_bounds("agent-undo").is_none());
+
+    // What was sent is in the history, with the agent's name.
+    let base = f.dir.path().join("home/.local/state/butter/history");
+    let store = butter_core::history::Store::for_collection(
+        &base,
+        &f.root,
+        butter_core::history::Limits::default(),
+    );
+    let failed = butter_core::http::SendError {
+        kind: butter_core::http::ErrorKind::Connect,
+        message: "refused".into(),
+        hops: Vec::new(),
+        certificate: None,
+        client_certificate_wanted: None,
+        proxy: None,
+        missing_variable: false,
+    };
+    let request = butter_core::model::Request::default();
+    let keep = |agent| {
+        let record = butter_core::history::Record {
+            path: Path::new("health.butter"),
+            request: &request,
+            environment: None,
+            outcome: Err(&failed),
+            secrets: &[],
+            warnings: &[],
+            scripts: None,
+            run: None,
+            agent,
+        };
+        store.add(&record, &f.root).unwrap()
+    };
+    keep(None);
+    let kept = keep(Some("Codex"));
+    let sent = Did::Sent {
+        environment: None,
+        status: None,
+        passed: 0,
+        checks: 0,
+        entry: Some(kept.id),
+    };
+    live.add("Codex", item("health.butter", "Health check"), sent)
+        .unwrap();
+    look(&w, cx);
+    click("agent-did-0", cx);
+    let Some(crate::editor::TabView::History(view)) = active_tab(&w, cx) else {
+        panic!("not shown as the history shows it");
+    };
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.agent().map(str::to_owned)),
+        Some("Codex".to_owned())
+    );
+
+    // The history can show only those.
+    let listed = |w: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        cx.read_entity(w, |w, cx| match &w.screen {
+            Screen::Collection(open) => open.history.read(cx).listed(),
+            _ => 0,
+        })
+    };
+    cx.simulate_keystrokes("ctrl-h");
+    cx.run_until_parked();
+    assert_eq!(listed(&w, cx), 2);
+    click("only-agents", cx);
+    assert_eq!(listed(&w, cx), 1);
+
+    // Stopping is kept for every agent's server, and taken back.
+    click("agents-stop", cx);
+    assert!(Agents::load(&file(&f)).unwrap().stopped);
+    click("agents-continue", cx);
+    assert!(!Agents::load(&file(&f)).unwrap().stopped);
 }

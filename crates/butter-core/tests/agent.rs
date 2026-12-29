@@ -216,10 +216,8 @@ async fn only_what_is_turned_on_is_sent() {
         Refusal::Environment(Some("local".into()))
     );
     setting.allow(Access::Ask, &[&host]);
-    assert_eq!(
-        setting.grant(Some("local")).unwrap_err(),
-        Refusal::Asks(Some("local".into()))
-    );
+    let why = setting.send().await.unwrap_err();
+    assert!(why.contains("wants to be asked"), "{why}");
     setting.allow(Access::Allow, &[&host]);
     assert_eq!(setting.send().await, Ok(200));
     // Sending without an environment is a choice of its own.
@@ -489,6 +487,7 @@ async fn a_run_stays_inside_too() {
         reach: grant.reach().unwrap(),
         specifications: None,
         check_tests: false,
+        before_each: None,
     }
     .run(&mut Memory::new(), |event| {
         if let Event::Done(ran) = event {

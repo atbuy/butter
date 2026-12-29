@@ -14,13 +14,14 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 
 use crate::actions::{
     self, DeleteItem, SelectFirst, SelectLast, SelectNext, SelectPrevious, ShowHistory,
     ShowRequests, ToggleFolder,
 };
+use crate::agents;
 use crate::response_panel::{error_title, status_color};
 use crate::session::Session;
 use crate::sidebar::{ROW_HEIGHT, TOOLBAR_HEIGHT};
@@ -61,9 +62,11 @@ pub struct HistoryList {
     selected: Option<String>,
     search: Entity<InputState>,
     query: String,
+    /// Whether only what AI agents sent is shown.
+    only_agents: bool,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<HistoryListEvent> for HistoryList {}
@@ -73,6 +76,7 @@ impl HistoryList {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
         let subscriptions = [
             cx.observe(&session, |this, _, cx| this.rebuild(cx)),
+            cx.observe_global::<agents::State>(Self::rebuild),
             cx.subscribe_in(&search, window, |this, input, event, _, cx| match event {
                 InputEvent::Change => {
                     this.query = input.read(cx).value().to_string();
@@ -88,6 +92,7 @@ impl HistoryList {
             selected: None,
             search,
             query: String::new(),
+            only_agents: false,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -104,6 +109,7 @@ impl HistoryList {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
+        let only_agents = self.only_agents && agents::enabled(cx);
         let session = self.session.read(cx);
         let runs = session.runs();
         // A run's sends are shown as the run; sends of a run that wasn't
@@ -114,11 +120,11 @@ impl HistoryList {
                 .is_none_or(|id| !runs.iter().any(|r| r.id == id))
         });
         let mut items: Vec<Row> = sent
-            .filter(|s| matches(s, &words))
+            .filter(|s| matches(s, &words) && (!only_agents || s.agent.is_some()))
             .map(|s| Row::Sent(Box::new(s.clone())))
             .chain(
                 runs.iter()
-                    .filter(|r| run_matches(r, &words))
+                    .filter(|r| !only_agents && run_matches(r, &words))
                     .map(|r| Row::Run(Box::new(r.clone()))),
             )
             .collect();
@@ -144,6 +150,12 @@ impl HistoryList {
             self.selected = None;
         }
         cx.notify();
+    }
+
+    /// How many requests and runs are listed.
+    #[cfg(test)]
+    pub fn listed(&self) -> usize {
+        self.entry_rows().count()
     }
 
     fn selected_row(&self) -> Option<usize> {
@@ -309,14 +321,20 @@ impl HistoryList {
         };
         let time = local(summary).strftime("%H:%M").to_string();
         let id = summary.id.clone();
-        let tooltip: SharedString = summary.url.clone().into();
+        let tooltip: SharedString = match &summary.agent {
+            Some(agent) => format!("{agent}: {}", summary.url).into(),
+            None => summary.url.clone().into(),
+        };
         let focus = self.focus.clone();
         div()
             .id(("sent", ix))
             .cursor_pointer()
             .role(gpui::Role::ListItem)
             .aria_label(format!("{} {}", summary.method, summary.name))
-            .aria_description(format!("{outcome}, {time}"))
+            .aria_description(match &summary.agent {
+                Some(agent) => format!("{outcome}, {time}, {agent}"),
+                None => format!("{outcome}, {time}"),
+            })
             .aria_selected(selected)
             .h(px(ROW_HEIGHT))
             .px(px(6.0))
@@ -347,6 +365,14 @@ impl HistoryList {
                             .truncate()
                             .child(summary.name.clone()),
                     )
+                    .when(summary.agent.is_some(), |d| {
+                        d.child(
+                            Icon::empty()
+                                .path("icons/bot.svg")
+                                .with_size(px(13.0))
+                                .text_color(colors.text_secondary),
+                        )
+                    })
                     .child(mono(11.0, colors.text_secondary).child(time)),
             )
             .tooltip(move |window, cx| ui::tooltip(tooltip.clone()).build(window, cx))
@@ -562,19 +588,20 @@ fn entry_menu(
 }
 
 /// Whether every word of the search is in the entry's name, URL, method,
-/// status, file or environment.
+/// status, file, environment or agent.
 fn matches(summary: &Summary, words: &[String]) -> bool {
     if words.is_empty() {
         return true;
     }
     let text = format!(
-        "{} {} {} {} {} {}",
+        "{} {} {} {} {} {} {}",
         summary.name,
         summary.url,
         summary.method,
         summary.status.map_or_else(String::new, |s| s.to_string()),
         summary.path,
         summary.environment.as_deref().unwrap_or_default(),
+        summary.agent.as_deref().unwrap_or_default(),
     )
     .to_lowercase();
     words.iter().all(|w| text.contains(w.as_str()))
@@ -664,7 +691,9 @@ impl Render for HistoryList {
         let colors = theme::colors(cx);
         let empty = self.rows.is_empty();
         let has_history = !self.session.read(cx).history().is_empty();
-        let message = if has_history {
+        let message = if self.only_agents && self.query.trim().is_empty() {
+            "No agent requests yet"
+        } else if has_history {
             "No matches"
         } else {
             "No requests sent yet"
@@ -687,6 +716,26 @@ impl Render for HistoryList {
                     .pr(px(6.0))
                     .gap_1()
                     .child(sidebar_switch(true, cx))
+                    .when(agents::enabled(cx), |d| {
+                        let on = self.only_agents;
+                        d.child(
+                            ui::button("only-agents")
+                                .debug_selector(|| "only-agents".to_owned())
+                                .ghost()
+                                .small()
+                                .selected(on)
+                                .icon(Icon::empty().path("icons/bot.svg"))
+                                .tooltip(if on {
+                                    "Show every request"
+                                } else {
+                                    "Only agent requests"
+                                })
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.only_agents = !this.only_agents;
+                                    this.rebuild(cx);
+                                })),
+                        )
+                    })
                     .child(
                         ui::button("clear-history")
                             .ghost()
@@ -783,6 +832,7 @@ mod tests {
             environment: Some("staging".into()),
             bytes: 0,
             run: None,
+            agent: None,
         };
         let search = |q: &str| {
             let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();

@@ -9,6 +9,7 @@ use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use butter_core::agent::live::Live;
 use butter_core::agent::{Access, Agents, Rule};
 use butter_core::secrets::{FileStore, SecretStore as _};
 use serde_json::{Value, json};
@@ -318,6 +319,76 @@ fn a_run_tells_how_far_it_is() {
     assert_eq!(first["method"], "notifications/progress", "{first}");
     assert_eq!(first["params"]["total"].as_f64(), Some(1.0), "{first}");
     assert_eq!(agent.hear()["id"], "run");
+}
+
+/// The names agents went by, the last one first.
+fn names(home: &Path) -> Vec<String> {
+    let live = Live::new(&home.join("state/butter/agents.json"), &home.join("shop"));
+    live.activity().into_iter().map(|a| a.agent).collect()
+}
+
+#[test]
+fn the_app_is_told_which_agent_it_is() {
+    let home = home(true);
+    let mut agent = Agent::start(home.path());
+    agent.greet("2025-11-25");
+    let send = json!({"request": "send.butter", "environment": "local"});
+    agent.call("send_request", &send);
+    assert_eq!(names(home.path()), ["test"]);
+    agent.leave();
+
+    let mut agent = Agent::start(home.path());
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "claude-code", "version": "2"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    agent.ask(
+        "tools/call",
+        &json!({"name": "send_request", "arguments": send, "_meta": meta}),
+    );
+    assert_eq!(names(home.path()), ["Claude Code", "test"]);
+}
+
+#[test]
+fn an_agent_hears_that_the_user_is_asked_and_stops_when_told() {
+    let home = home(true);
+    let file = home.path().join("state/butter/agents.json");
+    let shop = home.path().join("shop");
+    Agents::change(&file, |agents| {
+        let mut permissions = agents.permissions(&shop);
+        let mut rule = permissions.rule(Some("local"));
+        rule.access = Access::Ask;
+        permissions.set_rule(Some("local"), rule);
+        agents.set_permissions(&shop, permissions);
+    })
+    .unwrap();
+    let live = Live::new(&file, &shop);
+    let _open = live.open().unwrap();
+    let mut agent = Agent::start(home.path());
+    agent.greet("2025-11-25");
+    agent.tell(&json!({
+        "jsonrpc": "2.0", "id": "send", "method": "tools/call",
+        "params": {
+            "name": "send_request",
+            "arguments": {"request": "send.butter", "environment": "local"},
+            "_meta": {"progressToken": "p"},
+        },
+    }));
+    let first = agent.hear();
+    let said = first["params"]["message"].as_str().unwrap_or_default();
+    assert!(said.contains("Waiting for the user"), "{first}");
+    while live.asks().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    Agents::change(&file, |agents| agents.stopped = true).unwrap();
+    let answer = agent.hear();
+    assert_eq!(answer["id"], "send");
+    assert_eq!(answer["result"]["isError"], true);
+    let why = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(why.contains("the user stopped agents"), "{why}");
+    assert_eq!(live.asks(), []);
 }
 
 #[test]

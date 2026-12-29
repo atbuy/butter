@@ -34,6 +34,7 @@ use crate::actions::{
     ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
     SwitchCollection, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
 };
+use crate::agents_bar::AgentsBar;
 use crate::collection_switcher::{CollectionSwitcher, CollectionSwitcherEvent};
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -56,6 +57,7 @@ use crate::together_view::TogetherView;
 use crate::ui::{self, Inactive as _};
 use crate::vim_mode;
 
+mod agents;
 mod commands;
 
 const HEADER_HEIGHT: f32 = 46.0;
@@ -96,10 +98,14 @@ struct Open {
     collections: Entity<CollectionSwitcher>,
     /// The Environments dialog, while open.
     env_editor: Option<(Entity<EnvEditor>, Subscription)>,
+    agents: Entity<AgentsBar>,
+    /// The request just allowed or not on its page: what came of it is
+    /// shown there next.
+    follow: Option<Follow>,
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
@@ -108,6 +114,13 @@ struct Open {
     git: Option<GitState>,
     /// Counts Git status reads, as `reload_generation` does reloads.
     git_generation: u64,
+}
+
+/// An answer given on the page of an agent's request.
+struct Follow {
+    agent: String,
+    path: String,
+    since: u64,
 }
 
 /// What Git says about the open collection, and what keeps it current.
@@ -184,7 +197,13 @@ impl Workspace {
             settings_dialog: None,
             palette: None,
             focus,
-            _subscriptions: vec![follow_desktop, focus_lost, vim_mode::observe(cx)],
+            _subscriptions: vec![
+                follow_desktop,
+                focus_lost,
+                vim_mode::observe(cx),
+                // The bar comes and goes with them.
+                cx.observe_global::<crate::agents::State>(|_, cx| cx.notify()),
+            ],
         };
         let open = open.or_else(|| this.recent.last().map(Path::to_owned));
         if let Some(path) = open {
@@ -320,6 +339,7 @@ impl Workspace {
                     let recent = self.recent.collections().to_vec();
                     CollectionSwitcher::new(session.clone(), recent, cx)
                 });
+                let agents = cx.new(|cx| AgentsBar::new(session.clone(), cx));
                 let mode = self.settings.tab_mode;
                 let editor =
                     cx.new(|cx| Editor::new(Arc::clone(&collection), session.clone(), mode, cx));
@@ -330,6 +350,7 @@ impl Workspace {
                         this.on_session_event(&session, event, cx);
                     }),
                     cx.subscribe_in(&history, window, Self::on_history_event),
+                    cx.subscribe_in(&agents, window, Self::on_agents_event),
                     cx.subscribe_in(&collections, window, |this, _, event, window, cx| {
                         let CollectionSwitcherEvent::Open(path) = event;
                         this.open(path.clone(), window, cx);
@@ -349,6 +370,8 @@ impl Workspace {
                     environments,
                     collections,
                     env_editor: None,
+                    agents,
+                    follow: None,
                     _watcher: watcher,
                     _reloads: reloads,
                     _subscriptions: subscriptions,
@@ -854,6 +877,7 @@ impl Workspace {
                 }
                 self.reload(window, cx);
             }
+            EditorEvent::Agent(event) => self.on_agent_view(event, window, cx),
             EditorEvent::GitChanged => {
                 self.refresh_git(window, cx);
                 if let Screen::Collection(open) = &self.screen {
@@ -2095,13 +2119,16 @@ impl Workspace {
                                 .debug_selector(|| "sidebar".to_owned())
                                 .w(px(sidebar_width))
                                 .flex_none()
-                                .map(|d| {
+                                .flex()
+                                .flex_col()
+                                .child(div().flex_1().min_h_0().map(|d| {
                                     if open.showing_history {
                                         d.child(open.history.clone())
                                     } else {
                                         d.child(open.sidebar.clone())
                                     }
-                                }),
+                                }))
+                                .when(crate::agents::enabled(cx), |d| d.child(open.agents.clone())),
                         )
                     })
                     .child(main),

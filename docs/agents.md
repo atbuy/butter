@@ -9,7 +9,7 @@ Butter lets AI agents such as Claude Code, opencode and Codex read your requests
 3. Choose **Permissions for** your collection, and allow an environment.
 4. Start the agent again, in the collection's folder or one above it.
 
-The agent starts the [`butter mcp`](commands.md#butter-mcp) command, so `butter` has to be on your `PATH`. The app doesn't have to be open. Any other agent that speaks the Model Context Protocol can use Butter too: give it the command `butter mcp`.
+The agent starts the [`butter mcp`](commands.md#butter-mcp) command, so `butter` has to be on your `PATH`. The app doesn't have to be open, unless you want to be [asked first](#being-asked-first). Any other agent that speaks the Model Context Protocol can use Butter too: give it the command `butter mcp`.
 
 Then ask for what you want, such as:
 
@@ -25,11 +25,21 @@ The permissions are in the collection's settings, under **Agents**. They are kep
 |-----------|--------------------------------------|
 | **Off**   | Nothing. This is where each one starts. |
 | **Read**  | `GET`, `HEAD` and `OPTIONS` requests |
+| **Ask**   | Every request, once you allow it     |
 | **Allow** | Every request                        |
 
 Turning an environment on fills in the hosts its requests go to at that moment. Agents can send to those hosts only, whatever an edited request, a script or a redirect says. Add or remove hosts as you need: `api.example.com` covers the usual ports, `localhost:8080` one port, and `*.example.com` every subdomain.
 
 An environment [protected with a password](variables.md#protecting-an-environment-with-a-password) is never open to agents. That is the best place for production.
+
+### Being asked first
+
+With **Ask**, nothing is sent until you say so. The Agents bar turns yellow when an agent waits for you. Open it to see the request, with its address, headers and body, then choose **Allow once** or **Don't allow**.
+
+- You have 50 seconds. No answer means no, and so does a collection that isn't open in the app.
+- **Allow once** is for that one request, and for where its answers lead among the hosts you listed. In a run, you are asked about each request, and the run stops at the first one you don't allow.
+- Secrets show as `[hidden by Butter]`, as the agent sees them.
+- You aren't asked about a request that isn't allowed anyway, such as one to another host.
 
 ### File changes
 
@@ -59,6 +69,18 @@ Agents' requests use the proxy and certificates you approved. When the collectio
 ### Python scripts
 
 Python scripts aren't sandboxed, so they never run for agents, even when you allowed them for yourself. JavaScript ones do.
+
+## Seeing what agents do
+
+While AI agents are on, the **Agents** bar is at the bottom of the sidebar. It lists what agents did with the collection, newest first, also while the app was closed.
+
+- A request that was sent opens as it does from the history, with its response.
+- A change to a file opens with the lines that changed. **Undo change** puts the files back as they were, unless they changed again since.
+- A request that was blocked says why.
+
+The square button stops agents in every collection, in the middle of a run too, until you let them continue. A request already on its way may still arrive.
+
+What agents send is also in the [history](customize.md#history), marked with a robot. The robot button above the history shows only those.
 
 ## The tools
 

@@ -83,6 +83,9 @@ pub struct Summary {
     /// The collection run that sent it, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// The AI agent that sent it, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 impl Summary {
@@ -151,6 +154,8 @@ pub struct Record<'a> {
     pub scripts: Option<&'a crate::sending::Report>,
     /// The collection run sending it, from [`Store::new_run_id`].
     pub run: Option<&'a str>,
+    /// The AI agent sending it.
+    pub agent: Option<&'a str>,
 }
 
 /// A collection run, as a list of sent requests shows it: one line of
@@ -293,7 +298,7 @@ impl RunResult {
 }
 
 /// A path relative to the collection, with `/` between folders.
-fn slash_path(path: &Path) -> String {
+pub(crate) fn slash_path(path: &Path) -> String {
     path.components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
@@ -338,6 +343,13 @@ pub struct RunResult {
     pub entry: Option<String>,
 }
 
+/// The name of a collection's own folder among Butter's files.
+pub(crate) fn folder_name(root: &Path) -> String {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    let digest = Sha256::digest(root.to_string_lossy().as_bytes());
+    crate::auth::hex(&digest[..8])
+}
+
 /// The history of one collection.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -349,17 +361,28 @@ impl Store {
     /// The history of the collection at `root`, kept under `base`. Nothing
     /// is written until the first entry is added.
     pub fn for_collection(base: &Path, root: &Path, limits: Limits) -> Self {
-        let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
-        let digest = Sha256::digest(root.to_string_lossy().as_bytes());
-        let key = crate::auth::hex(&digest[..8]);
         Store {
-            dir: base.join(key),
+            dir: base.join(folder_name(root)),
             limits,
         }
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Held while the indexes are changed: the app and an agent's server
+    /// both keep what they send. Beside the folder, which can be removed.
+    fn lock(&self) -> io::Result<fs::File> {
+        if let Some(base) = self.dir.parent() {
+            fs::create_dir_all(base)?;
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.with_extension("lock"))?;
+        lock.lock()?;
+        Ok(lock)
     }
 
     fn index(&self) -> PathBuf {
@@ -391,6 +414,7 @@ impl Store {
     ///
     /// Returns an error when the files can't be written.
     pub fn add_run(&self, run: &RunRecord, root: &Path) -> io::Result<()> {
+        let _lock = self.lock()?;
         fs::create_dir_all(self.dir.join("runs"))?;
         let marker = self.dir.join("collection");
         if !marker.exists() {
@@ -443,6 +467,7 @@ impl Store {
     ///
     /// Returns an error when the indexes can't be rewritten.
     pub fn remove_run(&self, id: &str) -> io::Result<()> {
+        let _lock = self.lock()?;
         let (gone, kept): (Vec<Summary>, Vec<Summary>) = self
             .read_index()
             .into_iter()
@@ -478,6 +503,7 @@ impl Store {
     /// Returns an error when the files can't be written.
     pub fn add(&self, record: &Record<'_>, root: &Path) -> io::Result<Summary> {
         let summary = self.write_entry(record, root)?;
+        let _lock = self.lock()?;
         self.extend_index(std::slice::from_ref(&summary))?;
         self.prune()?;
         Ok(summary)
@@ -504,6 +530,7 @@ impl Store {
             }
         }
         if !summaries.is_empty() {
+            let _lock = self.lock()?;
             self.extend_index(&summaries)?;
             self.prune()?;
         }
@@ -586,6 +613,7 @@ impl Store {
     ///
     /// Returns an error when the index can't be rewritten.
     pub fn remove(&self, id: &str) -> io::Result<()> {
+        let _lock = self.lock()?;
         let kept: Vec<Summary> = self
             .read_index()
             .into_iter()
@@ -601,6 +629,7 @@ impl Store {
     ///
     /// Returns an error when the folder can't be removed.
     pub fn clear(&self) -> io::Result<()> {
+        let _lock = self.lock()?;
         match fs::remove_dir_all(&self.dir) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -745,6 +774,7 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
             environment: record.environment.map(str::to_owned),
             bytes: 0,
             run: record.run.map(str::to_owned),
+            agent: record.agent.map(str::to_owned),
         },
         request: mask.text(&crate::butter::write::request(record.request)),
         outcome,
@@ -758,11 +788,12 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
 }
 
 /// An id that is unique and sorts by `time`, in milliseconds since 1970.
-fn new_id(time: u64) -> String {
+pub(crate) fn new_id(time: u64) -> String {
     format!("{time:013}-{}", crate::auth::random_hex(6))
 }
 
-fn now_ms() -> u64 {
+/// The time, in milliseconds since 1970.
+pub fn now_ms() -> u64 {
     millis_since_1970(SystemTime::now())
 }
 
