@@ -18,6 +18,7 @@ fn butter(dir: &Path, args: &[&str], stdin: Option<&str>) -> Output {
             "unix:path=/nonexistent/butter-test-bus",
         )
         .env("XDG_DATA_HOME", dir.join(".test-data"))
+        .env("XDG_STATE_HOME", dir.join(".test-state"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

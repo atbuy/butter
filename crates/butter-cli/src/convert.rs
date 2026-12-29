@@ -10,6 +10,7 @@ use butter_core::secrets;
 use serde_json::json;
 
 use crate::import::{plural, print_notes_labelled};
+use crate::list::remember_collection;
 use crate::report::usage_error;
 use crate::style::{BOLD, DIM, FAIL, TITLE, WARN};
 use crate::{ConvertArgs, Format, Outcome};
@@ -65,7 +66,12 @@ pub fn convert(args: &ConvertArgs) -> Outcome {
     let write = !args.dry_run && (complete || args.force);
     let done = if write {
         match apply(&conversion) {
-            Ok(done) => Some(done),
+            Ok(done) => {
+                if !conversion.in_place() {
+                    remember_collection(&conversion.target, &collection.name);
+                }
+                Some(done)
+            }
             Err(message) => {
                 usage_error(&message);
                 return Outcome::Usage;

@@ -138,6 +138,37 @@ fn a_collection_opens_from_the_start_screen_and_is_remembered(cx: &mut TestAppCo
     assert!(names.iter().any(|n| n.starts_with("Shop API")), "{names:?}");
 }
 
+/// The names the command line can use, as kept on disk.
+fn known_names() -> Vec<String> {
+    butter_core::known::Known::load(&crate::paths::state_dir().unwrap())
+        .collections()
+        .iter()
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+#[gpui::test]
+fn opening_a_collection_makes_its_name_known(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (_w, _cx) = window(Some(f.root.clone()), cx);
+    // The name stays known once the recent list no longer has it.
+    fs::remove_file(crate::paths::state_dir().unwrap().join("recent.json")).unwrap();
+    assert_eq!(known_names(), ["Shop API"]);
+}
+
+#[gpui::test]
+fn removing_a_collection_makes_its_name_unknown(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    // Known to the command line already, and recent once the app opens it.
+    let state = crate::paths::state_dir().unwrap();
+    butter_core::known::remember(&state, &f.root, "Shop API").unwrap();
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    assert_eq!(known_names(), ["Shop API"]);
+    w.update_in(cx, |w, window, cx| w.remove(&f.root, window, cx));
+    cx.run_until_parked();
+    assert_eq!(known_names(), Vec::<String>::new());
+}
+
 /// A second collection beside the fixture's, named "Bank API".
 fn another_collection(f: &Fixture) -> PathBuf {
     let root = f.dir.path().join("bank");

@@ -16,7 +16,7 @@ butter run [OPTIONS] <PATH>
 
 ### `run <PATH>`
 
-A request file, or a folder whose requests are all sent.
+A request file, or a folder whose requests are all sent; `@name` works too.
 
 ### `run --env <NAME>`
 
@@ -139,6 +139,7 @@ butter run orders --env staging --env-var token=abc123
 butter run users/get-user.bru -q --body | jq .name
 butter run . --env ci --output json > results.json
 butter run users/get-user.bru --env local --print curl
+butter run @shop-api/orders --env local
 ```
 
 ### `run`: printing requests
@@ -221,7 +222,7 @@ butter test [OPTIONS] [PATH]
 
 ### `test [PATH]`
 
-The collection, a folder of it, or one request file. The default is `.`.
+The collection, a folder of it, or one request file; `@name` works too. The default is `.`.
 
 ### `test --env <NAME>`
 
@@ -354,6 +355,7 @@ butter test orders --data orders.csv --delay 200ms
 butter test . --tag smoke --at-once 8
 butter test . --env local --check-tests
 butter test . --include 'orders/**' --exclude '**/*-slow.butter'
+butter test @shop-api --env staging
 ```
 
 ### `test`: what runs
@@ -461,6 +463,38 @@ butter new portable --format opencollection
 | 0    | the collection was made                                                       |
 | 2    | the folder has files in it, is inside another collection, or can't be written |
 
+## butter list
+
+List the collections Butter knows by name.
+
+```sh
+butter list [OPTIONS]
+```
+
+### `list --output <FORMAT>`
+
+Output format. Short form: `-o`. The default is `pretty`.
+
+| Value    | Meaning                        |
+|----------|--------------------------------|
+| `pretty` | Readable, colored lines        |
+| `json`   | One JSON document, for scripts |
+
+### `list`: examples
+
+```sh
+butter list
+butter list --output json
+butter run @shop-api/orders --env local
+```
+
+### `list`: exit codes
+
+| Code | Meaning                                        |
+|------|------------------------------------------------|
+| 0    | the collections were listed, or none are known |
+| 2    | wrong usage                                    |
+
 ## butter import
 
 Import an OpenAPI file, cURL commands, a HAR file or another collection.
@@ -475,7 +509,7 @@ The files to import, or - for standard input: cURL commands, a HAR file, a colle
 
 ### `import --into <DIR>`
 
-A collection or one of its folders, or a new folder for a new collection.
+A collection or one of its folders, or a new folder for a new collection; `@name` works for a collection that is there.
 
 ### `import --format <FORMAT>`
 
@@ -525,6 +559,7 @@ butter import openapi.yaml --into apis/shop
 butter import session.har --type fetch --host api.shop.test
 butter import session.har --into shop/recorded --dry-run
 wl-paste | butter import - --into my-api
+curl -fsS localhost:8000/openapi.json | butter import - --into @shop-api
 butter import calls.sh --into my-api --report import-report.txt
 ```
 
@@ -575,7 +610,7 @@ butter convert [OPTIONS] --to <FORMAT> <DIR>
 
 ### `convert <DIR>`
 
-The collection folder.
+The collection folder; `@name` works too.
 
 ### `convert --to <FORMAT>`
 
@@ -615,6 +650,7 @@ butter convert apis/shop --to butter
 butter convert apis/shop --to bru --dry-run
 butter convert apis/shop --to opencollection
 butter convert apis/shop --to butter --into apis/shop-butter
+butter convert @shop-api --to bru --dry-run
 ```
 
 ### `convert`: formats
@@ -664,7 +700,7 @@ butter export [OPTIONS] --to <FORMAT> --out <PATH> <DIR>
 
 ### `export <DIR>`
 
-The collection's folder, or a folder inside it.
+The collection's folder, or a folder inside it; `@name` works too.
 
 ### `export --to <FORMAT>`
 
@@ -707,6 +743,7 @@ butter export apis/shop/orders --to collection --out orders.json
 butter export apis/shop --to workspace --out - > shop.yaml
 butter export apis/shop --to bru --out ../shop-bru --include-secrets
 butter export apis/shop/orders --to opencollection --out ../orders
+butter export @shop-api --to openapi --out shop.yaml
 ```
 
 ### `export`: formats
@@ -753,7 +790,7 @@ butter check-secrets [OPTIONS] [DIR]
 
 ### `check-secrets [DIR]`
 
-The collection or folder to check. The default is `.`.
+The collection or folder to check; `@name` works too. The default is `.`.
 
 ### `check-secrets --staged`
 
@@ -853,7 +890,7 @@ butter spec untested [OPTIONS] [PATH]
 
 ### `spec untested [PATH]`
 
-The collection, or a folder of it. The default is `.`.
+The collection, or a folder of it; `@name` works too. The default is `.`.
 
 ### `spec untested --spec <FILE>`
 
@@ -878,7 +915,7 @@ butter spec show [OPTIONS] [PATH]
 
 ### `spec show [PATH]`
 
-The collection, a folder, or the request whose operation to show. The default is `.`.
+The collection, a folder, or the request whose operation to show; `@name` works too. The default is `.`.
 
 ### `spec show --operation <OPERATION>`
 

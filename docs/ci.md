@@ -8,6 +8,8 @@
 butter test . --env ci --env-var token --reporter junit=reports/junit.xml
 ```
 
+Use paths in CI, not [`@name`](import-export.md#use-a-collections-name): a fresh machine knows no collection names.
+
 ## Getting `butter`
 
 - **Static binary.** Each release has `butter-x86_64-linux.tar.gz`: one file with no libraries to install, for any x86-64 Linux.

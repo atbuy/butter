@@ -34,6 +34,7 @@ pub mod history;
 pub mod http;
 pub mod import;
 pub mod json_format;
+pub mod known;
 pub mod local;
 pub mod model;
 pub mod prepare;

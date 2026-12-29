@@ -7,6 +7,7 @@ mod export;
 mod html;
 mod import;
 mod junit;
+mod list;
 mod mcp;
 #[cfg(test)]
 mod reference;
@@ -22,6 +23,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use butter_core::known::Known;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 /// A fast, Git-friendly HTTP client.
@@ -53,6 +55,10 @@ enum Command {
     /// Make a new, empty collection
     #[command(after_long_help = NEW_EXAMPLES)]
     New(NewArgs),
+
+    /// List the collections Butter knows by name
+    #[command(after_long_help = LIST_EXAMPLES)]
+    List(ListArgs),
 
     /// Import an OpenAPI file, cURL commands, a HAR file or another collection
     #[command(after_long_help = IMPORT_EXAMPLES)]
@@ -144,7 +150,7 @@ Exit codes:
 
 #[derive(Debug, Args)]
 struct CheckSecretsArgs {
-    /// The collection or folder to check
+    /// The collection or folder to check; @name works too
     #[arg(value_name = "DIR", default_value = ".")]
     dir: PathBuf,
 
@@ -197,7 +203,7 @@ enum SpecCommand {
 
 #[derive(Debug, Args)]
 struct UntestedArgs {
-    /// The collection, or a folder of it
+    /// The collection, or a folder of it; @name works too
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
 
@@ -212,7 +218,8 @@ struct UntestedArgs {
 
 #[derive(Debug, Args)]
 struct ShowArgs {
-    /// The collection, a folder, or the request whose operation to show
+    /// The collection, a folder, or the request whose operation to show; @name
+    /// works too
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
 
@@ -313,6 +320,23 @@ struct NewArgs {
     format: FileFormat,
 }
 
+const LIST_EXAMPLES: &str = "\
+Examples:
+  butter list
+  butter list --output json
+  butter run @shop-api/orders --env local
+
+Exit codes:
+  0  the collections were listed, or none are known
+  2  wrong usage";
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// Output format
+    #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
+    pub output: Format,
+}
+
 const IMPORT_EXAMPLES: &str = "\
 Examples:
   butter import shop.json dev.json prod.json
@@ -321,6 +345,7 @@ Examples:
   butter import session.har --type fetch --host api.shop.test
   butter import session.har --into shop/recorded --dry-run
   wl-paste | butter import - --into my-api
+  curl -fsS localhost:8000/openapi.json | butter import - --into @shop-api
   butter import calls.sh --into my-api --report import-report.txt
 
 What is read (each file is recognized by what it holds):
@@ -378,7 +403,8 @@ struct ImportArgs {
     #[arg(required = true, value_name = "FILE")]
     sources: Vec<PathBuf>,
 
-    /// A collection or one of its folders, or a new folder for a new collection
+    /// A collection or one of its folders, or a new folder for a new collection;
+    /// @name works for a collection that is there
     #[arg(long, value_name = "DIR")]
     into: Option<PathBuf>,
 
@@ -423,6 +449,7 @@ Examples:
   butter convert apis/shop --to bru --dry-run
   butter convert apis/shop --to opencollection
   butter convert apis/shop --to butter --into apis/shop-butter
+  butter convert @shop-api --to bru --dry-run
 
 Formats:
   butter          Butter's own .butter files (TOML), with scripts in .js
@@ -464,7 +491,7 @@ Exit codes:
 
 #[derive(Debug, Args)]
 struct ConvertArgs {
-    /// The collection folder
+    /// The collection folder; @name works too
     #[arg(value_name = "DIR")]
     collection: PathBuf,
 
@@ -496,6 +523,7 @@ Examples:
   butter export apis/shop --to workspace --out - > shop.yaml
   butter export apis/shop --to bru --out ../shop-bru --include-secrets
   butter export apis/shop/orders --to opencollection --out ../orders
+  butter export @shop-api --to openapi --out shop.yaml
 
 Formats:
   bru             .bru files, in a new or empty folder
@@ -533,7 +561,7 @@ Exit codes:
 
 #[derive(Debug, Args)]
 struct ExportArgs {
-    /// The collection's folder, or a folder inside it
+    /// The collection's folder, or a folder inside it; @name works too
     #[arg(value_name = "DIR")]
     dir: PathBuf,
 
@@ -608,6 +636,7 @@ fn new(args: &NewArgs) -> Outcome {
     let format = args.format.kind();
     match butter_core::collection::Collection::create(&path, &name, format) {
         Ok(()) => {
+            list::remember_collection(&path, name.trim());
             println!(
                 "Made the collection \u{201c}{}\u{201d} in {}",
                 name.trim(),
@@ -662,6 +691,7 @@ Examples:
   butter test . --tag smoke --at-once 8
   butter test . --env local --check-tests
   butter test . --include 'orders/**' --exclude '**/*-slow.butter'
+  butter test @shop-api --env staging
 
 What runs:
   Every request in PATH, in the order the app's tree shows them, with its
@@ -757,6 +787,7 @@ Examples:
   butter run users/get-user.bru -q --body | jq .name
   butter run . --env ci --output json > results.json
   butter run users/get-user.bru --env local --print curl
+  butter run @shop-api/orders --env local
 
 Printing requests:
   --print writes each request as code that sends it, in place of sending
@@ -867,7 +898,7 @@ Exit codes:
     reason = "each flag is an independent switch"
 )]
 struct RunArgs {
-    /// A request file, or a folder whose requests are all sent
+    /// A request file, or a folder whose requests are all sent; @name works too
     path: PathBuf,
 
     #[command(flatten)]
@@ -1031,7 +1062,7 @@ struct SendArgs {
 
 #[derive(Debug, Args)]
 struct TestArgs {
-    /// The collection, a folder of it, or one request file
+    /// The collection, a folder of it, or one request file; @name works too
     #[arg(default_value = ".")]
     path: PathBuf,
 
@@ -1375,14 +1406,51 @@ fn roff_escape(text: &str) -> String {
     }
 }
 
+/// Puts a collection's folder in place of each `@name` given for one, so
+/// that the commands only ever see paths.
+fn resolve_names(command: &mut Command) -> Result<(), String> {
+    let path = match command {
+        Command::Run(args) => Some(&mut args.path),
+        Command::Test(args) => Some(&mut args.path),
+        Command::Import(args) => args.into.as_mut(),
+        Command::Convert(args) => Some(&mut args.collection),
+        Command::Export(args) => Some(&mut args.dir),
+        Command::CheckSecrets(args) => Some(&mut args.dir),
+        Command::Spec(args) => match &mut args.command {
+            SpecCommand::Untested(args) => Some(&mut args.path),
+            SpecCommand::Show(args) => Some(&mut args.path),
+        },
+        Command::New(_)
+        | Command::List(_)
+        | Command::Mcp(_)
+        | Command::Update(_)
+        | Command::Completions { .. }
+        | Command::Man { .. } => None,
+    };
+    let Some(path) = path else {
+        return Ok(());
+    };
+    // A folder whose own name starts with @ is given as ./@name.
+    let Some(reference) = path.to_str().filter(|text| text.starts_with('@')) else {
+        return Ok(());
+    };
+    let known = butter_core::python::state_dir().map_or_default(|state| Known::load(&state));
+    *path = known.resolve(reference).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 fn main() -> ExitCode {
     // Stop quietly when the reader goes away, as in `butter man | head`.
     sigpipe::reset();
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     match cli.color {
         ColorWhen::Auto => {}
         ColorWhen::Always => anstream::ColorChoice::Always.write_global(),
         ColorWhen::Never => anstream::ColorChoice::Never.write_global(),
+    }
+    if let Err(message) = resolve_names(&mut cli.command) {
+        report::usage_error(&message);
+        return ExitCode::from(Outcome::Usage as u8);
     }
     let outcome = match cli.command {
         Command::Run(args) => {
@@ -1404,6 +1472,7 @@ fn main() -> ExitCode {
             Outcome::Passed
         }
         Command::New(args) => new(&args),
+        Command::List(args) => list::list(&args),
         Command::Import(args) => import::import(&args),
         Command::Convert(args) => convert::convert(&args),
         Command::Export(args) => export::export(&args),

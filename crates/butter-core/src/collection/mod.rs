@@ -366,26 +366,8 @@ impl Collection {
         let Some(format) = Format::of(&root) else {
             return Err(OpenError::NotACollection { path: root });
         };
-        let mut loader = Loader {
-            root: &root,
-            format,
-            ignore: Vec::new(),
-            problems: Vec::new(),
-            read_only: Vec::new(),
-        };
-
-        let (name, ignore, mut defaults) = match format {
-            Format::Bru => {
-                let config = read_bru_config(&root)?;
-                let defaults = match loader.parse(Path::new(format.collection_file())) {
-                    Some(Parsed::Bru(doc)) => bru_map::defaults(&doc, "none"),
-                    _ => Defaults::default(),
-                };
-                (config.name, config.ignore, defaults)
-            }
-            Format::Butter => loader.butter_collection()?,
-            Format::OpenCollection => loader.open_collection()?,
-        };
+        let mut loader = Loader::new(&root, format);
+        let (name, ignore, mut defaults) = loader.settings()?;
         loader.ignore = ignore
             .unwrap_or_else(default_ignore)
             .iter()
@@ -396,10 +378,7 @@ impl Collection {
 
         let items = loader.folder_items(Path::new(""));
         let environments = loader.environments();
-        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
-            root.file_name()
-                .map_or_default(|n| n.to_string_lossy().into_owned())
-        });
+        let name = name_or_folder(name, &root);
         let problems = loader.problems;
         let read_only = loader.read_only;
         Ok(Self {
@@ -412,6 +391,14 @@ impl Collection {
             problems,
             read_only,
         })
+    }
+
+    /// The name [`Collection::open`] would give the collection in `root`,
+    /// found without reading its requests. `None` when `root` isn't a
+    /// collection or its collection file can't be used.
+    pub fn name_of(root: &Path) -> Option<String> {
+        let (name, ..) = Loader::new(root, Format::of(root)?).settings().ok()?;
+        Some(name_or_folder(name, root))
     }
 
     /// Every request with the folders it is in, depth first, in display order.
@@ -466,6 +453,14 @@ impl Collection {
     }
 }
 
+/// A collection's name: the one its collection file gives, else its folder's.
+fn name_or_folder(name: Option<String>, root: &Path) -> String {
+    name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+        root.file_name()
+            .map_or_default(|n| n.to_string_lossy().into_owned())
+    })
+}
+
 fn read_bru_config(root: &Path) -> Result<BruConfig, OpenError> {
     let path = root.join(CONFIG_FILE);
     let text = fs::read_to_string(&path).map_err(|source| OpenError::Io {
@@ -486,7 +481,33 @@ struct Loader<'a> {
     read_only: Vec<Problem>,
 }
 
-impl Loader<'_> {
+impl<'a> Loader<'a> {
+    fn new(root: &'a Path, format: Format) -> Self {
+        Self {
+            root,
+            format,
+            ignore: Vec::new(),
+            problems: Vec::new(),
+            read_only: Vec::new(),
+        }
+    }
+
+    /// The name, ignore list and defaults from the collection's own file.
+    fn settings(&mut self) -> Result<Settings, OpenError> {
+        match self.format {
+            Format::Bru => {
+                let config = read_bru_config(self.root)?;
+                let defaults = match self.parse(Path::new(self.format.collection_file())) {
+                    Some(Parsed::Bru(doc)) => bru_map::defaults(&doc, "none"),
+                    _ => Defaults::default(),
+                };
+                Ok((config.name, config.ignore, defaults))
+            }
+            Format::Butter => self.butter_collection(),
+            Format::OpenCollection => self.open_collection(),
+        }
+    }
+
     fn problem(&mut self, path: &Path, line: Option<usize>, message: impl Into<String>) {
         self.problems.push(Problem {
             path: path.to_path_buf(),

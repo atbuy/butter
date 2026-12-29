@@ -12,6 +12,7 @@ use butter_core::secrets;
 use butter_core::specification::{self, Remembered};
 use serde_json::{Value, json};
 
+use crate::list::remember_collection;
 use crate::report::{usage_error, warning};
 use crate::style::{self, BOLD, DIM, FAIL, TITLE, WARN};
 use crate::{FileFormat, Format, ImportArgs, Outcome};
@@ -58,6 +59,15 @@ pub fn import(args: &ImportArgs) -> Outcome {
             }
         }
     };
+
+    if !args.dry_run {
+        match &destination {
+            Destination::Existing { collection, .. } => {
+                remember_collection(&collection.root, &collection.name);
+            }
+            Destination::New { root, name } => remember_collection(root, name.trim()),
+        }
+    }
 
     let remembered = remember(&destination, args, &imported, &written);
 

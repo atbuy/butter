@@ -46,6 +46,22 @@ Import a newer version of an API description into the same collection to add its
 
 Butter remembers which file an API description was, to [compare responses with it](specification.md).
 
+### Use a collection's name
+
+`@name` stands for a collection's folder, so you can import into it from anywhere. This imports the description a server publishes into the collection called Shop API:
+
+```sh
+curl -fsS localhost:8000/openapi.json | butter import - --into @shop-api
+```
+
+Butter can't remember a piped description for [comparing responses](specification.md), so save it to a file and import that if you want it.
+
+Butter knows the names of the collections you have opened in the app, and of those you made or imported into from the command line with `new`, `import` or `convert --into`. `butter list` shows them with their paths.
+
+Case and punctuation don't matter: `@shop-api` and `"@Shop API"` find the same collection. `@shop-api/orders` is a folder inside it. Names also work with `run`, `test`, `export`, `convert`, `check-secrets` and `spec`.
+
+When two collections share a name, such as after `convert --into` made a copy, Butter lists both paths and you give the one you mean. For a folder that is really called `@shop`, write `./@shop`.
+
 ### Examples
 
 Example responses come along. From an API description, each response of an operation becomes an example of its request. When the description gives no example body, Butter makes one from the schema and says so in the example's description. A newer version adds examples for responses that had none and leaves yours alone.

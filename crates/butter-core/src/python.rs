@@ -122,7 +122,7 @@ pub fn defaults_file() -> Option<PathBuf> {
 }
 
 /// Butter's state folder.
-pub(crate) fn state_dir() -> Option<PathBuf> {
+pub fn state_dir() -> Option<PathBuf> {
     xdg("XDG_STATE_HOME", ".local/state")
 }
 

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use butter_core::collection::{Collection, Kind, Node};
 use butter_core::git::{self, Repo};
+use butter_core::known;
 use butter_core::snippet::{self, Language};
 use gpui::AppContext as _;
 use gpui::BorrowAppContext as _;
@@ -320,6 +321,12 @@ impl Workspace {
                 self.recent.add(&collection.root, &collection.name);
                 if let Err(err) = self.recent.save() {
                     log::warn!("can't save the recent collections: {err}");
+                }
+                // For the command line, where `@name` stands for the folder.
+                if let Some(state) = crate::paths::state_dir()
+                    && let Err(err) = known::remember(&state, &collection.root, &collection.name)
+                {
+                    log::warn!("can't save the known collections: {err}");
                 }
                 window.set_window_title(&format!("{} — Butter", collection.name));
                 let collection = Arc::new(collection);
@@ -1422,6 +1429,11 @@ impl Workspace {
         self.recent.remove(path);
         if let Err(err) = self.recent.save() {
             log::warn!("can't save the recent collections: {err}");
+        }
+        if let Some(state) = crate::paths::state_dir()
+            && let Err(err) = known::forget(&state, path)
+        {
+            log::warn!("can't save the known collections: {err}");
         }
         cx.notify();
     }

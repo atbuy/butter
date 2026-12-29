@@ -42,6 +42,7 @@ fn prose(text: &str) -> String {
                 || core.ends_with("(...)")
                 || core.ends_with(":ENV")
                 || core.starts_with("~/")
+                || core.starts_with('@')
                 || core.starts_with("./")
                 || (core.starts_with('.') && core.len() > 1)
                 || core == "?"
