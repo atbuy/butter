@@ -102,14 +102,21 @@ butter test . --env Staging --reporter junit=report.xml
 
 More about [writing tests](docs/scripts.md) and [running them in CI](docs/ci.md)
 
+Butter can also compare every response with your OpenAPI file, list what no test covers, and find tests that would pass whatever the API answers. [Check against the specification](docs/specification.md)
+
+## Let AI agents help
+
+Claude Code, opencode and Codex can send your requests and write their tests through Butter, as far as you allow: which environments, which hosts and which changes. Secrets stay hidden from them, and the app shows what they did and can ask you before each request. It is all off until you turn it on. [Using AI agents](docs/agents.md)
+
 ## Bring your collections
 
 Import OpenAPI and Swagger descriptions, cURL commands, HAR files and collections from other API clients. Butter tells you about anything it couldn't carry over. You can export again at any time. [Formats and commands](docs/import-export.md)
 
 ## Also included
 
-- **Authentication:** Basic, Bearer, API key, Digest, OAuth 2.0, AWS Signature v4, NTLM and client certificates
+- **Authentication:** Basic, Bearer, API key, Digest, WSSE, AWS Signature v4, NTLM and client certificates
 - **Environments:** variables at every level, and a color for each environment so you see where a request will go
+- **Protection for production:** a password for an environment's secrets, or a question before anything is sent with it
 - **Sending together:** select requests in the sidebar and send them at once, with their timings side by side
 - **Comparing responses:** what differs between two requests, two environments or two sends, ignoring the fields you choose
 - **Saved examples:** keep a response with its request, or write one by hand; Butter finds likely secrets and offers to hide them
@@ -127,7 +134,9 @@ The documentation is at **[atbuy.github.io/butter](https://atbuy.github.io/butte
 - [Installing](https://atbuy.github.io/butter/install.html)
 - [Git and secrets](https://atbuy.github.io/butter/git.html)
 - [Scripts and tests](https://atbuy.github.io/butter/scripts.html)
+- [Check against the specification](https://atbuy.github.io/butter/specification.html)
 - [Running tests in CI](https://atbuy.github.io/butter/ci.html)
+- [AI agents](https://atbuy.github.io/butter/agents.html)
 - [Import, export and convert](https://atbuy.github.io/butter/import-export.html)
 - [Themes, shortcuts and history](https://atbuy.github.io/butter/customize.html)
 

@@ -95,20 +95,48 @@ def _():
 
 ## Tests that can't fail
 
-Some tests pass whatever the API answers: `expect(res).to.exist`, `res.status` with `gt 0`, or an `expect` in a `try` that swallows the error. `--check-tests` finds them:
+Some tests pass whatever the API answers: `expect(res).to.exist`, `res.status` with `gt 0`, or an `expect` in a `try` that swallows the error. The first test here is one of them:
+
+```js
+test("the order is there", () => {
+  expect(res).to.exist;
+});
+
+test("the order is open", () => {
+  expect(res.body.id).to.equal(1043);
+  expect(res.body.status).to.equal("open");
+});
+```
+
+`--check-tests` finds it:
+
+<!-- demo: terminal -->
 
 ```sh
-butter test shop-api --env local --check-tests
+butter test shop-api/orders/get-order.butter --env local --check-tests
 ```
-
-After each response, Butter runs the request's assertions and JavaScript tests again on changed copies of it: another status, fields that are missing or have another type, other values, empty and longer lists, other headers. Nothing more is sent, and nothing the scripts save is kept. A test that passes on every copy fails the request:
 
 ```output
-✗ “the order is there” can fail
-  it passed on all 94 changed responses, so it can't notice a broken API
+Shop API · local
+
+  ✗ GET     Get order  200 OK               1 ms      40 B
+      ! no test notices when res.body.total is missing
+      ✓ res.status eq 200
+      ✗ “the order is there” can fail
+        it passed on all 49 changed responses, so it can't notice a broken API
+      ✓ the order is there
+      ✓ the order is open
+
+1 request: 0 passed, 1 failed · 352 ms
+2 assertions: 1 passed, 1 failed
+2 tests: 2 passed
 ```
 
-Butter also warns about changes that no test notices, such as `res.body.total is missing`. That may be fine: not every field needs a test.
+<!-- end demo -->
+
+After each response, Butter runs the request's assertions and JavaScript tests again on changed copies of it: another status, fields that are missing or have another type, other values, empty and longer lists, other headers. Nothing more is sent, and nothing the scripts save is kept. A test that passes on every copy fails the request.
+
+Butter also warns, with a `!`, about changes that no test notices. That may be fine: not every field needs a test.
 
 Tests that fail on the response as it is aren't judged, and while there are any, the warnings are left out. Python tests aren't either, as they aren't sandboxed. When a request's tests need more than 10 seconds for this, a note says so and none is called weak.
 

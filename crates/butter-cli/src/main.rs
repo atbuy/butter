@@ -53,7 +53,7 @@ enum Command {
     #[command(after_long_help = NEW_EXAMPLES)]
     New(NewArgs),
 
-    /// Import cURL commands or a HAR file into a collection
+    /// Import an OpenAPI file, cURL commands, a HAR file or another collection
     #[command(after_long_help = IMPORT_EXAMPLES)]
     Import(ImportArgs),
 
@@ -87,7 +87,7 @@ enum Command {
     /// Print a manual page
     #[command(after_long_help = MAN_EXAMPLES)]
     Man {
-        /// A command to print the page of, such as `run`
+        /// A command to print the page of, such as `run` or `spec-show`
         command: Option<String>,
     },
 }
@@ -204,7 +204,7 @@ struct ShowArgs {
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
 
-    /// The operation to show, such as \"POST /orders\", or its operationId
+    /// The operation to show, such as "POST /orders", or its operationId
     #[arg(long, value_name = "OPERATION")]
     operation: Option<String>,
 
@@ -308,7 +308,7 @@ Examples:
   butter import openapi.yaml --into apis/shop
   butter import session.har --type fetch --host api.shop.test
   butter import session.har --into shop/recorded --dry-run
-  pbpaste | butter import - --into my-api
+  wl-paste | butter import - --into my-api
   butter import calls.sh --into my-api --report import-report.txt
 
 What is read (each file is recognized by what it holds):
@@ -1231,17 +1231,18 @@ fn man(command: Option<&str>) -> Outcome {
     let mut cli = Cli::command().disable_help_subcommand(true);
     // Adds global options, such as --color, to every command.
     cli.build();
-    let names: Vec<String> = cli
-        .get_subcommands()
-        .map(|c| c.get_name().to_owned())
-        .collect();
+    let pages = man_pages(&cli);
     let (page, see_also) = match command {
         None => {
-            let pages: Vec<String> = names.iter().map(|n| format!("butter-{n}(1)")).collect();
-            (cli, pages.join(", "))
+            let others: Vec<String> = cli
+                .get_subcommands()
+                .map(|c| format!("butter-{}(1)", c.get_name()))
+                .collect();
+            (cli, others.join(", "))
         }
         Some(name) => {
-            let Some(sub) = cli.find_subcommand(name) else {
+            let Some((_, page, parent)) = pages.iter().find(|(page, ..)| page == name) else {
+                let names: Vec<&str> = pages.iter().map(|(name, ..)| name.as_str()).collect();
                 report::usage_error(&format!(
                     "there is no command `{name}`: choose one of {}",
                     names.join(", ")
@@ -1249,8 +1250,8 @@ fn man(command: Option<&str>) -> Outcome {
                 return Outcome::Usage;
             };
             (
-                sub.clone().name(format!("butter-{name}")),
-                "butter(1)".to_owned(),
+                (*page).clone().name(format!("butter-{name}")),
+                format!("{parent}(1)"),
             )
         }
     };
@@ -1264,6 +1265,23 @@ fn man(command: Option<&str>) -> Outcome {
             Outcome::Usage
         }
     }
+}
+
+/// Every command with a page: its name, such as `spec-show` for `butter spec
+/// show`, itself, and the page it belongs to.
+fn man_pages(cli: &clap::Command) -> Vec<(String, &clap::Command, String)> {
+    let mut pages = Vec::new();
+    for command in cli.get_subcommands() {
+        let name = command.get_name();
+        pages.push((name.to_owned(), command, "butter".to_owned()));
+        for part in command.get_subcommands() {
+            if part.get_name() != "help" {
+                let page = format!("{name}-{}", part.get_name());
+                pages.push((page, part, format!("butter-{name}")));
+            }
+        }
+    }
+    pages
 }
 
 /// A manual page in roff, with the help's "Examples:" and "Exit codes:"

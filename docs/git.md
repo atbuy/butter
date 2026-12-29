@@ -24,6 +24,8 @@ A request changed on both sides of a merge is shown field by field, so you can t
 
 Mark a variable as secret and its file keeps only the name. The value goes to your system's <abbr title="Where your desktop keeps passwords, such as GNOME Keyring or KWallet">keyring</abbr> or, when none is running, to `.butter/secrets.json` in the collection, which is encrypted and ignored by Git. Butter also points out plain values that look like a token or password.
 
+Programs you run can read your keyring. For an environment where that isn't enough, such as production, [protect it with a password](variables.md#protecting-an-environment-with-a-password).
+
 Before a commit, Butter checks the staged changes for:
 
 - values of your secret variables

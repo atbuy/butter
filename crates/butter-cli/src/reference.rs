@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use clap::{Arg, CommandFactory as _};
+use clap::{Arg, Command, CommandFactory as _};
 
 use crate::Cli;
 
@@ -44,6 +44,7 @@ fn prose(text: &str) -> String {
                 || core.starts_with("~/")
                 || core.starts_with("./")
                 || (core.starts_with('.') && core.len() > 1)
+                || core == "?"
                 || core.contains("://")
                 || core.contains(['{', '}', '<', '>', '*', '[', '=', '_']);
             if as_code && !core.contains('`') {
@@ -187,46 +188,61 @@ fn argument(out: &mut String, command: &str, arg: &Arg) {
     }
 }
 
+/// A command's section, `name` being what follows `butter`, such as `spec show`.
+fn describe(out: &mut String, name: &str, command: &Command) {
+    let about = command
+        .get_long_about()
+        .or(command.get_about())
+        .unwrap_or_else(|| panic!("{name} has no description"));
+    let usage = command.clone().render_usage().to_string();
+    let usage: Vec<&str> = usage
+        .trim_start_matches("Usage: ")
+        .lines()
+        .map(str::trim)
+        .collect();
+    let usage = usage.join("\n");
+    let _ = write!(
+        out,
+        "## butter {name}\n\n{}.\n\n```sh\n{usage}\n```\n\n",
+        prose(&about.to_string())
+    );
+    for arg in command.get_arguments() {
+        if !arg.is_hide_set() && !arg.is_global_set() && arg.get_id() != "help" {
+            argument(out, name, arg);
+        }
+    }
+    let extra = command
+        .get_after_long_help()
+        .map_or_default(ToString::to_string);
+    for part in extra.split("\n\n") {
+        let lines: Vec<&str> = part.lines().collect();
+        let Some((title, lines)) = lines.split_first() else {
+            continue;
+        };
+        let title = title.trim().trim_end_matches(':');
+        assert!(!lines.is_empty(), "{name}: “{title}” has no text");
+        let (title, note) = title.split_once(" (").unwrap_or((title, ""));
+        let _ = write!(out, "### `{name}`: {}\n\n", in_heading(title));
+        if !note.is_empty() {
+            let note = note.trim_end_matches(')');
+            let _ = write!(out, "{}{}.\n\n", note[..1].to_uppercase(), &note[1..]);
+        }
+        block(out, title, lines);
+    }
+}
+
 #[test]
 fn docs_describe_every_command() {
     let mut cli = Cli::command().disable_help_subcommand(true);
     cli.build();
     let mut out = String::new();
     for command in cli.get_subcommands() {
-        let name = command.get_name();
-        let about = command
-            .get_long_about()
-            .or(command.get_about())
-            .unwrap_or_else(|| panic!("{name} has no description"));
-        let usage = command.clone().render_usage().to_string();
-        let usage = usage.trim_start_matches("Usage: ");
-        let _ = write!(
-            out,
-            "## butter {name}\n\n{}.\n\n```sh\n{usage}\n```\n\n",
-            prose(&about.to_string())
-        );
-        for arg in command.get_arguments() {
-            if !arg.is_hide_set() && !arg.is_global_set() && arg.get_id() != "help" {
-                argument(&mut out, name, arg);
+        describe(&mut out, command.get_name(), command);
+        for part in command.get_subcommands() {
+            if part.get_name() != "help" {
+                let name = format!("{} {}", command.get_name(), part.get_name());
+                describe(&mut out, &name, part);
             }
-        }
-        let extra = command
-            .get_after_long_help()
-            .map_or_default(ToString::to_string);
-        for part in extra.split("\n\n") {
-            let lines: Vec<&str> = part.lines().collect();
-            let Some((title, lines)) = lines.split_first() else {
-                continue;
-            };
-            let title = title.trim().trim_end_matches(':');
-            assert!(!lines.is_empty(), "{name}: “{title}” has no text");
-            let (title, note) = title.split_once(" (").unwrap_or((title, ""));
-            let _ = write!(out, "### `{name}`: {}\n\n", in_heading(title));
-            if !note.is_empty() {
-                let note = note.trim_end_matches(')');
-                let _ = write!(out, "{}{}.\n\n", note[..1].to_uppercase(), &note[1..]);
-            }
-            block(&mut out, title, lines);
         }
     }
     out.push_str("## Options of every command\n\n");

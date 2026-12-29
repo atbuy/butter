@@ -85,12 +85,56 @@ fn man_pages_have_the_usual_sections() {
 }
 
 #[test]
+fn every_page_a_man_page_names_is_there() {
+    let mut names = vec![String::new()];
+    let mut next = 0;
+    while let Some(name) = names.get(next).cloned() {
+        let args: Vec<&str> = ["man", &name]
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .collect();
+        let output = butter(&args);
+        assert!(output.status.success(), "{name} has no page");
+        let page = stdout(&output).replace("\\-", "-");
+        for (at, _) in page.match_indices("(1)") {
+            let word = page[..at].rsplit([' ', '\n']).next().unwrap();
+            let other = word.strip_prefix("butter").unwrap().trim_start_matches('-');
+            if !names.iter().any(|n| n == other) {
+                names.push(other.to_owned());
+            }
+        }
+        next += 1;
+    }
+    for name in ["spec-untested", "spec-show", "mcp-setup"] {
+        assert!(names.iter().any(|n| n == name), "{name} isn't named");
+    }
+    names.retain(|n| !n.is_empty());
+
+    // The downloads have them all.
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let list = |file: &str, before: &str, after: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
+        let (_, rest) = text.split_once(before).unwrap();
+        let (list, _) = rest.split_once(after).unwrap();
+        let mut list: Vec<String> = list.split_whitespace().map(str::to_owned).collect();
+        list.sort();
+        list
+    };
+    names.sort();
+    assert_eq!(list("Makefile", "CLI_COMMANDS := ", "\n"), names);
+    assert_eq!(
+        list(".github/workflows/release.yml", "for c in ", "; do"),
+        names
+    );
+}
+
+#[test]
 fn an_unknown_man_page_is_a_usage_error() {
     let output = butter(&["man", "nope"]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "error: there is no command `nope`: choose one of run, test, new, import, convert, export, check-secrets, spec, mcp, completions, man\n"
+        "error: there is no command `nope`: choose one of run, test, new, import, convert, export, check-secrets, spec, spec-untested, spec-show, mcp, mcp-setup, completions, man\n"
     );
 }
 

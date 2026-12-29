@@ -79,7 +79,22 @@ Examples are exported to every format except `workspace`, which has no place for
 
 ## Copy as code
 
-A request can be copied as cURL, HTTPie, JavaScript `fetch` or Python code from the copy button beside Send. `butter run --print` does the same from the command line.
+A request can be copied as cURL, HTTPie, JavaScript `fetch` or Python code from the copy button beside Send. `butter run --print` does the same from the command line. Secret values stay as their names unless you add `--show-secrets`:
+
+<!-- demo: terminal -->
+
+```sh
+butter run shop-api/orders/create-order.butter --env local --print curl
+```
+
+```output
+curl http://localhost:8080/orders \
+  --header 'Content-Type: application/json' \
+  --header 'Authorization: Bearer {{token}}' \
+  --data-raw '{ "sku": "TPS-001", "quantity": 3 }'
+```
+
+<!-- end demo -->
 
 ## File formats
 

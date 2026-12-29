@@ -2,11 +2,32 @@
 
 When a collection comes from an OpenAPI or Swagger file, Butter can compare every response with what the file says, and list what your tests don't cover yet.
 
-<!-- demo: command -->
+<!-- demo: terminal -->
 
 ```sh
-butter test shop-api --check-spec
+butter test shop-api --env local --check-spec
 ```
+
+```output
+Shop API · local · 2 requests
+
+  orders
+    ✗ GET     List orders  200 OK               1 ms      68 B
+        ✓ res.status eq 200
+        ✗ res.body.orders[0].total matches the specification
+          expected a number, got "73.50" (and 1 more like it)
+    ✓ GET     Get order    200 OK               1 ms      40 B
+        ✓ res.status eq 200
+        ✓ the response matches the specification
+
+2 requests: 1 passed, 1 failed · 312 ms
+4 assertions: 3 passed, 1 failed
+
+Failed
+  ✗ orders / List orders: 1 assertion failed
+```
+
+<!-- end demo -->
 
 ## Which file it is
 
@@ -42,20 +63,27 @@ A request is matched to its operation by method and path. These are compared:
 | Headers      | Required ones are there, and values fit their schemas                                 |
 | Body         | JSON fits its schema: types, required fields, allowed values, limits and formats      |
 
-Each difference is reported as a check that failed, with the field it is about:
-
-```output
-✗ res.body.items[0].price matches the specification
-  expected a number, got "12.50" (and 3 more like it)
-```
+Each difference is reported as a check that failed, with the field it is about. When the same is wrong with every entry of a list, it is reported once.
 
 A field marked `writeOnly`, such as a password, mustn't be in a response. Fields the schema doesn't mention are fine unless it says `additionalProperties: false`. A request the specification doesn't have gets a warning and still counts by its own tests.
 
 ## What isn't tested
 
+<!-- demo: terminal -->
+
 ```sh
 butter spec untested shop-api
 ```
+
+```output
+POST    /orders       no tests
+GET     /orders/{id}  not tested: 404
+DELETE  /orders/{id}  no request
+
+3 of 4 operations not fully tested
+```
+
+<!-- end demo -->
 
 This lists operations with no request, with requests but no tests, and documented statuses that no test names. A status counts when an assertion on `res.status` has it after `eq` or `in`, or when a line of a test script has both the word `status` and the number. `default` isn't counted.
 

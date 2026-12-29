@@ -10,7 +10,7 @@ A collection is a folder on your disk. Its folders are the ones you see in the a
 | `orders/create-order.butter`    | A [request](request-files.md)                                |
 | `orders/create-order.test.js`   | A [script](request-files.md#scripts) of that request         |
 | `.env`                          | Values for [`{{process.env.NAME}}`](variables.md#the-process-environment) |
-| `.butter/`                      | Settings for your computer only, ignored by Git              |
+| `.butter/`                      | [Settings for your computer only](#settings-for-your-computer-only), ignored by Git |
 
 ## The collection
 
@@ -141,3 +141,16 @@ secrets = ["token", { name = "oldToken", enabled = false }]
 ### `color`
 
 A color for the environment, such as `"#d97706"`, so that production doesn't look like staging in the app.
+
+## Settings for your computer only
+
+What only fits your own computer isn't in these files. Butter keeps it in the `.butter` folder of the collection or with your account's settings, never in Git. In the app, open the collection's settings for:
+
+- **Certificates:** client certificates for servers that ask for one, more certificate authorities to trust, and servers whose certificates aren't checked
+- **Proxy:** the system's proxy, none, or one of the collection's own
+- **Python:** which Python runs the scripts
+- **Agents:** what [AI agents](agents.md#what-agents-may-do) may do
+
+The environment editor has two more: [asking before a request is sent](variables.md#confirming-before-a-request-is-sent) and [protecting an environment with a password](variables.md#protecting-an-environment-with-a-password).
+
+On the same computer, `butter` follows all of this except the choice of Python, which it takes from `--python`. In CI, give it what it needs as [options](commands.md#butter-test), such as `--cert`, `--cacert` and `--proxy`.

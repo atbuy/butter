@@ -55,6 +55,9 @@ test('what butter prints', () => {
     'title:a/b.butter:2:45', 'comment:••••', 'fail:Found 1 possible secret in 1 file.',
   ]);
   assert.deepEqual(kinds('    GET     List orders  {{baseUrl}}/orders', 'output'), ['get:GET', 'comment:{{baseUrl}}/orders']);
+  assert.deepEqual(kinds('GET     /orders/{id}  not tested: 401, 404', 'output'), ['get:GET', 'post:not tested: 401, 404']);
+  assert.deepEqual(kinds('      ! no test notices when the status is 500', 'output'), ['post:      !']);
+  assert.deepEqual(kinds('/home/ada/.codex/config.toml\n+ args = ["mcp"]', 'output'), ['comment:/home/ada/.codex/config.toml', 'string:+ args = ["mcp"]']);
 });
 
 test('a prompt goes before each command and nothing else', () => {

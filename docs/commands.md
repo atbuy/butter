@@ -375,7 +375,7 @@ Secret values are hidden in every report.
 
 ### `test`: choosing requests
 
-`--include` and `--exclude` take patterns for request files, relative to the collection: `*` and ? within one folder or name, `**` for any folders. A pattern that matches a folder takes everything in it. `--tag` runs requests with any of the tags given, `--exclude-tag` leaves them out. Tags are set in the request file:
+`--include` and `--exclude` take patterns for request files, relative to the collection: `*` and `?` within one folder or name, `**` for any folders. A pattern that matches a folder takes everything in it. `--tag` runs requests with any of the tags given, `--exclude-tag` leaves them out. Tags are set in the request file:
 
 ```toml
 .butter  tags = ["smoke", "orders"]
@@ -463,7 +463,7 @@ butter new portable --format opencollection
 
 ## butter import
 
-Import cURL commands or a HAR file into a collection.
+Import an OpenAPI file, cURL commands, a HAR file or another collection.
 
 ```sh
 butter import [OPTIONS] <FILE>...
@@ -524,7 +524,7 @@ butter import workspace.yaml --into apis/shop --format bru
 butter import openapi.yaml --into apis/shop
 butter import session.har --type fetch --host api.shop.test
 butter import session.har --into shop/recorded --dry-run
-pbpaste | butter import - --into my-api
+wl-paste | butter import - --into my-api
 butter import calls.sh --into my-api --report import-report.txt
 ```
 
@@ -843,13 +843,58 @@ A documented status counts when an assertion on `res.status` names it with eq or
 | 1    | something isn't tested (listed)                      |
 | 2    | there is no specification, or it can't be read       |
 
+## butter spec untested
+
+List the operations and statuses no test covers.
+
+```sh
+butter spec untested [OPTIONS] [PATH]
+```
+
+### `spec untested [PATH]`
+
+The collection, or a folder of it. The default is `.`.
+
+### `spec untested --spec <FILE>`
+
+Use this specification rather than the collection's.
+
+### `spec untested --output <FORMAT>`
+
+Output format. Short form: `-o`. The default is `pretty`.
+
+| Value    | Meaning                        |
+|----------|--------------------------------|
+| `pretty` | Readable, colored lines        |
+| `json`   | One JSON document, for scripts |
+
+## butter spec show
+
+List the operations, or show what the specification says about one.
+
+```sh
+butter spec show [OPTIONS] [PATH]
+```
+
+### `spec show [PATH]`
+
+The collection, a folder, or the request whose operation to show. The default is `.`.
+
+### `spec show --operation <OPERATION>`
+
+The operation to show, such as "POST /orders", or its operationId.
+
+### `spec show --spec <FILE>`
+
+Use this specification rather than the collection's.
+
 ## butter mcp
 
 Let AI agents use Butter, as far as you allow in the app.
 
 ```sh
 butter mcp [OPTIONS]
-       butter mcp <COMMAND>
+butter mcp <COMMAND>
 ```
 
 ### `mcp --dir <DIR>`
@@ -878,6 +923,28 @@ Nothing until you turn AI agents on in the app's settings. Then, for each collec
 |------|-------------------------------------------------------------------|
 | 0    | the agent went away, or setup is done                             |
 | 2    | AI agents are turned off, or an agent's settings can't be changed |
+
+## butter mcp setup
+
+Add Butter to an agent's settings, showing the change first.
+
+```sh
+butter mcp setup [OPTIONS] [AGENT]
+```
+
+### `mcp setup [AGENT]`
+
+The agent to add Butter to. The default is each one found, asking first.
+
+One of `claude-code`, `opencode`, `codex`.
+
+### `mcp setup --remove`
+
+Remove Butter from the agent's settings.
+
+### `mcp setup --yes`
+
+Make the change without asking.
 
 ## butter completions
 
@@ -911,7 +978,7 @@ butter man [OPTIONS] [COMMAND]
 
 ### `man [COMMAND]`
 
-A command to print the page of, such as `run`.
+A command to print the page of, such as `run` or `spec-show`.
 
 ### `man`: examples
 

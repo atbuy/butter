@@ -81,7 +81,7 @@ jobs:
           mkdir "$PACKAGE"
           cp out/butter README.md LICENSE.md "$PACKAGE/"
           out/butter man > "$PACKAGE/butter.1"
-          for c in run test new import convert export check-secrets completions man; do
+          for c in run test new import convert export check-secrets spec spec-untested spec-show mcp mcp-setup completions man; do
             out/butter man "$c" > "$PACKAGE/butter-$c.1"
           done
           tar --owner=0 --group=0 -czf "$PACKAGE.tar.gz" "$PACKAGE"

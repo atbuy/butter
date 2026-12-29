@@ -2,7 +2,7 @@
 
 ## Themes
 
-Butter comes with four themes, Butter, Slate, Sage and Plum, each in light and dark. Choose one in Settings (`Ctrl+,`).
+Butter comes with four themes, Butter, Slate, Sage and Plum, each in light and dark. Choose one in Settings (`Ctrl+,`). Settings can also turn off most motion, and the line in the [environment's color](collection-files.md#color) under the header.
 
 To add your own, put a JSON file in `~/.config/butter/themes`. It needs only the colors you want to change; the rest come from the Butter theme. The [built-in themes](https://github.com/atbuy/butter/tree/main/crates/butter-app/assets/themes) show every color's name.
 

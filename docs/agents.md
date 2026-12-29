@@ -5,11 +5,33 @@ Butter lets AI agents such as Claude Code, opencode and Codex read your requests
 ## Turning it on
 
 1. In Settings (`Ctrl+,`), choose **Agents** and switch on **AI agents**.
-2. Next to your agent, choose **Connect…**. Butter shows the lines it adds to the agent's own settings before it writes them. From a terminal, `butter mcp setup` does the same.
+2. Next to your agent, choose **Connect…**. Butter shows the lines it adds to the agent's own settings before it writes them.
 3. Choose **Permissions for** your collection, and allow an environment.
 4. Start the agent again, in the collection's folder or one above it.
 
+From a terminal, `butter mcp setup` finds the agents you have and offers to connect each. Name one to connect only that:
+
+<!-- demo: terminal -->
+
+```sh
+butter mcp setup codex
+```
+
+```output
+/home/ada/.codex/config.toml
++ [mcp_servers.butter]
++ command = "butter"
++ args = ["mcp"]
+
+Add Butter to Codex? [y/N] y
+✓ Added. Start Codex again to use it.
+```
+
+<!-- end demo -->
+
 The agent starts the [`butter mcp`](commands.md#butter-mcp) command, so `butter` has to be on your `PATH`. The app doesn't have to be open, unless you want to be [asked first](#being-asked-first). Any other agent that speaks the Model Context Protocol can use Butter too: give it the command `butter mcp`.
+
+You can use several agents at once, or the same one in several terminals. The permissions are the collection's, so they are the same for all of them.
 
 Then ask for what you want, such as:
 
@@ -36,6 +58,7 @@ An environment [protected with a password](variables.md#protecting-an-environmen
 
 With **Ask**, nothing is sent until you say so. The Agents bar turns yellow when an agent waits for you. Open it to see the request, with its address, headers and body, then choose **Allow once** or **Don't allow**.
 
+- When several agents ask, each request waits by itself, with the agent's name.
 - You have 50 seconds. No answer means no, and so does a collection that isn't open in the app.
 - **Allow once** is for that one request, and for where its answers lead among the hosts you listed. In a run, you are asked about each request, and the run stops at the first one you don't allow.
 - Secrets show as `[hidden by Butter]`, as the agent sees them.
@@ -78,7 +101,7 @@ While AI agents are on, the **Agents** bar is at the bottom of the sidebar. It l
 - A change to a file opens with the lines that changed. **Undo change** puts the files back as they were, unless they changed again since.
 - A request that was blocked says why.
 
-The square button stops agents in every collection, in the middle of a run too, until you let them continue. A request already on its way may still arrive.
+The square button stops every agent, in every collection, in the middle of a run too, until you let them continue. A request already on its way may still arrive.
 
 What agents send is also in the [history](customize.md#history), marked with a robot. The robot button above the history shows only those.
 
@@ -99,7 +122,7 @@ What agents send is also in the [history](customize.md#history), marked with a r
 | `set_tests`         | Replaces a request's assertions or JavaScript tests               |
 | `write_request`     | Creates a request, or edits one                                   |
 
-Every answer to a send names the environment and the final address. Values that requests keep, such as the token of a login, last until the agent quits, for each environment apart. A run stops after about 25 seconds, before agents stop waiting, and the agent goes on from there.
+Every answer to a send names the environment and the final address. Values that requests keep, such as the token of a login, last until the agent quits. They are kept apart for each environment, and other agents don't see them. A run stops after about 25 seconds, before agents stop waiting, and the agent goes on from there.
 
 Most agents ask you before they use a tool that sends or writes. `codex exec` can't ask, so it refuses those tools until its settings for the server have `default_tools_approval_mode = "approve"`.
 
