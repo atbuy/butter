@@ -723,22 +723,31 @@ fn a_runaway_loop_is_stopped() {
 
 #[test]
 fn a_run_can_be_cancelled() {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&cancel);
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        flag.store(true, Ordering::Relaxed);
-    });
-    let started = Instant::now();
-    let outcome = run(
-        &[script("console.log('started'); await bru.sleep(60000);")],
-        &input(Phase::PreRequest, None),
-        Limits::default(),
-        &cancel,
-    );
-    assert!(started.elapsed() < Duration::from_secs(2));
-    assert_eq!(outcome.error.as_ref().unwrap().kind, ErrorKind::Cancelled);
-    assert_eq!(logs(&outcome), ["started"]);
+    let cancelled_after = |delay: Duration| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let stopped = std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            flag.store(true, Ordering::Relaxed);
+            Instant::now()
+        });
+        let outcome = run(
+            &[script("console.log('started'); await bru.sleep(60000);")],
+            &input(Phase::PreRequest, None),
+            Limits::default(),
+            &cancel,
+        );
+        let took = stopped.join().unwrap().elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(outcome.error.as_ref().unwrap().kind, ErrorKind::Cancelled);
+        logs(&outcome) == ["started"]
+    };
+    // On a busy computer the script may not have started when it is cancelled:
+    // it then gets longer.
+    let started = [50, 500, 5000]
+        .into_iter()
+        .any(|delay| cancelled_after(Duration::from_millis(delay)));
+    assert!(started);
 }
 
 #[test]

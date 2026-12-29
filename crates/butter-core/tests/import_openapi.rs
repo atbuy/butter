@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use butter_core::collection::{Collection, Format, ImportSettings, Node};
 use butter_core::import::{self, Import, ImportError, Item, Level, Options, Source};
@@ -611,12 +611,18 @@ fn a_description_that_matches_nothing_is_a_first_import() {
     assert_eq!(added.paths, [PathBuf::from("pets")]);
 }
 
-#[test]
-fn thousands_of_operations_in_seconds() {
+/// How long this thread has kept a processor busy.
+fn busy() -> Duration {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    Duration::from_nanos(stat.split(' ').next().unwrap().parse().unwrap())
+}
+
+/// How long importing `paths` paths of two operations each takes.
+fn time_to_import(paths: usize) -> Duration {
     let mut spec = String::from(
         "openapi: 3.0.0\ninfo: {title: Big, version: '1'}\nservers: [{url: 'https://big.example.test'}]\npaths:\n",
     );
-    for i in 0..3000 {
+    for i in 0..paths {
         let _ = write!(
             spec,
             "  /things{i}/{{id}}:\n    get:\n      tags: [t{}]\n      parameters: [{{name: id, in: path, required: true, schema: {{type: integer}}}}]\n    post:\n      tags: [t{}]\n      requestBody: {{content: {{application/json: {{schema: {{$ref: '#/components/schemas/Thing'}}}}}}}}\n",
@@ -628,11 +634,24 @@ fn thousands_of_operations_in_seconds() {
     for i in 0..200 {
         let _ = writeln!(spec, "        field{i}: {{type: string}}");
     }
-    let start = Instant::now();
+    let start = busy();
     let import = parse(&spec);
-    let elapsed = start.elapsed();
-    assert_eq!(import.counts(), (6000, 40));
-    // Generous for unoptimised test builds; release builds are far quicker.
-    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    let elapsed = busy().saturating_sub(start);
+    assert_eq!(import.counts(), (2 * paths, 40));
+    elapsed
+}
+
+/// Ten times the operations take about ten times as long, however fast or
+/// busy the computer is. Work that grows with the square of them would take
+/// a hundred times as long.
+#[test]
+fn thousands_of_operations_take_no_longer_each() {
+    let small = time_to_import(300);
+    let large = time_to_import(3000);
+    assert!(large < small * 30, "{small:?} for 600, {large:?} for 6000");
+}
+
+#[test]
+fn levels_have_names() {
     assert_eq!(Level::Changed.as_str(), "changed");
 }
