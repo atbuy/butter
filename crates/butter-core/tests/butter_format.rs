@@ -340,6 +340,18 @@ fn text() -> impl Strategy<Value = String> {
     ]
 }
 
+#[test]
+fn a_stray_carriage_return_is_refused_not_dropped() {
+    for text in ["\r\r\n", "name = \"a\"\r\n\r\r\n", "a = 1\r\r\nb = 2\r\r\n"] {
+        assert!(TomlFile::parse(text).is_err(), "{text:?}");
+    }
+    let error = TomlFile::parse("a = 1\r\nb = 2\r\r\n").unwrap_err();
+    assert_eq!(error.line(), 2, "{error}");
+    // Windows line endings alone are kept as they are.
+    let text = "a = 1\r\nb = 2\r\n";
+    assert_eq!(TomlFile::parse(text).unwrap().to_string(), text);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 

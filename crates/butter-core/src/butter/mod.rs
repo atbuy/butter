@@ -155,10 +155,11 @@ impl fmt::Display for TomlFile {
 }
 
 /// The text with `\r\n` turned into `\n` when every line ends in `\r\n`,
-/// and whether it did. Text with mixed line endings is left alone.
+/// and whether it did. Text with mixed line endings is left alone, and so is
+/// text with a stray `\r` before one, which the parser has to see to refuse.
 pub(crate) fn normalize(text: &str) -> (String, bool) {
     let lines = text.matches('\n').count();
-    let crlf = lines > 0 && text.matches("\r\n").count() == lines;
+    let crlf = lines > 0 && text.matches("\r\n").count() == lines && !text.contains("\r\r\n");
     if crlf {
         (text.replace("\r\n", "\n"), true)
     } else {
