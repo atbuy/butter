@@ -101,6 +101,11 @@ impl HistoryList {
         this
     }
 
+    #[cfg(test)]
+    pub(crate) fn search_field(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
     /// The list as the session has it, searched, with a heading per day.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let now = Zoned::now();

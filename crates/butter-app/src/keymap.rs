@@ -685,7 +685,8 @@ pub(crate) fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("left", CollapseOrParent, Some(actions::SIDEBAR)),
         KeyBinding::new("right", ExpandOrChild, Some(actions::SIDEBAR)),
         KeyBinding::new("enter", ToggleFolder, Some(actions::SIDEBAR)),
-        KeyBinding::new("space", ToggleFolder, Some(actions::SIDEBAR)),
+        // Not in a name or a search being typed: a bound key types nothing.
+        KeyBinding::new("space", ToggleFolder, Some("Sidebar && !Input")),
         KeyBinding::new("up", SelectPrevious, Some(actions::SETTINGS_NAV)),
         KeyBinding::new("down", SelectNext, Some(actions::SETTINGS_NAV)),
         KeyBinding::new("home", SelectFirst, Some(actions::SETTINGS_NAV)),

@@ -334,6 +334,32 @@ fn f2_renames_the_file_and_the_request(cx: &mut TestAppContext) {
     );
 }
 
+/// The Space key, which `simulate_input` doesn't press: it opens and closes
+/// folders in the tree.
+#[gpui::test]
+fn names_can_have_spaces(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.simulate_keystrokes("down down f2 a space b enter");
+    cx.run_until_parked();
+    assert!(f.read("auth/a-b.butter").contains("name = \"a b\""));
+
+    let sidebar = f.sidebar(cx);
+    for (kind, row) in [(Kind::Request, "  c d"), (Kind::Folder, "  c d/")] {
+        sidebar.update(cx, |s, cx| s.new_item(kind, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("c space d enter");
+        cx.run_until_parked();
+        let rows = f.rows(cx);
+        assert!(rows.iter().any(|r| r == row), "{rows:?}");
+    }
+
+    // In the tree it still opens and closes.
+    cx.simulate_keystrokes("home");
+    let open = f.rows(cx).len();
+    cx.simulate_keystrokes("space");
+    assert!(f.rows(cx).len() < open);
+}
+
 #[gpui::test]
 fn escape_cancels_a_rename(cx: &mut TestAppContext) {
     let (f, cx) = open(cx);

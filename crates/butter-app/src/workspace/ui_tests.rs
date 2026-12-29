@@ -536,6 +536,22 @@ fn active_tab(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<crate
 }
 
 #[gpui::test]
+fn the_history_search_can_have_spaces(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    cx.dispatch_action(crate::actions::ShowHistory);
+    cx.run_until_parked();
+    let search = cx.read_entity(&w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.history.read(cx).search_field().clone(),
+        _ => panic!("no collection is open"),
+    });
+    search.update_in(cx, |s, window, cx| s.focus(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("a space b");
+    assert_eq!(cx.read_entity(&search, |s, _| s.value().to_string()), "a b");
+}
+
+#[gpui::test]
 fn sent_requests_are_kept_shown_and_restored(cx: &mut TestAppContext) {
     let server = serve(|_| Some(json_reply(r#"{"ok":true}"#)));
     let f = fixture(cx);

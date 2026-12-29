@@ -196,7 +196,10 @@ fn docs_have_every_key_that_stays_the_same() {
                 .map(|key| super::key_of(key.inner()))
                 .collect();
             let place = binding.predicate().map(|p| p.to_string());
-            (place.unwrap_or_default(), keys.join(" "))
+            let place = place.unwrap_or_default();
+            // That a key types in a field goes without saying.
+            let place = place.trim_end_matches(" && !Input").to_owned();
+            (place, keys.join(" "))
         })
         .collect();
     let described: BTreeSet<(String, String)> = FIXED
