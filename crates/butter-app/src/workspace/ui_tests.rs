@@ -182,6 +182,124 @@ fn the_collection_is_switched_from_the_header(cx: &mut TestAppContext) {
     assert_eq!(title(cx), "Shop API — Butter");
 }
 
+/// The names in the list of recent collections, as kept on disk.
+fn listed() -> Vec<String> {
+    let recent = crate::recent::Recent::load();
+    recent
+        .collections()
+        .iter()
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+fn press(selector: &'static str, button: gpui::MouseButton, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("nothing drawn for {selector}"))
+        .center();
+    let none = gpui::Modifiers::none();
+    cx.simulate_mouse_down(at, button, none);
+    cx.simulate_mouse_up(at, button, none);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_collection_is_removed_from_butter_but_not_from_disk(cx: &mut TestAppContext) {
+    use gpui_component::WindowExt;
+    let left = gpui::MouseButton::Left;
+    let f = fixture(cx);
+    let bank = another_collection(&f);
+    let (w, cx) = window(Some(bank.clone()), cx);
+    w.update_in(cx, |w, window, cx| w.open(f.root.clone(), window, cx));
+    cx.run_until_parked();
+    assert_eq!(listed(), ["Shop API", "Bank API"]);
+
+    // Right-clicking the name offers it, and Cancel leaves all as it was.
+    press("collection-name", gpui::MouseButton::Right, cx);
+    let items = labels(&a11y_tree(cx), "MenuItem");
+    assert_eq!(items, ["Collection settings", "Remove…"]);
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert!(cx.update(WindowExt::has_active_dialog));
+    press("dialog-cancel", left, cx);
+    assert_eq!(listed(), ["Shop API", "Bank API"]);
+    // The name's tooltip is back once the menu has closed.
+    cx.read_entity(&w, |w, cx| match &w.screen {
+        Screen::Collection(open) => assert!(!open.collections.read(cx).has_context_menu()),
+        _ => unreachable!(),
+    });
+    assert_eq!(title(cx), "Shop API — Butter");
+
+    // So do the collection's settings. The one before it opens instead.
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::actions::CollectionSettings), cx);
+    });
+    press("remove-collection", left, cx);
+    press("dialog-ok", left, cx);
+    assert_eq!(listed(), ["Bank API"]);
+    assert_eq!(title(cx), "Bank API — Butter");
+    assert!(f.root.join("collection.butter").exists());
+
+    // Without another one, the start screen is left.
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::actions::RemoveCollection), cx);
+    });
+    press("dialog-ok", left, cx);
+    assert_eq!(listed(), Vec::<String>::new());
+    assert_eq!(title(cx), "Butter");
+    assert!(cx.read_entity(&w, |w, _| matches!(w.screen, Screen::Start)));
+    assert!(bank.join("collection.butter").exists());
+    // Its shortcuts work, and there is nothing to remove.
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::actions::RemoveCollection), cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.update(WindowExt::has_active_dialog));
+}
+
+#[gpui::test]
+fn removing_a_collection_asks_about_unsaved_edits(cx: &mut TestAppContext) {
+    let left = gpui::MouseButton::Left;
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter ctrl-l ctrl-a");
+    cx.simulate_input("https://example.com");
+    cx.run_until_parked();
+    let remove = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::actions::RemoveCollection), cx);
+        });
+        press("dialog-ok", left, cx);
+    };
+    remove(cx);
+    press("cancel", left, cx);
+    assert_eq!(listed(), ["Shop API"]);
+    assert_eq!(unsaved(&w, cx), 1);
+    remove(cx);
+    press("discard", left, cx);
+    assert_eq!(listed(), Vec::<String>::new());
+    assert_eq!(title(cx), "Butter");
+}
+
+#[gpui::test]
+fn the_start_screen_asks_before_it_drops_a_collection(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let mut recent = crate::recent::Recent::load();
+    recent.add(&f.root, "Shop API");
+    recent.save().unwrap();
+    let (_w, cx) = window(Some(f.dir.path().join("nothing")), cx);
+    // The button shows under the pointer.
+    let at = cx.debug_bounds("recent-0").unwrap().center();
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    press("remove-recent", gpui::MouseButton::Left, cx);
+    assert_eq!(listed(), ["Shop API"]);
+    press("dialog-ok", gpui::MouseButton::Left, cx);
+    assert_eq!(listed(), Vec::<String>::new());
+    assert!(f.root.exists());
+}
+
 #[gpui::test]
 fn switching_collections_asks_about_unsaved_edits(cx: &mut TestAppContext) {
     let f = fixture(cx);

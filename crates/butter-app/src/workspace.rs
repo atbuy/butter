@@ -28,12 +28,12 @@ use crate::actions::{
     CompareWithLast, ConvertCollection, CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython,
     CycleAppearance, EditEnvironments, ExportCollection, FocusSidebar, FocusUrl, GitHistory,
     GoBack, GoForward, ImportFile, NewCollection, NewExample, NewFolder, NewRequest, NextTab,
-    OpenCollection, OpenExampleAsRequest, OpenSettings, PreviousTab, Quit, ReopenClosedTab,
-    RunCollection, SaveAsExample, SaveRequest, SendRequest, SendSeveral, ShowAbout, ShowAuth,
-    ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowHistory, ShowParams, ShowPretty, ShowRaw,
-    ShowRequests, ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline,
-    ShowVars, SwitchCollection, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory,
-    ToggleSidebar,
+    OpenCollection, OpenExampleAsRequest, OpenSettings, PreviousTab, Quit, RemoveCollection,
+    ReopenClosedTab, RunCollection, SaveAsExample, SaveRequest, SendRequest, SendSeveral,
+    ShowAbout, ShowAuth, ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowHistory, ShowParams,
+    ShowPretty, ShowRaw, ShowRequests, ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests,
+    ShowTimeline, ShowVars, SwitchCollection, ToggleCopySecrets, ToggleCopyVariables,
+    ToggleHistory, ToggleSidebar,
 };
 use crate::agents_bar::{AgentsBar, AgentsEdge};
 use crate::collection_switcher::{CollectionSwitcher, CollectionSwitcherEvent};
@@ -388,7 +388,7 @@ impl Workspace {
                 self.refresh_git(window, cx);
             }
             Err(message) => {
-                self.screen = Screen::Start;
+                self.show_start(window);
                 crate::toast::show(crate::toast::Toast::error_message(&message), cx);
             }
         }
@@ -1364,6 +1364,73 @@ impl Workspace {
         });
     }
 
+    fn on_remove_collection(
+        &mut self,
+        _: &RemoveCollection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Screen::Collection(open) = &self.screen {
+            let (root, name) = (open.collection.root.clone(), open.collection.name.clone());
+            Self::ask_to_remove(root, &name, window, cx);
+        }
+    }
+
+    /// Asks whether to take a collection out of the list, and does so.
+    fn ask_to_remove(path: PathBuf, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let folder = path.clone();
+        crate::remove_dialog::open_dialog(&folder, name, window, cx, move |window, cx| {
+            this.update(cx, |this, cx| this.remove(&path, window, cx))
+                .ok();
+        });
+    }
+
+    /// Takes a collection out of the list. If it is the open one, that asks
+    /// about unsaved edits first, and another one opens in its place.
+    fn remove(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let is_open =
+            matches!(&self.screen, Screen::Collection(open) if open.collection.root == path);
+        if !is_open {
+            self.forget(path, cx);
+            return;
+        }
+        let unsaved = self.unsaved(cx);
+        let this = cx.entity().downgrade();
+        let later = path.to_owned();
+        let go_now = may_close(unsaved, window, cx, move |window, cx| {
+            this.update(cx, |this, cx| this.remove_open(&later, window, cx))
+                .ok();
+        });
+        if go_now {
+            self.remove_open(path, window, cx);
+        }
+    }
+
+    fn remove_open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget(path, cx);
+        let next = self.recent.collections().iter().find(|c| c.path.exists());
+        if let Some(next) = next.map(|c| c.path.clone()) {
+            self.open_now(next, window, cx);
+        } else {
+            self.show_start(window);
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn forget(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.recent.remove(path);
+        if let Err(err) = self.recent.save() {
+            log::warn!("can't save the recent collections: {err}");
+        }
+        cx.notify();
+    }
+
+    fn show_start(&mut self, window: &mut Window) {
+        self.screen = Screen::Start;
+        window.set_window_title("Butter");
+    }
+
     /// Remembers the chosen environment for the next time the collection opens.
     fn on_session_event(
         &mut self,
@@ -1991,8 +2058,10 @@ impl Workspace {
         let missing = !path.exists();
         let open_path = path.to_owned();
         let remove_path = path.to_owned();
+        let remove_name = name.to_owned();
         h_flex()
             .id(("recent", index))
+            .debug_selector(move || format!("recent-{index}"))
             .role(gpui::Role::Button)
             .aria_label(name.to_owned())
             .aria_description(if missing {
@@ -2042,14 +2111,11 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Close)
-                            .tooltip("Remove from list")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .debug_selector(|| "remove-recent".to_owned())
+                            .tooltip("Remove from Butter")
+                            .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.recent.remove(&remove_path);
-                                if let Err(err) = this.recent.save() {
-                                    log::warn!("can't save the recent collections: {err}");
-                                }
-                                cx.notify();
+                                Self::ask_to_remove(remove_path.clone(), &remove_name, window, cx);
                             })),
                     ),
             )
@@ -2441,6 +2507,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_choose_environment))
             .on_action(cx.listener(Self::on_edit_environments))
             .on_action(cx.listener(Self::on_collection_settings))
+            .on_action(cx.listener(Self::on_remove_collection))
             .on_action(cx.listener(Self::on_convert))
             .on_action(cx.listener(|this, _: &ExportCollection, window, cx| {
                 this.export(None, window, cx);

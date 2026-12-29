@@ -46,6 +46,9 @@ actions!(
         FolderSettings,
         /// Open the collection's settings in a tab.
         CollectionSettings,
+        /// Take the collection out of Butter's list, after asking. Its files
+        /// stay.
+        RemoveCollection,
         /// Convert the collection to the other file format, after showing
         /// what changes.
         ConvertCollection,

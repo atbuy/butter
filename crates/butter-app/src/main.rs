@@ -53,6 +53,7 @@ mod proxy_view;
 mod python_prompt;
 mod python_view;
 mod recent;
+mod remove_dialog;
 mod request_view;
 mod response_panel;
 mod response_text;

@@ -32,12 +32,12 @@ use crate::actions::{
     ExtendNext, ExtendPrevious, FindInText, FindNext, FindPrevious, FocusSidebar, FocusUrl,
     FolderSettings, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection,
     NewExample, NewFolder, NewRequest, NextTab, OpenCollection, OpenExampleAsRequest, OpenPalette,
-    OpenSettings, PreviousTab, Quit, RenameItem, ReopenClosedTab, RevealItem, RunCollection,
-    RunFolder, SaveAsExample, SaveRequest, SelectAllText, SelectFirst, SelectLast, SelectNext,
-    SelectPrevious, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs, ShowGitPanel,
-    ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders, ShowScript, ShowTestResults,
-    ShowTests, ShowTimeline, ShowVars, SwitchCollection, ToggleCopySecrets, ToggleCopyVariables,
-    ToggleFolder, ToggleHistory, ToggleSidebar,
+    OpenSettings, PreviousTab, Quit, RemoveCollection, RenameItem, ReopenClosedTab, RevealItem,
+    RunCollection, RunFolder, SaveAsExample, SaveRequest, SelectAllText, SelectFirst, SelectLast,
+    SelectNext, SelectPrevious, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs,
+    ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders, ShowScript,
+    ShowTestResults, ShowTests, ShowTimeline, ShowVars, SwitchCollection, ToggleCopySecrets,
+    ToggleCopyVariables, ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use gpui_component::input::ShowCompletions;
 
@@ -261,6 +261,14 @@ pub const COMMANDS: &[Command] = &[
         General,
         Window,
         CollectionSettings,
+        []
+    ),
+    command!(
+        "removeCollection",
+        "Remove the collection from Butter",
+        General,
+        Window,
+        RemoveCollection,
         []
     ),
     command!(

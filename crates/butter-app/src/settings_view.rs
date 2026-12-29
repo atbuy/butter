@@ -24,7 +24,9 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::tab::TabBar;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 
-use crate::actions::{ConvertCollection, ExportCollection, LeaveEditor, RevertEditor};
+use crate::actions::{
+    ConvertCollection, ExportCollection, LeaveEditor, RemoveCollection, RevertEditor,
+};
 use crate::agents;
 use crate::agents_view::{AgentsView, AgentsViewEvent};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
@@ -783,6 +785,17 @@ impl SettingsView {
                             .label("Export…")
                             .on_click(|_: &ClickEvent, window, cx| {
                                 window.dispatch_action(Box::new(ExportCollection), cx);
+                            }),
+                    )
+                    .child(
+                        ui::button("remove-collection")
+                            .debug_selector(|| "remove-collection".to_owned())
+                            .small()
+                            .ghost()
+                            .label("Remove…")
+                            .tooltip("Remove from Butter")
+                            .on_click(|_: &ClickEvent, window, cx| {
+                                window.dispatch_action(Box::new(RemoveCollection), cx);
                             }),
                     )
             })

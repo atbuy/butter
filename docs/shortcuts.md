@@ -34,6 +34,7 @@ Your own keys are kept in `~/.config/butter/keybindings.json`, which holds only 
 | None           | Export the collection                 | Main window            | `exportCollection`   |
 | None           | Convert the collection                | Main window            | `convertCollection`  |
 | None           | Collection settings                   | Main window            | `collectionSettings` |
+| None           | Remove the collection from Butter     | Main window            | `removeCollection`   |
 | None           | Switch between system, light and dark | Main window            | `cycleAppearance`    |
 | `Ctrl+Q`       | Quit                                  | Everywhere             | `quit`               |
 | `Ctrl+0`       | Go to the requests                    | Main window            | `focusSidebar`       |

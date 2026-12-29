@@ -1516,7 +1516,7 @@ fn collection_switcher() {
     let dir = out_dir();
     std::fs::create_dir_all(&dir).unwrap();
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-        for what in ["menu", "hover"] {
+        for what in ["menu", "hover", "right-click", "settings", "remove"] {
             let window = cx
                 .open_window(size(px(900.0), px(420.0)), |window, cx| {
                     let mut settings = crate::settings::Settings::default();
@@ -1533,6 +1533,21 @@ fn collection_switcher() {
             cx.update_window(window.into(), |_, window, cx| {
                 if what == "menu" {
                     window.dispatch_action(Box::new(crate::actions::SwitchCollection), cx);
+                } else if what == "right-click" {
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                            button: gpui::MouseButton::Right,
+                            position: gpui::point(px(80.0), px(24.0)),
+                            modifiers: gpui::Modifiers::none(),
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                } else if what == "settings" {
+                    window.dispatch_action(Box::new(crate::actions::CollectionSettings), cx);
+                } else if what == "remove" {
+                    window.dispatch_action(Box::new(crate::actions::RemoveCollection), cx);
                 } else {
                     window.dispatch_event(
                         gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
@@ -1547,6 +1562,8 @@ fn collection_switcher() {
             .unwrap();
             for _ in 0..4 {
                 cx.run_until_parked();
+                cx.update_window(window.into(), |_, window, _| window.refresh())
+                    .unwrap();
                 cx.advance_clock(std::time::Duration::from_millis(300));
             }
             let path = dir.join(format!("collection-{what}-{name}.png"));

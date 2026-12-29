@@ -1,20 +1,23 @@
 //! The open collection's name in the header. Its menu switches to another
 //! recent collection, and holds what else is done with whole collections.
-//! Opens from a click or from Ctrl+Shift+O.
+//! Opens from a click or from Ctrl+Shift+O. A right click offers what is done
+//! with the open one.
 
 use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, Context, DismissEvent, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    Anchor, Context, DismissEvent, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::{Icon, IconName, Side, StyledExt as _};
 
-use crate::actions::{self, CollectionSettings, NewCollection, OpenCollection, SwitchCollection};
+use crate::actions::{
+    self, CollectionSettings, NewCollection, OpenCollection, RemoveCollection, SwitchCollection,
+};
 use crate::paths::display_path;
 use crate::recent::RecentCollection;
 use crate::session::Session;
@@ -34,6 +37,8 @@ pub struct CollectionSwitcher {
     recent: Vec<RecentCollection>,
     /// The open menu.
     menu: Option<(Entity<PopupMenu>, [Subscription; 2])>,
+    /// Held while the menu of a right click is open.
+    context_menu: Option<Subscription>,
     _subscription: Subscription,
 }
 
@@ -50,8 +55,14 @@ impl CollectionSwitcher {
             session,
             recent,
             menu: None,
+            context_menu: None,
             _subscription: subscription,
         }
+    }
+
+    #[cfg(test)]
+    pub fn has_context_menu(&self) -> bool {
+        self.context_menu.is_some()
     }
 
     pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -146,11 +157,13 @@ impl Render for CollectionSwitcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.session.read(cx).collection().name.clone();
         let this = cx.entity().downgrade();
+        let switcher = this.clone();
+        let context_menu = self.context_menu.is_some();
         let menu = self.menu.as_ref().map(|(menu, _)| menu.clone());
         let menu_focus = menu
             .as_ref()
             .map(|menu| gpui::Focusable::focus_handle(menu.read(cx), cx));
-        Popover::new("collection-menu")
+        let popover = Popover::new("collection-menu")
             .appearance(false)
             .when_some(menu_focus, |popover, focus| popover.track_focus(&focus))
             .anchor(Anchor::TopLeft)
@@ -178,15 +191,48 @@ impl Render for CollectionSwitcher {
                             .child(name),
                     )
                     .dropdown_caret(true)
-                    .tooltip_with_action(
-                        "Switch collection",
-                        &SwitchCollection,
-                        Some(actions::WORKSPACE),
-                    ),
+                    // It would cover the menu of a right click.
+                    .when(!context_menu, |button| {
+                        button.tooltip_with_action(
+                            "Switch collection",
+                            &SwitchCollection,
+                            Some(actions::WORKSPACE),
+                        )
+                    }),
             )
             .content(move |_, _, _| match &menu {
                 Some(menu) => menu.clone().into_any_element(),
                 None => div().into_any_element(),
+            });
+        div()
+            .id("collection-name")
+            .debug_selector(|| "collection-name".to_owned())
+            .min_w_0()
+            .child(popover)
+            .context_menu(move |menu, _, cx| {
+                let opened = cx.entity();
+                switcher
+                    .update(cx, |this, cx| {
+                        this.context_menu =
+                            Some(cx.subscribe(&opened, |this, _, _: &DismissEvent, cx| {
+                                this.context_menu = None;
+                                cx.notify();
+                            }));
+                        cx.notify();
+                    })
+                    .ok();
+                menu.item(
+                    PopupMenuItem::new("Collection settings")
+                        .icon(Icon::empty().path("icons/settings-2.svg"))
+                        .action(Box::new(CollectionSettings)),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Remove…")
+                        .icon(Icon::empty().path("icons/circle-minus.svg"))
+                        .action(Box::new(RemoveCollection))
+                        .danger(),
+                )
             })
     }
 }
