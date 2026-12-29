@@ -2,6 +2,7 @@
 //! deep shadow, the title over a padded body, and the buttons on a strip of
 //! their own at the bottom, the main action last. They open with Butter's
 //! entrance, a short fade while the dialog settles a few pixels into place.
+//! A click outside one closes it as Escape does.
 
 #![allow(clippy::disallowed_methods)]
 
@@ -60,6 +61,7 @@ pub fn open_alert_dialog(
     let id = window.open_alert_dialog(cx, move |alert, _, cx| {
         let alert = frame(alert, cx)
             .entrance(DialogEntrance::FadeSlide)
+            .overlay_closable(true)
             .width(CONFIRM);
         build(alert, &action, cx)
     });
@@ -308,6 +310,23 @@ mod tests {
         click("dialog-cancel", cx);
         assert_eq!(yes.get(), 0);
         assert!(!open(cx));
+    }
+
+    #[gpui::test]
+    fn a_click_outside_closes_without_answering(cx: &mut TestAppContext) {
+        let (focus, yes, cx) = ask(cx);
+        // On the question itself it does nothing.
+        let surface = cx.debug_bounds("dialog-0").unwrap();
+        let inside = surface.origin + gpui::point(px(8.), px(8.));
+        cx.simulate_click(inside, Modifiers::none());
+        cx.run_until_parked();
+        assert!(open(cx));
+        // The very top of the window is outside too.
+        cx.simulate_click(gpui::point(px(450.), px(5.)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(!open(cx));
+        assert_eq!(yes.get(), 0);
+        assert!(cx.update(|window, _| focus.is_focused(window)));
     }
 
     #[gpui::test]

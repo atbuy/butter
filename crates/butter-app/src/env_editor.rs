@@ -1852,7 +1852,15 @@ pub fn open_dialog(
             .p_0()
             .close_button(false)
             .keyboard(false)
-            .overlay_closable(false)
+            // A click outside: the editor closes itself, after asking about
+            // unsaved edits.
+            .on_cancel({
+                let editor = content.clone();
+                move |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.request_close(window, cx));
+                    false
+                }
+            })
             .child(content.clone())
     });
     let focus = editor.focus_handle(cx);

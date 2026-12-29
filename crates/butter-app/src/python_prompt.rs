@@ -45,6 +45,8 @@ pub fn ask(
                     .child(ui::dialog::cancel("Don't run them"))
                     .child(ui::dialog::ok("Run Python scripts", focus)),
             )
+            // The answer is kept, so a stray click mustn't give it.
+            .overlay_closable(false)
             .on_ok(answer(true))
             .on_cancel(answer(false))
     });

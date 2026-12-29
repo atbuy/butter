@@ -284,6 +284,74 @@ fn removing_a_collection_asks_about_unsaved_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_outside_closes_the_large_dialogs(cx: &mut TestAppContext) {
+    use gpui_component::WindowExt;
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    let outside = |cx: &mut VisualTestContext| {
+        cx.simulate_click(gpui::point(px(20.), px(790.)), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    for _ in 0..2 {
+        cx.simulate_keystrokes("ctrl-,");
+        cx.run_until_parked();
+        assert!(cx.read_entity(&w, |w, _| w.settings_dialog().is_some()));
+        outside(cx);
+        assert!(!cx.update(WindowExt::has_active_dialog));
+        assert!(cx.read_entity(&w, |w, _| w.settings_dialog().is_none()));
+    }
+
+    let editor = |w: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        cx.read_entity(w, |w, _| match &w.screen {
+            Screen::Collection(open) => open.env_editor.as_ref().map(|(e, _)| e.clone()),
+            _ => None,
+        })
+    };
+    cx.simulate_keystrokes("ctrl-shift-e");
+    cx.run_until_parked();
+    assert!(editor(&w, cx).is_some());
+    outside(cx);
+    assert!(editor(&w, cx).is_none());
+
+    // With unsaved edits it asks. A click outside the question goes back to
+    // them.
+    cx.simulate_keystrokes("ctrl-shift-e");
+    cx.run_until_parked();
+    let envs = editor(&w, cx).unwrap();
+    let table = cx.read_entity(&envs, |e, _| e.table());
+    let input = cx.read_entity(&table, |t, _| t.cell(0, true));
+    cx.update(|window, cx| {
+        let focus = gpui::Focusable::focus_handle(&input, cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert!(cx.read_entity(&envs, |e, _| e.is_dirty()));
+    outside(cx);
+    assert!(cx.debug_bounds("discard").is_some());
+    outside(cx);
+    assert!(editor(&w, cx).is_some());
+    assert!(cx.read_entity(&envs, |e, _| e.is_dirty()));
+    outside(cx);
+    press("discard", gpui::MouseButton::Left, cx);
+    assert!(editor(&w, cx).is_none());
+    assert!(!cx.update(WindowExt::has_active_dialog));
+}
+
+#[gpui::test]
+fn a_click_outside_never_answers_about_python(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    let session = session(&w, cx);
+    cx.update(|window, cx| crate::python_prompt::ask(&session, window, cx, |_, _| {}));
+    cx.run_until_parked();
+    cx.simulate_click(gpui::point(px(20.), px(790.)), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
+    assert_eq!(cx.read_entity(&session, |s, _| s.python_answer()), None);
+}
+
+#[gpui::test]
 fn the_start_screen_asks_before_it_drops_a_collection(cx: &mut TestAppContext) {
     let f = fixture(cx);
     let mut recent = crate::recent::Recent::load();

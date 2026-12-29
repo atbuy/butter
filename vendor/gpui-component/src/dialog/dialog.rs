@@ -5,7 +5,7 @@ use std::{rc::Rc, sync::LazyLock, time::Duration};
 
 use gpui::{
     Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Edges, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
     StyleRefinement, Styled, Window, WindowControlArea, anchored, div, hsla, point,
     prelude::FluentBuilder, px,
 };
@@ -13,7 +13,7 @@ use gpui_base::{ElementExt as _, LogicalStyledExt as _, TextSelectionScopeId, mo
 use rust_i18n::t;
 
 use crate::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt, TITLE_BAR_HEIGHT, WindowExt as _,
+    ActiveTheme as _, IconName, Sizable as _, StyledExt, WindowExt as _,
     animation::cubic_bezier,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{DialogContent, DialogDispatchAnchor, DialogTitle},
@@ -766,6 +766,11 @@ impl RenderOnce for Dialog {
             .iter()
             .rposition(|dialog| !dialog.closing);
         let is_topmost = !closing && topmost == Some(layer_ix);
+        // Butter: gpui-base never closes an alert from its backdrop, so the
+        // backdrop does it.
+        let is_alert = matches!(self.base, Some(BaseDialogRoot::AlertDialog(_)));
+        let cancel_on_press = (is_alert && self.props.overlay_closable && is_topmost)
+            .then(|| (on_cancel.clone(), on_close.clone()));
 
         anchored()
             .position(point(window_paddings.left, window_paddings.top))
@@ -799,13 +804,27 @@ impl RenderOnce for Dialog {
                             .accessibility_description(self.accessible_description.clone())
                             .close_on_escape(self.props.keyboard && !closing)
                             .close_on_backdrop_press(self.props.overlay_closable && !closing)
-                            .dismiss_below_y(TITLE_BAR_HEIGHT)
+                            // Butter: no title bar is drawn in the window,
+                            // so its top is backdrop like the rest.
+                            .dismiss_below_y(px(0.))
                             .when(self.props.overlay && !closing, |this| {
                                 this.backdrop(
                                     div()
                                         .absolute()
                                         .size_full()
-                                        .window_control_area(WindowControlArea::Drag),
+                                        .window_control_area(WindowControlArea::Drag)
+                                        .when_some(cancel_on_press, |this, (cancel, closed)| {
+                                            this.on_mouse_down(
+                                                MouseButton::Left,
+                                                move |_, window, cx| {
+                                                    let event = ClickEvent::default();
+                                                    if cancel(&event, window, cx) {
+                                                        window.close_dialog(cx);
+                                                        closed(&event, window, cx);
+                                                    }
+                                                },
+                                            )
+                                        }),
                                 )
                             })
                             .on_ok(move |event, window, cx| !closing && on_ok(event, window, cx))

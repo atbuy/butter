@@ -1337,7 +1337,14 @@ pub fn open_dialog(
             .p_0()
             .close_button(false)
             .keyboard(false)
-            .overlay_closable(false)
+            // A click outside: the workspace closes it.
+            .on_cancel({
+                let dialog = content.clone();
+                move |_, _, cx| {
+                    dialog.update(cx, |_, cx| cx.emit(SettingsDialogEvent::Close));
+                    false
+                }
+            })
             .child(content.clone())
     });
     let focus = dialog.read(cx).nav_focus.clone();

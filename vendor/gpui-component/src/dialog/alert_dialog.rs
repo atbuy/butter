@@ -251,9 +251,10 @@ impl AlertDialog {
         self
     }
 
-    /// Alert dialogs never close from a backdrop press.
-    #[deprecated(note = "AlertDialog backdrop dismissal is disabled by design")]
-    pub fn overlay_closable(self, _: bool) -> Self {
+    /// Set whether a press on the backdrop cancels, defaults to `false`.
+    // Butter: upstream ignores the value.
+    pub fn overlay_closable(mut self, overlay_closable: bool) -> Self {
+        self.base = self.base.overlay_closable(overlay_closable);
         self
     }
 
