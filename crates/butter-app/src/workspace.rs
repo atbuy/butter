@@ -155,6 +155,7 @@ impl Workspace {
         theme::apply(settings.appearance, window, cx);
         crate::copy_code::init(settings.copy_fills_variables, cx);
         crate::motion::init(settings.motion, cx);
+        crate::agents::load(cx);
         if let Some(notice) = notice {
             // Shown until closed: the app is still starting up.
             crate::toast::show(
@@ -1618,6 +1619,10 @@ impl Workspace {
             return;
         }
         let dialog = crate::settings_dialog::open_dialog(&self.settings, section, window, cx);
+        if let Screen::Collection(open) = &self.screen {
+            let name = open.collection.name.clone();
+            dialog.update(cx, |dialog, cx| dialog.set_collection(name.into(), cx));
+        }
         let subscription =
             cx.subscribe_in(
                 &dialog,
@@ -1626,6 +1631,12 @@ impl Workspace {
                     SettingsDialogEvent::Changed(change) => {
                         let error = this.apply_change(change, window, cx);
                         dialog.update(cx, |dialog, cx| dialog.set_error(error, cx));
+                    }
+                    SettingsDialogEvent::Permissions => {
+                        this.settings_dialog = None;
+                        window.close_dialog(cx);
+                        window.focus(&this.focus, cx);
+                        this.show_agent_permissions(window, cx);
                     }
                     SettingsDialogEvent::Close | SettingsDialogEvent::Quit => {
                         this.settings_dialog = None;
@@ -1638,6 +1649,25 @@ impl Workspace {
                 },
             );
         self.settings_dialog = Some((dialog, subscription));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settings_dialog(&self) -> Option<Entity<SettingsDialog>> {
+        self.settings_dialog
+            .as_ref()
+            .map(|(dialog, _)| dialog.clone())
+    }
+
+    /// Shows what AI agents may do with the collection, in its settings.
+    pub(crate) fn show_agent_permissions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_editor(cx, |editor, cx| {
+            editor.open_settings(Path::new(""), window, cx);
+            if let Some(settings) = editor.active_settings().cloned() {
+                settings.update(cx, |settings, cx| {
+                    settings.show_section(crate::settings_view::Section::Agents, cx);
+                });
+            }
+        });
     }
 
     /// Applies a setting changed in the Settings dialog and saves the

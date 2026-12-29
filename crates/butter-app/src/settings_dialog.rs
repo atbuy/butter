@@ -1,5 +1,5 @@
 //! The Settings dialog: the theme, how requests open, Vim keys, the Python
-//! that runs scripts and the keyboard shortcuts. Every change applies and is
+//! that runs scripts, AI agents and the keyboard shortcuts. Every change applies and is
 //! saved at once.
 //!
 //! The dialog shows the settings; the workspace owns them, so changes to
@@ -24,6 +24,7 @@ use gpui_component::{
 use crate::actions::{
     self, CloseDialog, Quit, SelectFirst, SelectLast, SelectNext, SelectPrevious,
 };
+use crate::agents_page::{AgentsPage, AgentsPageEvent};
 use crate::keymap::{self, COMMANDS, Command, Group, UserKeys};
 use crate::python_view::{PythonView, PythonViewEvent};
 use crate::settings::{Appearance, Motion, Settings, TabMode};
@@ -43,14 +44,16 @@ pub enum Section {
     Appearance,
     Editor,
     Scripts,
+    Agents,
     Shortcuts,
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 4] = [
+    pub(crate) const ALL: [Section; 5] = [
         Section::Appearance,
         Section::Editor,
         Section::Scripts,
+        Section::Agents,
         Section::Shortcuts,
     ];
 
@@ -59,6 +62,7 @@ impl Section {
             Section::Appearance => "Appearance",
             Section::Editor => "Editor",
             Section::Scripts => "Scripts",
+            Section::Agents => "Agents",
             Section::Shortcuts => "Keyboard shortcuts",
         }
     }
@@ -68,6 +72,7 @@ impl Section {
             Section::Appearance => "icons/palette.svg",
             Section::Editor => "icons/panel-top.svg",
             Section::Scripts => "icons/code.svg",
+            Section::Agents => "icons/bot.svg",
             Section::Shortcuts => "icons/keyboard.svg",
         }
     }
@@ -88,6 +93,8 @@ pub enum Change {
 
 pub enum SettingsDialogEvent {
     Changed(Change),
+    /// What agents may do with the open collection was asked for.
+    Permissions,
     Close,
     /// Quit was pressed while the dialog was open.
     Quit,
@@ -124,6 +131,7 @@ pub struct SettingsDialog {
     error: Option<SharedString>,
     /// The Python that runs scripts, for all collections.
     python: Entity<PythonView>,
+    agents: Entity<AgentsPage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -174,8 +182,15 @@ impl SettingsDialog {
             let PythonViewEvent::Notice(message) = event;
             this.set_error(Some(message.clone()), cx);
         });
+        let agents = cx.new(AgentsPage::new);
+        let agents_event = cx.subscribe(&agents, |this: &mut Self, _, event, cx| match event {
+            AgentsPageEvent::Error(error) => this.set_error(error.clone(), cx),
+            AgentsPageEvent::Shown => cx.notify(),
+            AgentsPageEvent::Permissions => cx.emit(SettingsDialogEvent::Permissions),
+        });
         Self {
             python,
+            agents,
             focus: cx.focus_handle(),
             nav_focus: cx.focus_handle().tab_stop(true),
             section,
@@ -192,13 +207,36 @@ impl SettingsDialog {
             recording: None,
             note: None,
             error,
-            _subscriptions: vec![typed, keys, python_notice],
+            _subscriptions: vec![typed, keys, python_notice, agents_event],
         }
     }
 
     pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         self.error = error.map(Into::into);
         cx.notify();
+    }
+
+    /// The name of the collection that is open.
+    pub fn set_collection(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        self.agents.update(cx, |page, _| page.set_collection(name));
+    }
+
+    #[cfg(test)]
+    pub fn agents(&self) -> Entity<AgentsPage> {
+        self.agents.clone()
+    }
+
+    /// Leaves the agent about to be connected. Returns whether there was
+    /// one.
+    fn leave_connecting(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.section == Section::Agents
+            && self.agents.update(cx, |page, cx| {
+                let connecting = page.connecting().is_some();
+                if connecting {
+                    page.back(window, cx);
+                }
+                connecting
+            })
     }
 
     /// Shows the page `step` places after the shown one, staying within
@@ -439,7 +477,7 @@ impl SettingsDialog {
                     })
                     .into_any_element()
             }),
-            Section::Editor | Section::Scripts => None,
+            Section::Editor | Section::Scripts | Section::Agents => None,
             Section::Shortcuts => Some(
                 ui::button("reset-all")
                     .small()
@@ -450,6 +488,13 @@ impl SettingsDialog {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reset_all(cx)))
                     .into_any_element(),
             ),
+        };
+        let connecting = (self.section == Section::Agents)
+            .then(|| self.agents.read(cx).connecting())
+            .flatten();
+        let title = match connecting {
+            Some(program) => format!("Connect {}", program.name()).into(),
+            None => SharedString::from(self.section.label()),
         };
         h_flex()
             .h(px(HEADER_HEIGHT))
@@ -464,7 +509,7 @@ impl SettingsDialog {
                     .flex_1()
                     .text_size(px(15.0))
                     .font_semibold()
-                    .child(self.section.label()),
+                    .child(title),
             )
             .children(actions)
             .child(
@@ -1208,6 +1253,7 @@ impl Render for SettingsDialog {
             Section::Appearance => self.render_appearance(cx).into_any_element(),
             Section::Editor => self.render_editor(cx).into_any_element(),
             Section::Scripts => self.render_scripts(cx).into_any_element(),
+            Section::Agents => self.agents.clone().into_any_element(),
             Section::Shortcuts => self.render_shortcut_list(cx).into_any_element(),
         };
         h_flex()
@@ -1218,13 +1264,15 @@ impl Render for SettingsDialog {
             .h(height)
             .overflow_hidden()
             .rounded(ui::dialog::INNER_RADIUS)
-            .on_action(cx.listener(|this, _: &CloseDialog, _, cx| {
-                if this.recording.is_none() {
+            .on_action(cx.listener(|this, _: &CloseDialog, window, cx| {
+                if this.recording.is_none() && !this.leave_connecting(window, cx) {
                     cx.emit(SettingsDialogEvent::Close);
                 }
             }))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| {
-                cx.emit(SettingsDialogEvent::Close);
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if !this.leave_connecting(window, cx) {
+                    cx.emit(SettingsDialogEvent::Close);
+                }
             }))
             // The dialog sits outside the workspace, so quitting is passed
             // on from here.

@@ -1341,6 +1341,132 @@ fn protected_environments() {
     }
 }
 
+/// Renders the Agents page of the settings, connecting an agent, and the
+/// collection's Agents tab, in dark and light.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+#[allow(clippy::too_many_lines, reason = "one screen after another")]
+fn agents() {
+    use butter_core::agent::{Access, Rule};
+
+    let home = tempfile::tempdir().unwrap();
+    crate::paths::use_test_home(&home.path().join("home"));
+    let root = home.path().join("shop");
+    crate::sidebar::ui_tests::copy_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../butter-core/tests/fixtures/collections/shop-butter"),
+        &root,
+    );
+    std::fs::write(
+        root.join("environments/Production.butter"),
+        "color = \"#CE4F3B\"\nvars = []\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join(".butter")).unwrap();
+    std::fs::write(
+        root.join(".butter/local.json"),
+        r#"{"proxy": {"mode": "custom", "url": "http://127.0.0.1:9090"}}"#,
+    )
+    .unwrap();
+    let codex = home.path().join("home/.codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(
+        codex.join("config.toml"),
+        "[mcp_servers.butter]\ncommand = \"butter\"\nargs = [\"mcp\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("home/.claude.json"),
+        "{\n  \"mcpServers\": {\n    \"files\": {\n      \"command\": \"files\"\n    }\n  }\n}\n",
+    )
+    .unwrap();
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+        crate::actions::init(cx);
+        crate::vim_mode::init(false, cx);
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for what in ["page", "connect", "tab"] {
+            let mut workspace = None;
+            let window = cx
+                .open_window(size(px(1180.0), px(900.0)), |window, cx| {
+                    let mut settings = crate::settings::Settings::default();
+                    settings.appearance = appearance;
+                    let view = cx.new(|cx| {
+                        let root = Some(root.clone());
+                        crate::workspace::Workspace::new(settings, None, root, window, cx)
+                    });
+                    workspace = Some(view.clone());
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let workspace = workspace.unwrap();
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            cx.update(|cx| {
+                crate::agents::enable(true, cx).unwrap();
+                crate::agents::change_permissions(&root, cx, |p| {
+                    let rule = |access, host: &str| Rule {
+                        access,
+                        hosts: vec![host.to_owned()],
+                    };
+                    p.set_rule(Some("local"), rule(Access::Allow, "localhost:8080"));
+                    p.set_rule(
+                        Some("Staging"),
+                        rule(Access::Read, "api.staging.example.com"),
+                    );
+                    p.hidden = vec!["sessionId".to_owned()];
+                })
+                .unwrap();
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    if what == "tab" {
+                        let session = w.session().unwrap();
+                        session.update(cx, |s, cx| {
+                            let _ = s.protection().protect("Production", "butter", &[], &[]);
+                            s.protection_changed(cx);
+                        });
+                        w.show_agent_permissions(window, cx);
+                        return;
+                    }
+                    let page = crate::settings_dialog::Section::Agents;
+                    w.open_settings(page, window, cx);
+                    if what == "connect" {
+                        let page = w.settings_dialog().unwrap().read(cx).agents();
+                        page.update(cx, |page, cx| {
+                            let program = butter_core::agent::connect::Program::ClaudeCode;
+                            page.show_connecting(program, window, cx);
+                        });
+                    }
+                });
+            })
+            .unwrap();
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.update_window(window.into(), |_, window, _| window.refresh())
+                    .unwrap();
+                cx.advance_clock(std::time::Duration::from_millis(300));
+            }
+            cx.run_until_parked();
+            let path = dir.join(format!("agents-{what}-{name}.png"));
+            let image = cx.capture_screenshot(window.into()).unwrap();
+            image.save(&path).unwrap();
+            println!("{}", path.display());
+        }
+    }
+}
+
 /// Renders the window with its collections menu open, and with the pointer
 /// over a folder, in dark and light.
 #[test]

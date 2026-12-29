@@ -1,6 +1,9 @@
 //! Butter's desktop app.
 
 mod actions;
+mod agents;
+mod agents_page;
+mod agents_view;
 mod assets;
 mod auth_editor;
 mod body_editor;

@@ -485,7 +485,7 @@ fn offer(
             if let Some(section) = section(id) {
                 let settings = editor.active_settings();
                 let has = view.is_some()
-                    || settings.is_some_and(|s| s.read(cx).has_section(section.label()));
+                    || settings.is_some_and(|s| s.read(cx).has_section(section.label(), cx));
                 (tab, has)
             } else {
                 (start_screen(id)?, true)

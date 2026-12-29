@@ -61,6 +61,12 @@ pub fn use_test_home(home: &Path) {
     TEST_HOME.set(Some(home.to_owned()));
 }
 
+/// The home given to [`use_test_home`] on this thread.
+#[cfg(test)]
+pub fn test_home() -> Option<PathBuf> {
+    TEST_HOME.with_borrow(Clone::clone)
+}
+
 /// The XDG folder from its variable, or from `$HOME` when the variable is
 /// unset, empty or relative (the spec says to ignore relative paths).
 fn resolve_base(var: Option<OsString>, home: Option<OsString>, fallback: &str) -> Option<PathBuf> {

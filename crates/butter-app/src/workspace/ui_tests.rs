@@ -21,6 +21,7 @@ use crate::settings::{Appearance, Settings};
 use crate::sidebar::ui_tests::copy_dir;
 use crate::together_view::TogetherView;
 
+mod agents;
 mod compare;
 mod docs;
 mod examples;

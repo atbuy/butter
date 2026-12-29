@@ -25,6 +25,8 @@ use gpui_component::tab::TabBar;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::actions::{ConvertCollection, ExportCollection, LeaveEditor, RevertEditor};
+use crate::agents;
+use crate::agents_view::{AgentsView, AgentsViewEvent};
 use crate::auth_editor::{AuthEditor, AuthEditorEvent};
 use crate::certificates_view::{CertificatesView, CertificatesViewEvent};
 use crate::code_editor::CodeEditor;
@@ -54,10 +56,12 @@ pub enum Section {
     Proxy,
     /// A `.butter` collection's only.
     Python,
+    /// The collection's only, while AI agents are turned on.
+    Agents,
 }
 
 impl Section {
-    const ALL: [Section; 9] = [
+    const ALL: [Section; 10] = [
         Section::Headers,
         Section::Auth,
         Section::Vars,
@@ -67,6 +71,7 @@ impl Section {
         Section::Certificates,
         Section::Proxy,
         Section::Python,
+        Section::Agents,
     ];
 
     fn label(self) -> &'static str {
@@ -80,6 +85,7 @@ impl Section {
             Section::Certificates => "Certificates",
             Section::Proxy => "Proxy",
             Section::Python => "Python",
+            Section::Agents => "Agents",
         }
     }
 }
@@ -152,6 +158,8 @@ pub struct SettingsView {
     /// The collection's Python on this machine; none for a folder or a
     /// `.bru` collection.
     python: Option<Entity<PythonView>>,
+    /// What AI agents may do with the collection; none for a folder.
+    agents: Option<Entity<AgentsView>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -294,6 +302,18 @@ impl SettingsView {
             );
             view
         });
+        let agents = is_collection.then(|| {
+            let view = cx.new(|cx| AgentsView::new(session.clone(), window, cx));
+            subscriptions.push(cx.subscribe(
+                &view,
+                |_, _, AgentsViewEvent::Notice(message), cx| {
+                    cx.emit(SettingsViewEvent::Notice(message.clone()));
+                },
+            ));
+            // The tab is there only while they are turned on.
+            subscriptions.push(cx.observe_global::<agents::State>(|_, cx| cx.notify()));
+            view
+        });
         Self {
             collection_vars,
             session,
@@ -314,6 +334,7 @@ impl SettingsView {
             certificates,
             proxy,
             python: python_view,
+            agents,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -453,6 +474,11 @@ impl SettingsView {
     #[cfg(test)]
     pub fn python(&self) -> Option<Entity<PythonView>> {
         self.python.clone()
+    }
+
+    #[cfg(test)]
+    pub fn agents(&self) -> Option<Entity<AgentsView>> {
+        self.agents.clone()
     }
 
     #[cfg(test)]
@@ -804,30 +830,42 @@ impl SettingsView {
         )
     }
 
-    /// The sections shown: certificates, the proxy and Python are the
-    /// collection's only, and Python a `.butter` collection's.
     /// Shows the section with this label, such as "Auth", when this view
     /// has one.
     pub fn show_labelled(&mut self, label: &str, cx: &mut Context<Self>) {
-        if let Some(section) = self.sections().iter().find(|s| s.label() == label) {
-            self.section = *section;
+        if let Some(section) = self.sections(cx).find(|s| s.label() == label) {
+            self.section = section;
             cx.notify();
         }
     }
 
     /// Whether the view has a section with this label.
-    pub fn has_section(&self, label: &str) -> bool {
-        self.sections().iter().any(|s| s.label() == label)
+    pub fn has_section(&self, label: &str, cx: &App) -> bool {
+        self.sections(cx).any(|s| s.label() == label)
     }
 
-    fn sections(&self) -> &'static [Section] {
-        if self.python.is_some() {
-            &Section::ALL
-        } else if self.certificates.is_some() {
-            &Section::ALL[..8]
-        } else {
-            &Section::ALL[..6]
-        }
+    /// The sections shown: certificates, the proxy, Python and agents are
+    /// the collection's only, Python a `.butter` collection's, and agents
+    /// there only while they are turned on.
+    fn sections(&self, cx: &App) -> impl Iterator<Item = Section> + use<> {
+        let is_collection = self.certificates.is_some();
+        let python = self.python.is_some();
+        let agents = self.agents.is_some() && agents::enabled(cx);
+        Section::ALL
+            .into_iter()
+            .filter(move |section| match section {
+                Section::Certificates | Section::Proxy => is_collection,
+                Section::Python => python,
+                Section::Agents => agents,
+                _ => true,
+            })
+    }
+
+    /// The section shown: the first when the one chosen is gone.
+    fn shown_section(&self, cx: &App) -> Section {
+        self.sections(cx)
+            .find(|s| *s == self.section)
+            .unwrap_or(Section::Headers)
     }
 
     fn count(&self, section: Section, cx: &App) -> usize {
@@ -844,12 +882,13 @@ impl SettingsView {
             | Section::Tests
             | Section::Docs
             | Section::Proxy
-            | Section::Python => 0,
+            | Section::Python
+            | Section::Agents => 0,
         }
     }
 
     /// Whether a section without a count holds something, shown as a dot.
-    fn is_set(&self, section: Section) -> bool {
+    fn is_set(&self, section: Section, cx: &App) -> bool {
         use crate::request_view::written;
         let d = &self.draft;
         match section {
@@ -862,6 +901,7 @@ impl SettingsView {
             }
             Section::Tests => written(d.tests.as_deref()) || written(d.python.tests.as_deref()),
             Section::Docs => written(d.docs.as_deref()),
+            Section::Agents => agents::permissions(self.collection_vars.root(), cx).sends(),
             Section::Headers
             | Section::Vars
             | Section::Certificates
@@ -871,11 +911,9 @@ impl SettingsView {
     }
 
     fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = self.sections();
-        let selected = sections
-            .iter()
-            .position(|s| *s == self.section)
-            .unwrap_or(0);
+        let sections: Vec<Section> = self.sections(cx).collect();
+        let shown = self.shown_section(cx);
+        let selected = sections.iter().position(|s| *s == shown).unwrap_or(0);
         let this = cx.entity().downgrade();
         TabBar::new("settings-sections")
             .underline()
@@ -883,18 +921,25 @@ impl SettingsView {
             .px_3()
             .selected_index(selected)
             .children(sections.iter().map(|&s| {
-                crate::request_view::section_tab(s.label(), self.count(s, cx), self.is_set(s), cx)
+                crate::request_view::section_tab(
+                    s.label(),
+                    self.count(s, cx),
+                    self.is_set(s, cx),
+                    cx,
+                )
             }))
             .on_click(move |ix, _, cx| {
                 this.update(cx, |this, cx| {
-                    this.section = this.sections()[*ix];
+                    if let Some(section) = this.sections(cx).nth(*ix) {
+                        this.section = section;
+                    }
                     cx.notify();
                 })
                 .ok();
             })
     }
 
-    fn render_section(&self) -> AnyElement {
+    fn render_section(&self, cx: &App) -> AnyElement {
         let tables = |parts: &[&Entity<KvTable>]| {
             v_flex()
                 .px_3()
@@ -903,7 +948,7 @@ impl SettingsView {
                 .children(parts.iter().map(|t| (*t).clone()))
                 .into_any_element()
         };
-        match self.section {
+        match self.shown_section(cx) {
             Section::Headers => tables(&[&self.tables[0]]),
             Section::Vars => tables(&[&self.tables[1], &self.tables[2]]),
             Section::Auth => self.auth.clone().into_any_element(),
@@ -920,6 +965,10 @@ impl SettingsView {
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             Section::Python => self
                 .python
+                .clone()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+            Section::Agents => self
+                .agents
                 .clone()
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
         }
@@ -979,7 +1028,7 @@ impl Render for SettingsView {
                             .child(
                                 div()
                                     .max_w(px(SETTINGS_MAX_WIDTH))
-                                    .child(self.render_section()),
+                                    .child(self.render_section(cx)),
                             ),
                     ),
             )

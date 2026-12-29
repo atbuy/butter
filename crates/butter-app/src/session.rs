@@ -493,6 +493,7 @@ impl Session {
                 log::warn!("can't save the collection's local settings: {err}");
             }
         }
+        crate::agents::environment_moved(&self.collection.root, old, Some(new), cx);
         self.protection_changed(cx);
     }
 
@@ -505,6 +506,7 @@ impl Session {
                 log::warn!("can't save the collection's local settings: {err}");
             }
         }
+        crate::agents::environment_moved(&self.collection.root, name, None, cx);
         self.protection_changed(cx);
     }
 

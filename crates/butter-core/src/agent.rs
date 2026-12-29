@@ -15,6 +15,8 @@
 //! These rules guard against accidents. They hold for what goes through
 //! Butter; a program that runs as the user can do without it.
 
+pub mod connect;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -208,6 +210,14 @@ impl Permissions {
         self.environments.insert(name.to_owned(), rule);
     }
 
+    /// Whether agents may send anything at all.
+    pub fn sends(&self) -> bool {
+        self.environments
+            .values()
+            .chain([&self.no_environment])
+            .any(|rule| rule.access != Access::Off)
+    }
+
     /// After an environment was renamed, or deleted when there is no `new`.
     pub fn environment_moved(&mut self, old: &str, new: Option<&str>) {
         let rule = self.rule(Some(old));
@@ -326,6 +336,36 @@ impl Connection {
 
     pub fn settings(&self) -> &LocalSettings {
         &self.settings
+    }
+
+    /// The certificate authorities trusted, in PEM form.
+    pub fn authorities(&self) -> &[String] {
+        &self.authorities
+    }
+
+    /// These settings with the proxy of `other`.
+    #[must_use]
+    pub fn with_proxy_of(&self, other: &Self) -> Self {
+        let mut mixed = self.clone();
+        mixed.settings.set_proxy(other.settings.proxy().clone());
+        mixed.proxies.clone_from(&other.proxies);
+        mixed
+    }
+
+    /// These settings with the certificates of `other`.
+    #[must_use]
+    pub fn with_certificates_of(&self, other: &Self) -> Self {
+        other.with_proxy_of(self)
+    }
+
+    /// Whether requests go through the same proxy with `other`, or through
+    /// none with both.
+    pub fn same_proxy(&self, other: &Self) -> bool {
+        self.proxies.is_empty() && other.proxies.is_empty() || self.with_proxy_of(other) == *self
+    }
+
+    pub fn same_certificates(&self, other: &Self) -> bool {
+        self.with_certificates_of(other) == *self
     }
 
     /// The proxies (`host:port`) requests may go through.

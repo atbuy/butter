@@ -17,6 +17,7 @@ pub mod dialog;
 mod input;
 mod logo;
 pub mod motion;
+mod segments;
 
 mod badge;
 
@@ -25,6 +26,7 @@ pub use button::{Button, MENU_GAP, close_when_left};
 pub use dialog::{open_alert_dialog, open_dialog};
 pub use input::{field_error, input, textarea};
 pub use logo::logo;
+pub use segments::segments;
 
 use gpui::{ElementId, Styled};
 use gpui_component::Disableable;

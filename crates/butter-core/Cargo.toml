@@ -24,6 +24,7 @@ http-body-util = "0.1.5"
 httparse = "1.10.1"
 hyper = { version = "1.13.1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
+jsonc-parser = { version = "0.35.0", features = ["cst"] }
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
 md-5 = "0.11.0"
 md4 = "0.11.0"
