@@ -114,6 +114,8 @@ pub struct Settings {
     pub copy_fills_variables: bool,
     /// Whether script editors use the language servers installed.
     pub language_servers: bool,
+    /// Whether Butter looks for a newer version when it starts.
+    pub check_for_updates: bool,
     /// Where the settings live; `None` when there is no home folder.
     path: Option<PathBuf>,
     /// The file as read, to write back with only our keys changed.
@@ -134,6 +136,7 @@ impl Default for Settings {
             keep_history: true,
             copy_fills_variables: true,
             language_servers: true,
+            check_for_updates: false,
             path: None,
             raw: Map::new(),
             writable: false,
@@ -234,6 +237,13 @@ impl Settings {
             &mut settings.language_servers,
             &mut problems,
         );
+        read_key(
+            &raw,
+            "checkForUpdates",
+            "true or false",
+            &mut settings.check_for_updates,
+            &mut problems,
+        );
         settings.raw = raw;
         let problem = (!problems.is_empty()).then(|| error(path, problems.join("; ")));
         (settings, problem)
@@ -278,6 +288,10 @@ impl Settings {
         self.raw.insert(
             "languageServers".to_owned(),
             Value::Bool(self.language_servers),
+        );
+        self.raw.insert(
+            "checkForUpdates".to_owned(),
+            Value::Bool(self.check_for_updates),
         );
         let mut text = serde_json::to_string_pretty(&self.raw).map_err(io::Error::other)?;
         text.push('\n');
@@ -331,7 +345,7 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"motion\": \"system\",\n  \"environmentLine\": true,\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true,\n  \"languageServers\": true\n}\n"
+            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"motion\": \"system\",\n  \"environmentLine\": true,\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true,\n  \"languageServers\": true,\n  \"checkForUpdates\": false\n}\n"
         );
     }
 

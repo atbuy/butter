@@ -56,7 +56,11 @@ ssh-keygen -Y verify -f allowed_signers -I butter -n butter-v0.3.0 -s SHA256SUMS
 
 ## Update
 
-`butter update` installs the latest release over the one you have: the app and the command, or only the command if you have no app. `butter upgrade` does the same. Your collections and settings are left alone. To see whether there is a newer release without installing it:
+The app shows its version in the bottom right corner. Click it, and choose **Check for updates**. If there is a newer version, **Update** installs it, and **Restart Butter** opens it with the same collection, after asking about unsaved requests. Until then you can go on with the version you have.
+
+To have Butter look by itself, turn on **Check for updates when Butter starts** in Settings, under About. It then looks at most once a day, and shows a yellow dot beside the version when there is a newer one. This is off unless you turn it on, and never installs anything.
+
+In a terminal, `butter update` installs the latest release over the one you have: the app and the command, or only the command if you have no app. `butter upgrade` does the same. Your collections and settings are left alone. To see whether there is a newer release without installing it:
 
 <!-- demo: terminal -->
 
@@ -72,14 +76,16 @@ What's new: https://github.com/atbuy/butter/releases/tag/v0.3.0
 
 <!-- end demo -->
 
-Butter looks for updates only when you run this command. It then asks GitHub, through your proxy if you have one, and sends nothing about you or your collections.
+The command looks for updates only when you run it. Butter asks GitHub, through your proxy if you have one, and sends nothing about you or your collections.
+
+However you update:
 
 - **Only signed releases are installed.** Butter checks the signature and the hash of the download, and that the new version starts on your system. If anything is wrong, the old version stays.
-- **For every user.** If Butter is in a folder you can't write to, the command to run with `sudo` is printed, such as `sudo /usr/local/bin/butter update`.
-- **From a package manager.** Update Butter there. `butter update` leaves those copies alone.
+- **For every user.** If Butter is in a folder you can't write to, you are given the command to run with `sudo`, such as `sudo /usr/local/bin/butter update`.
+- **From a package manager.** Update Butter there. Butter leaves those copies alone.
 - **Built from source.** Your build can be newer than the latest release, and is then left as it is.
 
-Version 0.2.1 and older don't have this command. Run the [install script](#install) once, which updates them too.
+Version 0.2.1 and older can't update themselves. Run the [install script](#install) once, which updates them too.
 
 ## Build from source
 

@@ -9,6 +9,7 @@ mod install;
 mod signature;
 mod version;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
@@ -57,7 +58,8 @@ pub struct Release {
 }
 
 impl Release {
-    fn named(name: &str) -> Option<Self> {
+    /// `None` when `name` isn't a version.
+    pub fn named(name: &str) -> Option<Self> {
         Version::parse(name).map(|version| Self {
             name: name.to_owned(),
             version,
@@ -80,9 +82,23 @@ pub struct Updater {
     releases: String,
     keys: Vec<ReleaseKey>,
     current: String,
+    /// The program that runs, when it isn't this one.
+    program: Option<PathBuf>,
 }
 
 impl Updater {
+    /// Releases of another place, signed with one of `keys`, for a copy of
+    /// Butter at `program` that is version `current`. For tests.
+    pub fn from_source(releases: &str, keys: &str, current: &str, program: PathBuf) -> Self {
+        Self {
+            client: Client::without_system_roots(),
+            releases: releases.to_owned(),
+            keys: ReleaseKey::read_all(keys),
+            current: current.to_owned(),
+            program: Some(program),
+        }
+    }
+
     /// Butter's own releases, reached through the system's proxies.
     ///
     /// # Errors
@@ -98,6 +114,7 @@ impl Updater {
             releases: for_tests("BUTTER_TEST_RELEASES").unwrap_or_else(|| RELEASES.to_owned()),
             keys: ReleaseKey::read_all(for_tests("BUTTER_TEST_KEYS").as_deref().unwrap_or(KEYS)),
             current: for_tests("BUTTER_TEST_VERSION").unwrap_or_else(|| crate::VERSION.to_owned()),
+            program: None,
         })
     }
 
@@ -172,7 +189,10 @@ impl Updater {
                 "this build of Butter has no key to check releases with".to_owned(),
             ));
         }
-        Installation::current()
+        match &self.program {
+            Some(program) => Installation::of(program),
+            None => Installation::current(),
+        }
     }
 
     /// Downloads and checks what `kind` of installation needs. `progress` is

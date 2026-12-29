@@ -1558,3 +1558,140 @@ fn collection_switcher() {
         }
     }
 }
+
+/// Renders the version in the status bar and on the start screen, and each
+/// state of the About page, in dark and light.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+#[allow(clippy::too_many_lines, reason = "one screen after another")]
+fn about() {
+    use butter_core::update::Release;
+
+    use crate::updates::{Available, Status, pretend};
+
+    let home = tempfile::tempdir().unwrap();
+    crate::paths::use_test_home(&home.path().join("home"));
+    let root = home.path().join("shop");
+    crate::sidebar::ui_tests::copy_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../butter-core/tests/fixtures/collections/shop-butter"),
+        &root,
+    );
+    let release = Release::named("0.3.0").unwrap();
+    let available = |refusal: Option<&str>, failure: Option<&str>| {
+        Status::Available(Available {
+            release: release.clone(),
+            refusal: refusal.map(str::to_owned),
+            failure: failure.map(str::to_owned),
+        })
+    };
+    let own = "0.2.1-3-gabc1234";
+    let states = [
+        ("start", "0.2.1", available(None, None)),
+        ("bar", "0.2.1", available(None, None)),
+        ("unknown", "0.2.1", Status::Unknown),
+        ("checking", "0.2.1", Status::Checking),
+        ("latest", "0.2.1", Status::Latest),
+        ("newer", own, Status::Newer(release.clone())),
+        ("dev", "dev", Status::NoVersion(release.clone())),
+        (
+            "unreachable",
+            "0.2.1",
+            Status::NoResponse("the connection was refused".to_owned()),
+        ),
+        ("available", "0.2.1", available(None, None)),
+        (
+            "refused",
+            "0.2.1",
+            available(
+                Some("you can't write to /usr/local/bin: run `sudo /usr/local/bin/butter update`"),
+                None,
+            ),
+        ),
+        (
+            "failed",
+            "0.2.1",
+            available(None, Some("the download doesn't match its hash")),
+        ),
+        (
+            "downloading",
+            "0.2.1",
+            Status::Downloading {
+                release: release.clone(),
+                received: 9_000_000,
+                total: Some(21_000_000),
+            },
+        ),
+        ("installing", "0.2.1", Status::Installing(release.clone())),
+        ("installed", "0.2.1", Status::Installed(release.clone())),
+    ];
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+        crate::actions::init(cx);
+        crate::vim_mode::init(true, cx);
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for (what, current, status) in &states {
+            cx.update(|cx| pretend(current, status.clone(), cx));
+            // The start screen shows only when no collection was open.
+            let _ = std::fs::remove_file(home.path().join("home/.local/state/butter/recent.json"));
+            let mut workspace = None;
+            let window = cx
+                .open_window(size(px(1000.0), px(640.0)), |window, cx| {
+                    let mut settings = crate::settings::Settings::default();
+                    settings.appearance = appearance;
+                    settings.vim_mode = true;
+                    let open = (*what != "start").then(|| root.clone());
+                    let view = cx.new(|cx| {
+                        crate::workspace::Workspace::new(settings, None, open, window, cx)
+                    });
+                    workspace = Some(view.clone());
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let workspace = workspace.unwrap();
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            if !matches!(*what, "start" | "bar") {
+                cx.update_window(window.into(), |_, window, cx| {
+                    workspace.update(cx, |w, cx| {
+                        w.open_settings(crate::settings_dialog::Section::About, window, cx);
+                    });
+                })
+                .unwrap();
+            }
+            cx.update(|cx| {
+                let vim = (*what == "bar").then(|| butter_vim::Status {
+                    mode: butter_vim::Mode::Normal,
+                    one_command: false,
+                    keys: String::new(),
+                    command_line: None,
+                    recording: None,
+                    message: None,
+                });
+                crate::vim_mode::show(workspace.entity_id(), vim, cx);
+            });
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update_window(window.into(), |_, window, _| window.refresh())
+                    .unwrap();
+                cx.advance_clock(std::time::Duration::from_millis(250));
+            }
+            cx.run_until_parked();
+            let path = dir.join(format!("about-{what}-{name}.png"));
+            let image = cx.capture_screenshot(window.into()).unwrap();
+            image.save(&path).unwrap();
+            println!("{}", path.display());
+        }
+    }
+}

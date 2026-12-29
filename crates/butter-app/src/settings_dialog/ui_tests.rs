@@ -255,8 +255,8 @@ fn the_arrow_keys_change_the_page(cx: &mut TestAppContext) {
         ("home", Section::Appearance),
         ("down", Section::Editor),
         ("up up", Section::Appearance),
-        ("end", Section::Shortcuts),
-        ("down", Section::Shortcuts),
+        ("end", Section::About),
+        ("down", Section::About),
     ] {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();

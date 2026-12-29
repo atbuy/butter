@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use super::{Error, Package};
+use super::{Error, Package, Version};
 
 /// What an installation has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,14 +45,14 @@ impl Installation {
             ));
         }
         let program = std::env::current_exe()
-            .and_then(fs::canonicalize)
+            .and_then(|program| fs::canonicalize(replaced(program)))
             .map_err(|err| {
                 Error::NotHere(format!("Butter can't tell where it is installed: {err}"))
             })?;
         Self::of(&program)
     }
 
-    fn of(program: &Path) -> Result<Self, Error> {
+    pub(super) fn of(program: &Path) -> Result<Self, Error> {
         let not_here = |why: String| Err(Error::NotHere(why));
         let folder = program.parent().unwrap_or(Path::new("/"));
         if let Some(owner) = owner(program) {
@@ -161,12 +161,30 @@ impl Installation {
         }
     }
 
+    /// The version installed, which is newer than the one that runs once it
+    /// was updated.
+    pub fn version(&self) -> Option<Version> {
+        let output = run(Command::new(self.folder.join("butter")).arg("--version")).ok()?;
+        let says = String::from_utf8(output.stdout).ok()?;
+        Version::parse(says.trim().strip_prefix("butter ")?)
+    }
+
     /// The folder it was installed into, such as `~/.local`.
     pub fn place(&self) -> &Path {
         match self.kind {
             Kind::App => prefix(&self.folder),
             Kind::Command => &self.folder,
         }
+    }
+}
+
+/// Linux marks a program whose file was replaced while it ran. The new file
+/// is where the old one was.
+fn replaced(program: PathBuf) -> PathBuf {
+    let path = program.to_string_lossy();
+    match path.strip_suffix(" (deleted)") {
+        Some(path) if !program.exists() => PathBuf::from(path),
+        _ => program,
     }
 }
 
@@ -260,6 +278,19 @@ mod tests {
         }
         assert_eq!(owner(Path::new("/usr/local/bin/butter")), None);
         assert_eq!(owner(Path::new("/opt/butter/bin/butter")), None);
+    }
+
+    #[test]
+    fn a_program_that_was_replaced_is_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |name: &str| dir.path().join(name);
+        assert_eq!(replaced(named("butter (deleted)")), named("butter"));
+        assert_eq!(replaced(named("butter")), named("butter"));
+        fs::write(named("butter (deleted)"), "").unwrap();
+        assert_eq!(
+            replaced(named("butter (deleted)")),
+            named("butter (deleted)")
+        );
     }
 
     #[test]

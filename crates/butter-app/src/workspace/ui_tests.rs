@@ -26,6 +26,7 @@ mod compare;
 mod docs;
 mod examples;
 mod palette;
+mod updates;
 
 struct Fixture {
     dir: tempfile::TempDir,

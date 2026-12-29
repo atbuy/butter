@@ -1,5 +1,5 @@
 //! The Settings dialog: the theme, how requests open, Vim keys, the Python
-//! that runs scripts, AI agents and the keyboard shortcuts. Every change applies and is
+//! that runs scripts, AI agents, the keyboard shortcuts and Butter's version. Every change applies and is
 //! saved at once.
 //!
 //! The dialog shows the settings; the workspace owns them, so changes to
@@ -21,6 +21,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
+use crate::about_page::{AboutPage, AboutPageEvent};
 use crate::actions::{
     self, CloseDialog, Quit, SelectFirst, SelectLast, SelectNext, SelectPrevious,
 };
@@ -46,15 +47,17 @@ pub enum Section {
     Scripts,
     Agents,
     Shortcuts,
+    About,
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 5] = [
+    pub(crate) const ALL: [Section; 6] = [
         Section::Appearance,
         Section::Editor,
         Section::Scripts,
         Section::Agents,
         Section::Shortcuts,
+        Section::About,
     ];
 
     fn label(self) -> &'static str {
@@ -64,6 +67,7 @@ impl Section {
             Section::Scripts => "Scripts",
             Section::Agents => "Agents",
             Section::Shortcuts => "Keyboard shortcuts",
+            Section::About => "About",
         }
     }
 
@@ -74,6 +78,7 @@ impl Section {
             Section::Scripts => "icons/code.svg",
             Section::Agents => "icons/bot.svg",
             Section::Shortcuts => "icons/keyboard.svg",
+            Section::About => "icons/info.svg",
         }
     }
 }
@@ -89,12 +94,15 @@ pub enum Change {
     VimMode(bool),
     KeepHistory(bool),
     LanguageServers(bool),
+    CheckForUpdates(bool),
 }
 
 pub enum SettingsDialogEvent {
     Changed(Change),
     /// What agents may do with the open collection was asked for.
     Permissions,
+    /// The new version was asked for.
+    Restart,
     Close,
     /// Quit was pressed while the dialog was open.
     Quit,
@@ -132,6 +140,7 @@ pub struct SettingsDialog {
     /// The Python that runs scripts, for all collections.
     python: Entity<PythonView>,
     agents: Entity<AgentsPage>,
+    about: Entity<AboutPage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -188,9 +197,15 @@ impl SettingsDialog {
             AgentsPageEvent::Shown => cx.notify(),
             AgentsPageEvent::Permissions => cx.emit(SettingsDialogEvent::Permissions),
         });
+        let about = cx.new(|cx| AboutPage::new(settings.check_for_updates, cx));
+        let about_event = cx.subscribe(&about, |this: &mut Self, _, event, cx| match event {
+            AboutPageEvent::CheckAtStart(on) => this.change(Change::CheckForUpdates(*on), cx),
+            AboutPageEvent::Restart => cx.emit(SettingsDialogEvent::Restart),
+        });
         Self {
             python,
             agents,
+            about,
             focus: cx.focus_handle(),
             nav_focus: cx.focus_handle().tab_stop(true),
             section,
@@ -207,7 +222,7 @@ impl SettingsDialog {
             recording: None,
             note: None,
             error,
-            _subscriptions: vec![typed, keys, python_notice, agents_event],
+            _subscriptions: vec![typed, keys, python_notice, agents_event, about_event],
         }
     }
 
@@ -278,6 +293,8 @@ impl SettingsDialog {
             Change::VimMode(on) => self.vim_mode = *on,
             Change::KeepHistory(on) => self.keep_history = *on,
             Change::LanguageServers(on) => self.language_servers = *on,
+            // The page keeps it.
+            Change::CheckForUpdates(_) => {}
         }
         cx.emit(SettingsDialogEvent::Changed(change));
         cx.notify();
@@ -477,7 +494,7 @@ impl SettingsDialog {
                     })
                     .into_any_element()
             }),
-            Section::Editor | Section::Scripts | Section::Agents => None,
+            Section::Editor | Section::Scripts | Section::Agents | Section::About => None,
             Section::Shortcuts => Some(
                 ui::button("reset-all")
                     .small()
@@ -1254,6 +1271,7 @@ impl Render for SettingsDialog {
             Section::Editor => self.render_editor(cx).into_any_element(),
             Section::Scripts => self.render_scripts(cx).into_any_element(),
             Section::Agents => self.agents.clone().into_any_element(),
+            Section::About => self.about.clone().into_any_element(),
             Section::Shortcuts => self.render_shortcut_list(cx).into_any_element(),
         };
         h_flex()

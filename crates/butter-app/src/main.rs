@@ -1,5 +1,6 @@
 //! Butter's desktop app.
 
+mod about_page;
 mod actions;
 mod agent_view;
 mod agents;
@@ -72,8 +73,10 @@ mod theme;
 mod toast;
 mod together_view;
 mod ui;
+mod updates;
 mod var_input;
 mod var_scope;
+mod version_button;
 mod vim_mode;
 mod workspace;
 

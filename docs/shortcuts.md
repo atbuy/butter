@@ -22,6 +22,7 @@ Your own keys are kept in `~/.config/butter/keybindings.json`, which holds only 
 |----------------|---------------------------------------|------------------------|----------------------|
 | `Ctrl+P`       | Search requests and commands          | Main window and search | `commandPalette`     |
 | `Ctrl+,`       | Open settings                         | Main window            | `openSettings`       |
+| None           | Check for updates                     | Main window            | `checkForUpdates`    |
 | `Ctrl+O`       | Open collection                       | Main window            | `openCollection`     |
 | `Ctrl+Shift+O` | Switch collection                     | Main window            | `switchCollection`   |
 | `Ctrl+Alt+N`   | New collection                        | Main window            | `newCollection`      |

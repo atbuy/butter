@@ -25,7 +25,7 @@ use gpui::{
 use serde_json::{Map, Value};
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent,
+    self, CheckForUpdates, ChooseEnvironment, CloseDialog, CloseFind, CloseTab, CollapseOrParent,
     CollectionSettings, CommitChanges, CompareEnvironments, CompareWithLast, ConvertCollection,
     CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython, CopySelection, CycleAppearance,
     DeleteItem, DuplicateItem, EditEnvironments, ExpandOrChild, ExportCollection, ExportFolder,
@@ -166,6 +166,14 @@ pub const COMMANDS: &[Command] = &[
         Window,
         OpenSettings,
         ["ctrl-,"]
+    ),
+    command!(
+        "checkForUpdates",
+        "Check for updates",
+        General,
+        Window,
+        CheckForUpdates,
+        []
     ),
     command!(
         "openCollection",

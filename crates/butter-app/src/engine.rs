@@ -130,6 +130,12 @@ fn runtime() -> &'static Runtime {
     })
 }
 
+/// Runs `work` beside the requests, for what else needs the network. Abort
+/// the handle to stop it.
+pub fn spawn<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+    runtime().spawn(work)
+}
+
 /// The client, made on first use: reading the system's certificates takes a
 /// moment.
 fn client() -> &'static Client {

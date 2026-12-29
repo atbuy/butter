@@ -163,6 +163,10 @@ actions!(
         EditEnvironments,
         /// Open Butter's settings.
         OpenSettings,
+        /// Show Butter's version.
+        ShowAbout,
+        /// Look for a newer version of Butter.
+        CheckForUpdates,
         /// Close the dialog, asking first about unsaved edits.
         CloseDialog,
         /// Search the response text being shown.

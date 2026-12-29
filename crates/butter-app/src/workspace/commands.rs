@@ -43,7 +43,7 @@ fn icon(id: &str) -> &'static str {
         "openSettings" => "icons/settings.svg",
         "newRequest" | "newCollection" => "icons/plus.svg",
         "newFolder" => "icons/folder-plus.svg",
-        "import" => "icons/download.svg",
+        "import" | "checkForUpdates" => "icons/download.svg",
         "exportCollection" | "exportFolder" => "icons/upload.svg",
         "convertCollection" => "icons/refresh-cw.svg",
         "chooseEnvironment" => "icons/environment.svg",
@@ -499,7 +499,13 @@ fn offer(
 fn start_screen(id: &str) -> Option<Area> {
     matches!(
         id,
-        "openSettings" | "openCollection" | "newCollection" | "import" | "cycleAppearance" | "quit"
+        "openSettings"
+            | "checkForUpdates"
+            | "openCollection"
+            | "newCollection"
+            | "import"
+            | "cycleAppearance"
+            | "quit"
     )
     .then_some(Area::App)
 }

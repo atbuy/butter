@@ -46,6 +46,22 @@ impl Version {
         })
     }
 
+    /// The version in a few characters: `0.2.1`, or `0.2.1+3` for a build
+    /// three commits after it.
+    pub fn short(&self) -> String {
+        let [major, minor, patch] = self.numbers;
+        let mut text = format!("{major}.{minor}.{patch}");
+        if let Some(pre) = &self.pre {
+            text.push('-');
+            text.push_str(pre);
+        }
+        if self.commits > 0 {
+            text.push('+');
+            text.push_str(&self.commits.to_string());
+        }
+        text
+    }
+
     /// Whether it was built from commits after a release, by its own user.
     pub fn is_own_build(&self) -> bool {
         self.commits > 0
@@ -142,6 +158,18 @@ mod tests {
     fn own_builds_are_told_apart() {
         assert!(Version::parse("0.2.1-3-gabc1234").unwrap().is_own_build());
         assert!(!Version::parse("0.3.0-rc.1").unwrap().is_own_build());
+    }
+
+    #[test]
+    fn a_short_version_counts_the_commits() {
+        for (long, short) in [
+            ("0.2.1", "0.2.1"),
+            ("0.3.0-rc.1", "0.3.0-rc.1"),
+            ("0.2.1-3-gabc1234", "0.2.1+3"),
+            ("0.3.0-rc.1-12-gabc1234", "0.3.0-rc.1+12"),
+        ] {
+            assert_eq!(Version::parse(long).unwrap().short(), short);
+        }
     }
 
     #[test]

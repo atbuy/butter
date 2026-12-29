@@ -20,7 +20,7 @@
 Butter is a Linux desktop app for building, sending and testing HTTP requests, with a command line for scripts and CI.
 
 - **Your requests are files.** Each one is a small text file in a folder you choose, ready to review and commit like code.
-- **Private by design.** There is no account or telemetry, and Butter never looks for updates by itself. It connects only for the requests you send, the Git commands you run and `butter update`.
+- **Private by design.** There is no account or telemetry, and Butter never looks for updates by itself unless you turn that on. It connects only for the requests you send, the Git commands you run and updates.
 - **Fast and light.** It is a native app written in Rust that starts quickly and uses little memory.
 - **One collection, app and CI.** The tests you run in the app run the same way with `butter test`.
 

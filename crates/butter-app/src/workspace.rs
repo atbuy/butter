@@ -24,15 +24,16 @@ use gpui_component::{
 use notify::Watcher as _;
 
 use crate::actions::{
-    self, ChooseEnvironment, CloseTab, CollectionSettings, CompareEnvironments, CompareWithLast,
-    ConvertCollection, CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython, CycleAppearance,
-    EditEnvironments, ExportCollection, FocusSidebar, FocusUrl, GitHistory, GoBack, GoForward,
-    ImportFile, NewCollection, NewExample, NewFolder, NewRequest, NextTab, OpenCollection,
-    OpenExampleAsRequest, OpenSettings, PreviousTab, Quit, ReopenClosedTab, RunCollection,
-    SaveAsExample, SaveRequest, SendRequest, SendSeveral, ShowAuth, ShowBody, ShowDocs,
-    ShowGitPanel, ShowHeaders, ShowHistory, ShowParams, ShowPretty, ShowRaw, ShowRequests,
-    ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
-    SwitchCollection, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory, ToggleSidebar,
+    self, CheckForUpdates, ChooseEnvironment, CloseTab, CollectionSettings, CompareEnvironments,
+    CompareWithLast, ConvertCollection, CopyAsCurl, CopyAsFetch, CopyAsHttpie, CopyAsPython,
+    CycleAppearance, EditEnvironments, ExportCollection, FocusSidebar, FocusUrl, GitHistory,
+    GoBack, GoForward, ImportFile, NewCollection, NewExample, NewFolder, NewRequest, NextTab,
+    OpenCollection, OpenExampleAsRequest, OpenSettings, PreviousTab, Quit, ReopenClosedTab,
+    RunCollection, SaveAsExample, SaveRequest, SendRequest, SendSeveral, ShowAbout, ShowAuth,
+    ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowHistory, ShowParams, ShowPretty, ShowRaw,
+    ShowRequests, ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline,
+    ShowVars, SwitchCollection, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory,
+    ToggleSidebar,
 };
 use crate::agents_bar::AgentsBar;
 use crate::collection_switcher::{CollectionSwitcher, CollectionSwitcherEvent};
@@ -55,6 +56,7 @@ use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
 use crate::together_view::TogetherView;
 use crate::ui::{self, Inactive as _};
+use crate::version_button::VersionButton;
 use crate::vim_mode;
 
 mod agents;
@@ -150,6 +152,8 @@ pub struct Workspace {
     settings_dialog: Option<(Entity<SettingsDialog>, Subscription)>,
     /// The command palette opened last. Weak, so its lists go when it closes.
     palette: Option<(WeakEntity<Palette>, Subscription)>,
+    /// Butter's version, in the corner of every screen.
+    version: Entity<VersionButton>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -169,6 +173,7 @@ impl Workspace {
         crate::copy_code::init(settings.copy_fills_variables, cx);
         crate::motion::init(settings.motion, cx);
         crate::agents::load(cx);
+        crate::updates::init(settings.check_for_updates, cx);
         if let Some(notice) = notice {
             // Shown until closed: the app is still starting up.
             crate::toast::show(
@@ -196,6 +201,7 @@ impl Workspace {
             open_generation: 0,
             settings_dialog: None,
             palette: None,
+            version: cx.new(|cx| VersionButton::new(window, cx)),
             focus,
             _subscriptions: vec![
                 follow_desktop,
@@ -1172,6 +1178,21 @@ impl Workspace {
         }
     }
 
+    /// Starts Butter again, with the same collection, after asking about
+    /// unsaved edits.
+    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = match &self.screen {
+            Screen::Collection(open) => Some(open.collection.root.clone()),
+            _ => None,
+        };
+        let again = root.clone();
+        if may_close(self.unsaved(cx), window, cx, move |_, cx| {
+            crate::updates::restart(again.as_deref(), cx);
+        }) {
+            crate::updates::restart(root.as_deref(), cx);
+        }
+    }
+
     fn on_new_request(&mut self, _: &NewRequest, _: &mut Window, cx: &mut Context<Self>) {
         self.new_item(Kind::Request, cx);
     }
@@ -1637,6 +1658,20 @@ impl Workspace {
         self.open_settings(Section::Appearance, window, cx);
     }
 
+    fn on_show_about(&mut self, _: &ShowAbout, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Section::About, window, cx);
+    }
+
+    fn on_check_for_updates(
+        &mut self,
+        _: &CheckForUpdates,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(Section::About, window, cx);
+        crate::updates::check(cx);
+    }
+
     /// Opens the Settings dialog at `section`, unless it is open.
     pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_dialog.is_some() {
@@ -1662,12 +1697,16 @@ impl Workspace {
                         window.focus(&this.focus, cx);
                         this.show_agent_permissions(window, cx);
                     }
-                    SettingsDialogEvent::Close | SettingsDialogEvent::Quit => {
+                    SettingsDialogEvent::Close
+                    | SettingsDialogEvent::Quit
+                    | SettingsDialogEvent::Restart => {
                         this.settings_dialog = None;
                         window.close_dialog(cx);
                         window.focus(&this.focus, cx);
-                        if matches!(event, SettingsDialogEvent::Quit) {
-                            this.on_quit(&Quit, window, cx);
+                        match event {
+                            SettingsDialogEvent::Quit => this.on_quit(&Quit, window, cx),
+                            SettingsDialogEvent::Restart => this.restart(window, cx),
+                            _ => {}
                         }
                     }
                 },
@@ -1733,6 +1772,7 @@ impl Workspace {
                 self.settings.language_servers = *on;
                 crate::language_server::set_enabled(*on);
             }
+            Change::CheckForUpdates(on) => self.settings.check_for_updates = *on,
             Change::KeepHistory(on) => {
                 self.settings.keep_history = *on;
                 if let Screen::Collection(open) = &self.screen {
@@ -2001,6 +2041,7 @@ impl Workspace {
     /// The collection's folder and counts, or while a Vim editor has focus,
     /// its command line and mode.
     fn render_status_bar(
+        &self,
         collection: &Collection,
         git: Option<&git::Status>,
         cx: &Context<Self>,
@@ -2057,7 +2098,13 @@ impl Workspace {
                     ))
                     .children(git.map(|status| render_git_status(status, cx))),
             })
-            .children(vim.map(|s| render_vim_status(s, cx)))
+            .map(|bar| match vim {
+                Some(status) => bar
+                    .child(render_vim_status(status, cx))
+                    .child(div().flex_none().w(px(1.0)).h(px(13.0)).bg(theme.border)),
+                None => bar.child(div().flex_1()),
+            })
+            .child(self.version.clone())
     }
 
     fn render_collection(&self, open: &Open, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -2097,7 +2144,7 @@ impl Workspace {
             .when(self.sidebar_open, |main| main.child(Self::sidebar_edge(cx)));
 
         let git = open.git.as_ref().and_then(|g| g.status.as_deref());
-        let status = Self::render_status_bar(collection, git, cx);
+        let status = self.render_status_bar(collection, git, cx);
 
         v_flex()
             .size_full()
@@ -2319,6 +2366,15 @@ impl Render for Workspace {
                         .child(Self::settings_button()),
                 )
                 .child(div().flex_1().min_h_0().child(self.render_start(cx)))
+                // Where the status bar has it.
+                .child(
+                    h_flex()
+                        .h(px(STATUS_HEIGHT))
+                        .flex_none()
+                        .justify_end()
+                        .px_2()
+                        .child(self.version.clone()),
+                )
                 .into_any_element(),
         };
         div()
@@ -2336,6 +2392,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_history))
             .on_action(cx.listener(Self::on_cycle_appearance))
             .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_show_about))
+            .on_action(cx.listener(Self::on_check_for_updates))
             .on_action(cx.listener(Self::on_new_request))
             .on_action(cx.listener(Self::on_new_folder))
             .on_action(cx.listener(Self::on_save))
