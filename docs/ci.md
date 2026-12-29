@@ -116,6 +116,10 @@ Tags are set on the request's Docs tab in the app, or in its file: `tags = ["smo
 
 `--check-spec` fails a request whose response isn't what the collection's OpenAPI file says, and `butter spec untested` lists what no test covers. See [Check against the specification](specification.md).
 
+## Checking the tests themselves
+
+`--check-tests` also fails tests that would pass whatever the API answers. See [Tests that can't fail](scripts.md#tests-that-cant-fail).
+
 ## Rounds and data files
 
 `--iterations 5` runs the requests five times. `--data rows.csv` runs them once for each row of a CSV file, whose first line names the columns, or of a JSON file holding a list of objects. A row's values fill `{{placeholders}}` and are there for scripts as iteration data. `--delay 200ms` waits between requests, and `--bail` stops at the first failure.

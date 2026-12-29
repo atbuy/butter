@@ -133,11 +133,22 @@ pub struct Memory {
     environments: BTreeMap<String, BTreeMap<String, Option<String>>>,
     /// Collection values set for this session; `None` when removed.
     collection: BTreeMap<String, Option<String>>,
+    /// What scripts ask to save isn't, as they run only to be tried.
+    trial: bool,
 }
 
 impl Memory {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A copy for running scripts again without keeping what they save.
+    #[must_use]
+    pub(crate) fn for_trial(&self) -> Self {
+        Self {
+            trial: true,
+            ..self.clone()
+        }
     }
 
     /// The runtime values as text, as they fill `{{placeholders}}`.
@@ -388,6 +399,7 @@ impl Report {
             }
         }
         for assertion in &mut out.assertions {
+            assertion.target = hide(&assertion.target);
             assertion.expected = hide(&assertion.expected);
             assertion.actual = hide_opt(&assertion.actual);
             assertion.message = hide_opt(&assertion.message);
@@ -857,7 +869,7 @@ impl Send<'_> {
                 script::Scope::Collection => VarScope::Collection,
             };
             let mut saved = false;
-            if change.persist {
+            if change.persist && !memory.trial {
                 match self.save(scope, &change.name, change.value.as_deref()) {
                     Ok(()) => saved = true,
                     Err(why) => report.notes.push(why),

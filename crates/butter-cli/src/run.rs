@@ -143,7 +143,6 @@ pub async fn run(args: RunArgs) -> Outcome {
     }
 
     let secrets = plan.secret_store();
-    let cancel = Arc::new(AtomicBool::new(false));
     let settings = Settings {
         bail: args.bail,
         ..Settings::default()
@@ -158,10 +157,11 @@ pub async fn run(args: RunArgs) -> Outcome {
         options: &send_options(&args.send),
         limits: Limits::default(),
         settings: &settings,
-        cancel: &cancel,
+        cancel: &Arc::new(AtomicBool::new(false)),
         python: python.access(),
         reach: butter_core::prepare::Reach::Everything,
         specifications: specifications.as_ref(),
+        check_tests: false,
     };
     let mut memory = Memory::new();
     let totals = runner

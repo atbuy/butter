@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use butter_core::butter;
 use butter_core::capture::{self, CaptureError};
-use butter_core::model::{ApiKeyPlacement, BodyFile, FormPart, Method, Request, RequestKind};
+use butter_core::model::{ApiKeyPlacement, BodyFile, FormPart, Method, RequestKind};
 use butter_core::secret_check;
 use butter_core::url_params;
 

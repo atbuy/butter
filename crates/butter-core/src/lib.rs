@@ -48,5 +48,6 @@ pub mod snippet;
 pub mod specification;
 pub mod url_params;
 pub mod vars;
+pub mod weak_tests;
 pub mod xml_format;
 pub mod yaml;

@@ -93,6 +93,25 @@ def _():
 
 `expect` works in Python too: `expect(res.status).to.equal(201)`. Everything scripts can use is listed for [JavaScript](javascript.md) and [Python](python.md).
 
+## Tests that can't fail
+
+Some tests pass whatever the API answers: `expect(res).to.exist`, `res.status` with `gt 0`, or an `expect` in a `try` that swallows the error. `--check-tests` finds them:
+
+```sh
+butter test shop-api --env local --check-tests
+```
+
+After each response, Butter runs the request's assertions and JavaScript tests again on changed copies of it: another status, fields that are missing or have another type, other values, empty and longer lists, other headers. Nothing more is sent, and nothing the scripts save is kept. A test that passes on every copy fails the request:
+
+```output
+✗ “the order is there” can fail
+  it passed on all 94 changed responses, so it can't notice a broken API
+```
+
+Butter also warns about changes that no test notices, such as `res.body.total is missing`. That may be fine: not every field needs a test.
+
+Tests that fail on the response as it is aren't judged, and while there are any, the warnings are left out. Python tests aren't either, as they aren't sandboxed. When a request's tests need more than 10 seconds for this, a note says so and none is called weak.
+
 ## Python
 
 Python scripts can run in Butter's own environment, the project's `.venv`, the system's Python, a pyenv version, a conda environment or any interpreter you pick.

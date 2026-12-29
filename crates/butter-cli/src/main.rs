@@ -632,6 +632,7 @@ Examples:
   butter test . --env ci --env-var token -r html=report.html -r json=report.json
   butter test orders --data orders.csv --delay 200ms
   butter test . --tag smoke --at-once 8
+  butter test . --env local --check-tests
   butter test . --include 'orders/**' --exclude '**/*-slow.butter'
 
 What runs:
@@ -669,6 +670,13 @@ Rounds and data files:
   (a list of objects). A row's values fill {{placeholders}}, winning over
   the environment, folder and request variables, and scripts read them as
   iteration data. --delay waits between two requests.
+
+Checking the tests:
+  --check-tests runs each request's assertions and JavaScript tests again on
+  changed copies of its response: another status, a missing field, another
+  type, other values. Nothing more is sent. A test that passes on all of them
+  can't notice a broken API, and fails the request. What no test notices is a
+  warning. Python tests aren't checked.
 
 Several at once:
   --at-once N keeps up to N requests on their way at the same time, across
@@ -1001,6 +1009,10 @@ struct TestArgs {
 
     #[command(flatten)]
     send: SendArgs,
+
+    /// Also fail tests that would pass whatever the API answers
+    #[arg(long)]
+    check_tests: bool,
 
     /// A report to write: pretty, json, junit or html, to FILE or standard output (repeatable)
     #[arg(

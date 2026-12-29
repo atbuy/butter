@@ -295,6 +295,10 @@ The Python that runs Python scripts: butter (Butter's own environment), project 
 
 Run the collection's Python scripts without asking. They aren't sandboxed: allow only collections you trust.
 
+### `test --check-tests`
+
+Also fail tests that would pass whatever the API answers.
+
 ### `test --reporter <FORMAT[=FILE]>`
 
 A report to write: pretty, json, junit or html, to FILE or else standard output (repeatable). Without any, pretty. Short form: `-r`.
@@ -348,6 +352,7 @@ butter test . --env staging --tag smoke --bail
 butter test . --env ci --env-var token -r html=report.html -r json=report.json
 butter test orders --data orders.csv --delay 200ms
 butter test . --tag smoke --at-once 8
+butter test . --env local --check-tests
 butter test . --include 'orders/**' --exclude '**/*-slow.butter'
 ```
 
@@ -380,6 +385,10 @@ Secret values are hidden in every report.
 ### `test`: rounds and data files
 
 `--iterations` N runs the requests N times. `--data` FILE runs them once for each row of a CSV file (its first line names the columns) or a JSON file (a list of objects). A row's values fill `{{placeholders}}`, winning over the environment, folder and request variables, and scripts read them as iteration data. `--delay` waits between two requests.
+
+### `test`: checking the tests
+
+`--check-tests` runs each request's assertions and JavaScript tests again on changed copies of its response: another status, a missing field, another type, other values. Nothing more is sent. A test that passes on all of them can't notice a broken API, and fails the request. What no test notices is a warning. Python tests aren't checked.
 
 ### `test`: several at once
 

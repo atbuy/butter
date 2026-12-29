@@ -488,6 +488,7 @@ async fn a_run_stays_inside_too() {
         python: PythonAccess::Undecided,
         reach: grant.reach().unwrap(),
         specifications: None,
+        check_tests: false,
     }
     .run(&mut Memory::new(), |event| {
         if let Event::Done(ran) = event {

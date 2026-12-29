@@ -16,14 +16,15 @@ use butter_core::agent::{Access, Agents, FileChanges, Grant, HIDDEN, Hide, Permi
 use butter_core::assertions;
 use butter_core::collection::{Collection, Folder, Format, Node, RequestEntry, RequestFile};
 use butter_core::http::{Client, ErrorKind, Hop, Options, Response, SendError, format_duration};
-use butter_core::model::{Auth, Body, Environment, KeyValue, PartValue};
+use butter_core::model::{Auth, Body, Environment, KeyValue, PartValue, Request};
 use butter_core::protect::Protection;
 use butter_core::runner::{self, Event, Ran, RanResult, Runner, Settings, Stopped, Verdict};
 use butter_core::script::{self, Limits, Script};
 use butter_core::secrets::{self, MemoryStore, SecretStore};
-use butter_core::sending::{Memory, PythonAccess};
+use butter_core::sending::{self, Iteration, Memory, PythonAccess};
 use butter_core::specification::{Checked, Specifications};
 use butter_core::vars;
+use butter_core::weak_tests::{self, Examined, Weak};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -46,6 +47,10 @@ const BODY_READ: usize = 2 * 1024 * 1024;
 const DIFFERENCES: usize = 20;
 /// How many requests' last responses are kept.
 const KEPT: usize = 50;
+/// The most gaps in tests listed.
+const GAPS: usize = 40;
+const NO_RESPONSE: &str =
+    "There is no response to check: send the request first, with send_request or run_tests.";
 /// The most of one message shown, in characters.
 const MESSAGE: usize = 600;
 /// The most lines of a script's log shown.
@@ -152,7 +157,10 @@ struct ListUntested {
 struct Last {
     environment: String,
     url: String,
+    /// The request as its scripts left it.
+    sent: Request,
     response: Response,
+    time: Duration,
     hide: Hide,
 }
 
@@ -206,6 +214,7 @@ impl Butter {
             "run_tests" => self.run_tests(&agents, &read(arguments)?, call),
             "get_specification" => self.get_specification(&agents, &read(arguments)?),
             "check_response" => self.check_response(&read(arguments)?),
+            "check_tests" => self.check_tests(&agents, &read(arguments)?, call),
             "list_untested" => self.list_untested(&agents, &read(arguments)?),
             "write_request" => self.write_request(&agents, &read(arguments)?),
             "test_guide" => Ok(tools::TEST_GUIDE.to_owned()),
@@ -475,9 +484,9 @@ impl Butter {
         let (_, entry) = find(&collection, &asked.request)?;
         let specifications = known(&collection)?;
         let last = lock(&self.last);
-        let last = last.get(&collection.root.join(&entry.path)).ok_or(
-            "There is no response to check: send the request first, with send_request or run_tests.",
-        )?;
+        let last = last
+            .get(&collection.root.join(&entry.path))
+            .ok_or(NO_RESPONSE)?;
         let checked = specifications
             .check(entry, Some(&last.url), &last.response)
             .map_err(|why| format!("It can't be checked: {why}."))?;
@@ -490,6 +499,70 @@ impl Butter {
             compared(&checked, &last.hide, usize::MAX)
         );
         Ok(last.hide.text(out.trim_end()))
+    }
+
+    /// Looks for tests that can't fail, on the last response.
+    fn check_tests(&self, agents: &Agents, asked: &CheckResponse, call: &Call) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        let root = &collection.root;
+        let (folders, entry) = find(&collection, &asked.request)?;
+        let (used, url, request, response, time, hide) = {
+            let last = lock(&self.last);
+            let last = last.get(&root.join(&entry.path)).ok_or(NO_RESPONSE)?;
+            (
+                last.environment.clone(),
+                last.url.clone(),
+                last.sent.clone(),
+                last.response.clone(),
+                last.time,
+                last.hide.clone(),
+            )
+        };
+        // Its secrets are used, so it has to be allowed still.
+        let environment = collection.environments.iter().find(|e| e.name == used);
+        let name = environment.map(|e| e.name.as_str());
+        let protection = Protection::new(root);
+        let refuse = |why: Refusal| {
+            let choices = choices(&collection, &agents.permissions(root));
+            format!("Not checked: {}{choices}", refused(&why))
+        };
+        let reach = Grant::new(&self.file, root, &protection, name)
+            .and_then(|grant| grant.reach())
+            .map_err(refuse)?;
+        let store = secrets_of(environment, root, &protection);
+        let memory = lock(&self.memory(root, name)).clone();
+        let examined = weak_tests::examine(
+            &sending::Send {
+                collection: &collection,
+                folders: &folders,
+                path: &entry.path,
+                request: &entry.request,
+                environment,
+                secrets: store.as_ref(),
+                overrides: None,
+                limits: Limits::default(),
+                cancel: &call.cancel,
+                iteration: Some(Iteration {
+                    index: 0,
+                    count: 1,
+                    data: &[],
+                }),
+                python: PythonAccess::Refused,
+                reach,
+            },
+            &request,
+            &response,
+            time,
+            &memory,
+            weak_tests::BUDGET,
+        );
+        let mut out = format!(
+            "{}, on the last response: {} from {url} with the environment {used}. Nothing was sent.\n",
+            slashes(&entry.path),
+            response.status,
+        );
+        out.push_str(&examined_text(&examined));
+        Ok(hide.text(out.trim_end()))
     }
 
     fn list_untested(&self, agents: &Agents, asked: &ListUntested) -> Answer {
@@ -671,16 +744,10 @@ impl Butter {
         let reach = grant.reach().map_err(refuse)?;
         let open = || open_secrets(root, &protection);
         let (client, warnings) = grant.client(&Client::new(), open).map_err(refuse)?;
-        let store: Box<dyn SecretStore> = match environment {
-            Some(e) if e.variables.iter().any(|v| v.enabled && v.secret) => open(),
-            _ => Box::new(MemoryStore::new()),
-        };
+        let store = secrets_of(environment, root, &protection);
 
         let hide = self.hide_with(&permissions, root, environment, store.as_ref());
-        let memory = lock(&self.memories)
-            .entry((root.clone(), name.map(str::to_owned)))
-            .or_default()
-            .clone();
+        let memory = self.memory(root, name);
         // One run at a time in each environment, so that its values are
         // whole ones.
         let mut memory = lock(&memory);
@@ -702,6 +769,7 @@ impl Butter {
             python: PythonAccess::Refused,
             reach,
             specifications: None,
+            check_tests: false,
         };
         let names: Vec<String> = runner
             .requests()
@@ -758,6 +826,14 @@ impl Butter {
         Ok(sent)
     }
 
+    /// What scripts set in an environment.
+    fn memory(&self, root: &Path, environment: Option<&str>) -> Arc<Mutex<Memory>> {
+        lock(&self.memories)
+            .entry((root.to_path_buf(), environment.map(str::to_owned)))
+            .or_default()
+            .clone()
+    }
+
     /// Hides `names`, and what was hidden before.
     fn hide(&self, names: &[String]) -> Hide {
         let mut hide = Hide::new(names.iter().map(String::as_str));
@@ -782,27 +858,29 @@ impl Butter {
         if let Some(checked) = compare(collection, specifications, &ran.file, &url, response) {
             sent.compared.push((ran.file.clone(), checked));
         }
-        self.keep_last(collection.root.join(&ran.file), sent, url, response);
+        if let Some(request) = &ran.sent {
+            let last = Last {
+                environment: sent.environment.clone(),
+                url,
+                sent: request.clone(),
+                response: response.clone(),
+                time: exchange.total_time(),
+                hide: sent.hide.clone(),
+            };
+            self.keep_last(collection.root.join(&ran.file), last);
+        }
     }
 
-    fn keep_last(&self, request: PathBuf, sent: &Sent, url: String, response: &Response) {
+    fn keep_last(&self, request: PathBuf, answer: Last) {
         let mut last = lock(&self.last);
-        if response.body.len() > BODY_READ {
+        if answer.response.body.len() > BODY_READ {
             last.remove(&request);
             return;
         }
         if last.len() >= KEPT && !last.contains_key(&request) {
             last.clear();
         }
-        last.insert(
-            request,
-            Last {
-                environment: sent.environment.clone(),
-                url,
-                response: response.clone(),
-                hide: sent.hide.clone(),
-            },
-        );
+        last.insert(request, answer);
     }
 
     /// Hides also the secrets a run with `environment` could use.
@@ -874,7 +952,8 @@ impl Butter {
         });
         let _ = write!(
             out,
-            " Run them with run_tests before telling the user they work.\nversion: {}",
+            " Run them with run_tests before telling the user they work, then see with check_tests \
+             that each can fail.\nversion: {}",
             version(&path)?
         );
         Ok(out)
@@ -887,6 +966,20 @@ fn open_secrets(root: &Path, protection: &Protection) -> Box<dyn SecretStore> {
         return Box::new(MemoryStore::new());
     }
     secrets::open_with(root, protection)
+}
+
+/// The secrets to send with; the keyring is only opened when there are any.
+fn secrets_of(
+    environment: Option<&Environment>,
+    root: &Path,
+    protection: &Protection,
+) -> Box<dyn SecretStore> {
+    match environment {
+        Some(e) if e.variables.iter().any(|v| v.enabled && v.secret) => {
+            open_secrets(root, protection)
+        }
+        _ => Box::new(MemoryStore::new()),
+    }
 }
 
 /// The environments to use instead of one that was refused.
@@ -1030,6 +1123,59 @@ fn compared(checked: &Checked, hide: &Hide, most: usize) -> String {
     }
     for note in &checked.notes {
         let _ = writeln!(out, "  note: {}", cut(note, MESSAGE));
+    }
+    out
+}
+
+/// What was found about a request's tests.
+fn examined_text(examined: &Examined) -> String {
+    let mut out = String::new();
+    if examined.failing > 0 {
+        let _ = writeln!(
+            out,
+            "{} on it as it is: see to that first. What no test notices is only listed once all pass.",
+            count(examined.failing, "check fails", "checks fail")
+        );
+    }
+    if examined.checks == 0 {
+        out.push_str("There are no passing assertions or JavaScript tests to check.\n");
+    } else if !examined.weak.is_empty() {
+        let _ = writeln!(
+            out,
+            "{} of {} can't fail. Correct or remove them:",
+            examined.weak.len(),
+            count(examined.checks, "passing check", "passing checks")
+        );
+        for weak in &examined.weak {
+            let _ = writeln!(
+                out,
+                "  ✗ {}\n    {}",
+                cut(&weak.name, MESSAGE),
+                Weak::why(examined.tried)
+            );
+        }
+    } else if examined.notes.is_empty() {
+        let _ = writeln!(
+            out,
+            "{} can fail: tried on {} changed responses.",
+            count(examined.checks, "passing check", "passing checks"),
+            examined.tried
+        );
+    }
+    if !examined.unnoticed.is_empty() {
+        out.push_str(
+            "\nNo test notices when these change. Add tests for those the specification or the \
+             user promises, and leave the rest:\n",
+        );
+        for gap in examined.unnoticed.iter().take(GAPS) {
+            let _ = writeln!(out, "  {gap}");
+        }
+        if examined.unnoticed.len() > GAPS {
+            let _ = writeln!(out, "  … and {} more", examined.unnoticed.len() - GAPS);
+        }
+    }
+    for note in &examined.notes {
+        let _ = writeln!(out, "note: {note}");
     }
     out
 }

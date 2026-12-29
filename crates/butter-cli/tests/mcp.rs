@@ -244,6 +244,7 @@ fn an_agent_sends_a_request_with_a_secret_it_never_sees() {
             "run_tests",
             "get_specification",
             "check_response",
+            "check_tests",
             "list_untested",
             "test_guide",
             "set_tests",

@@ -175,6 +175,15 @@ pub fn all() -> Vec<Tool> {
             reads(),
         ),
         tool(
+            "check_tests",
+            "Check the tests themselves",
+            "Finds tests that can't fail: runs a request's assertions and JavaScript tests on changed \
+             copies of its last response, without sending. Also lists the changes no test notices. \
+             Use it after set_tests and run_tests.",
+            schema(json!({"request": request}), &["request"]),
+            reads(),
+        ),
+        tool(
             "list_untested",
             "List what isn't tested",
             "Lists the operations of the specification with no request or no tests, and the \

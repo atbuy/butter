@@ -8,8 +8,9 @@ A test is worth having when it fails once the API breaks. Tests copied from a re
 2. Read the request with `get_request`. Keep the checks that are still right.
 3. Send it with `send_request`, if you may, to see that it works at all.
 4. Look at the answer's `specification` line, and compare the response with step 1 yourself: the check knows types and formats, not rules such as totals. When they differ, tell the user what you expected and what came. Don't write a test that accepts the difference.
-5. Write the tests with `set_tests`, then run them with `run_tests`. `list_untested` says what is left.
-6. Tell the user what is tested, what isn't, and what is unconfirmed.
+5. Write the tests with `set_tests`, then run them with `run_tests`.
+6. Call `check_tests`: it finds tests that would pass whatever the API answers. Correct those. `list_untested` says which operations are left.
+7. Tell the user what is tested, what isn't, and what is unconfirmed.
 
 When a response is all you have, put this above the tests that rest on it, and tell the user:
 

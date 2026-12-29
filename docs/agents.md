@@ -71,6 +71,7 @@ Python scripts aren't sandboxed, so they never run for agents, even when you all
 | `run_tests`         | Runs a folder or the whole collection                             |
 | `get_specification` | Shows what the specification says about one operation              |
 | `check_response`    | Compares the last response with the specification again            |
+| `check_tests`       | Finds tests that can't fail, without sending                      |
 | `list_untested`     | Lists operations and statuses no test covers                      |
 | `test_guide`        | Tells the agent how to write good tests                           |
 | `set_tests`         | Replaces a request's assertions or JavaScript tests               |
@@ -82,7 +83,7 @@ Most agents ask you before they use a tool that sends or writes. `codex exec` ca
 
 ## Good tests
 
-A test written from a response only says that nothing changed, bugs included. Give the agent your API's specification, or point it to the code. When the collection [names its specification](specification.md), every answer says how the response compares with it. Butter tells agents to report a difference between the two rather than write a test that accepts it, and, without a specification, to mark tests written from a response as unconfirmed. They are still an agent's tests: read them before you commit.
+A test written from a response only says that nothing changed, bugs included. Give the agent your API's specification, or point it to the code. When the collection [names its specification](specification.md), every answer says how the response compares with it. Butter tells agents to report a difference between the two rather than write a test that accepts it, and, without a specification, to mark tests written from a response as unconfirmed. Agents can also find tests of theirs that [can't fail](scripts.md#tests-that-cant-fail). They are still an agent's tests: read them before you commit.
 
 ## What this doesn't protect against
 

@@ -31,13 +31,14 @@ use tokio::sync::{Semaphore, oneshot};
 
 use crate::collection::{Collection, Folder, RequestEntry};
 use crate::http::{Client, Exchange, HttpRequest, Options, SendError};
-use crate::model::Environment;
+use crate::model::{Environment, Request};
 use crate::prepare::Reach;
 use crate::script::Limits;
 use crate::secrets::SecretStore;
 use crate::sending::{Iteration, Memory, NotReady, PythonAccess, Ready, Report, Scripts, Send};
 use crate::specification::Specifications;
 use crate::vars::Layer;
+use crate::weak_tests;
 
 /// One row of a data file: column names and values.
 pub type Row = Vec<(String, String)>;
@@ -109,6 +110,8 @@ pub struct Ran {
     pub folders: Vec<String>,
     /// The request as prepared, when it could be.
     pub request: Option<HttpRequest>,
+    /// The request as its scripts left it, once a response came.
+    pub sent: Option<Request>,
     pub result: RanResult,
     /// Things worth knowing that didn't stop the request.
     pub warnings: Vec<String>,
@@ -400,6 +403,9 @@ pub struct Runner<'a> {
     /// What every response is compared with, when asked: a difference fails
     /// the request.
     pub specifications: Option<&'a Specifications>,
+    /// Whether to look for tests that can't fail (see [`weak_tests`]): one
+    /// fails the request.
+    pub check_tests: bool,
 }
 
 impl Runner<'_> {
@@ -701,6 +707,7 @@ impl Runner<'_> {
                 .map(|f| f.name.clone())
                 .collect(),
             request: None,
+            sent: None,
             result: RanResult::NotPrepared(String::new()),
             warnings: Vec::new(),
             needs_environment: false,
@@ -761,6 +768,7 @@ impl Runner<'_> {
             scripts,
             ready,
         } = begun;
+        let before = self.check_tests.then(|| memory.clone());
         let warnings = self.send(place).after(
             &scripts,
             &ready.request,
@@ -770,6 +778,23 @@ impl Runner<'_> {
             &mut ran.report,
         );
         ran.warnings.extend(warnings);
+        if let Some(before) = before {
+            let examined = weak_tests::examine(
+                &self.send(place),
+                &ready.request,
+                exchange.response(),
+                exchange.total_time(),
+                &before,
+                weak_tests::BUDGET,
+            );
+            if examined.checks > 0 {
+                ran.warnings.extend(examined.gaps());
+                ran.report.assertions.extend(examined.assertions());
+            } else if !ran.report.checked() {
+                ran.warnings.push("it has no tests to check".to_owned());
+            }
+            ran.warnings.extend(examined.notes);
+        }
         if let Some(specifications) = self.specifications {
             let sent = ran.request.as_ref().map(|r| r.url.as_str());
             match specifications.check(place.entry, sent, exchange.response()) {
@@ -786,6 +811,7 @@ impl Runner<'_> {
                     .push(format!("the response isn't checked: {why}")),
             }
         }
+        ran.sent = Some(ready.request);
         ran.result = RanResult::Response(exchange);
         ran
     }

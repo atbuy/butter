@@ -573,3 +573,53 @@ fn several_at_once_are_reported_in_the_usual_order() {
     let output = butter(dir.path(), &["test", ".", "--at-once", "0"]);
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn tests_that_cannot_fail_fail_the_run_when_asked() {
+    let base = server();
+    let dir = collection(&base);
+    write_files(
+        dir.path(),
+        &[(
+            "health.test.js",
+            "test(\"it answers\", () => { expect(res).to.exist; });\n".to_owned(),
+        )],
+    );
+    let run = |more: &[&str]| {
+        let mut args = vec![
+            "test",
+            "health.butter",
+            "--env",
+            "ci",
+            "--env-var",
+            "token=t0ps3cret",
+        ];
+        args.extend(more);
+        butter(dir.path(), &args)
+    };
+    assert_eq!(run(&[]).status.code(), Some(0));
+    let output = run(&["--check-tests", "-r", "pretty", "-r", "junit=j.xml"]);
+    let text = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}{}", stderr(&output));
+    assert!(text.contains("✗ “it answers” can fail"), "{text}");
+    assert!(
+        text.contains("changed responses, so it can't notice"),
+        "{text}"
+    );
+    assert!(!text.contains("res.status eq 200” can fail"), "{text}");
+    assert!(
+        text.contains("no test notices when res.body.method is missing"),
+        "{text}"
+    );
+    let junit = fs::read_to_string(dir.path().join("j.xml")).unwrap();
+    assert!(junit.contains("it answers” can fail"), "{junit}");
+    for more in [["--at-once", "4"], ["--iterations", "2"]] {
+        let output = run(&[&["--check-tests"][..], &more[..]].concat());
+        assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    }
+
+    fs::remove_file(dir.path().join("health.test.js")).unwrap();
+    let output = run(&["--check-tests"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert!(stdout(&output).contains("✓ every test can fail"));
+}

@@ -184,7 +184,6 @@ pub async fn test(args: TestArgs) -> Outcome {
     let keep_bodies = wants(ReportFormat::Html);
     let mut cases = Vec::new();
     let secrets = plan.secret_store();
-    let cancel = Arc::new(AtomicBool::new(false));
     let runner = Runner {
         collection,
         start: &plan.start,
@@ -195,10 +194,11 @@ pub async fn test(args: TestArgs) -> Outcome {
         options: &run::send_options(&args.send),
         limits: Limits::default(),
         settings: &settings,
-        cancel: &cancel,
+        cancel: &Arc::new(AtomicBool::new(false)),
         python: python.access(),
         reach: butter_core::prepare::Reach::Everything,
         specifications: specifications.as_ref(),
+        check_tests: args.check_tests,
     };
     let mut memory = Memory::new();
     let mut done = |ran: &Ran| {

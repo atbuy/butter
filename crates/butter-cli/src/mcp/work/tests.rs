@@ -1121,3 +1121,53 @@ fn a_written_request_says_what_to_look_at() {
     let two = write("Two", "{{bsae}}/other", "{\"a\": }");
     has(&two, &["no operation", "isn't valid JSON", "sets {{bsae}}"]);
 }
+
+#[test]
+fn tests_that_cannot_fail_are_found() {
+    let shop = Shop::new();
+    shop.request(
+        "4-guide",
+        "GET",
+        "/guide",
+        "assertions = [\n  { check = \"res.status\", expect = \"eq 201\" },\n  { check = \"res.status\", expect = \"gt 0\" },\n]\n",
+    );
+    has(
+        &shop
+            .call("check_tests", json!({"request": "4-guide"}))
+            .unwrap_err(),
+        &["send the request first"],
+    );
+    shop.send("4-guide", "local").unwrap();
+    // Written after the response came, as an agent does.
+    shop.write(
+        "4-guide.test.js",
+        "test('the total is a number', () => expect(res.body.total).to.be.a('number'));\ntest('it works for s3cret-local', () => expect(res).to.exist);\n",
+    );
+    let asked = shop.asked();
+    let found = shop
+        .call("check_tests", json!({"request": "4-guide"}))
+        .unwrap();
+    has(
+        &found,
+        &[
+            "Nothing was sent",
+            "2 of 4 passing checks can't fail",
+            "✗ res.status gt 0",
+            "✗ it works for [hidden by Butter]",
+            "res.body.id is missing",
+        ],
+    );
+    lacks(
+        &found,
+        &["s3cret", "✗ the total", "eq 201", "res.body.total is"],
+    );
+    assert_eq!(shop.asked(), asked);
+    // An environment closed since then keeps its secrets to itself.
+    shop.permit(|p| p.set_rule(Some("local"), shop.rule(Access::Off)));
+    has(
+        &shop
+            .call("check_tests", json!({"request": "4-guide"}))
+            .unwrap_err(),
+        &["Not checked"],
+    );
+}
