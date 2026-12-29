@@ -43,7 +43,8 @@ pub(super) async fn send(
     let (headers, message) = build(url, request)?;
     let write_start = Instant::now();
     let host = url.host_str().unwrap_or_default();
-    let (parts, body, first_byte) = exchange(stream, message, host).await?;
+    let (parts, body, first_byte) =
+        exchange(stream, message, host, options.transfer.as_ref()).await?;
     let end = Instant::now();
 
     let response_headers: Vec<(String, String)> = parts
@@ -112,6 +113,7 @@ async fn exchange(
     stream: Stream,
     message: hyper::Request<Full<Bytes>>,
     host: &str,
+    transfer: Option<&super::Transfer>,
 ) -> Result<(http::response::Parts, Vec<u8>, Instant), SendError> {
     let failed = |e: hyper::Error| {
         if let Some(error) = connect::client_auth_error(&e, host) {
@@ -138,8 +140,15 @@ async fn exchange(
         let first_byte = Instant::now();
         let (parts, mut body) = response.into_parts();
         let mut data = Vec::new();
+        if let Some(transfer) = transfer {
+            let length = parts.headers.get("content-length");
+            transfer.begin(length.and_then(|l| l.to_str().ok()?.parse().ok()));
+        }
         while let Some(frame) = body.frame().await {
             if let Ok(chunk) = frame.map_err(failed)?.into_data() {
+                if let Some(transfer) = transfer {
+                    transfer.arrived(chunk.len());
+                }
                 data.extend_from_slice(&chunk);
             }
         }

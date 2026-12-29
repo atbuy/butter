@@ -6,9 +6,14 @@ name: Release
 #
 # The version comes from the tag and the notes from the commit messages, so
 # no file changes. Once the checks pass and everything is built, this makes
-# the container image and a GitHub release with the app, the `butter` command
-# and their hashes. A tag with a suffix, such as v0.2.0-rc.1, makes a
-# pre-release, which isn't offered as the latest.
+# the container image and a draft of the GitHub release, with the app, the
+# `butter` command and their hashes. Then sign and publish it from your own
+# computer, as the key isn't here:
+#
+#   dist/publish.sh v0.1.0
+#
+# A tag with a suffix, such as v0.2.0-rc.1, makes a pre-release, which isn't
+# offered as the latest.
 #
 # Run by hand, it checks and builds the same without publishing anything.
 
@@ -44,6 +49,11 @@ jobs:
             version=${version#v}
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Look for a signing key
+        if: github.ref_type == 'tag'
+        run: |
+          grep -q '^butter ssh-ed25519 ' dist/allowed_signers \
+            || { echo "::error::dist/allowed_signers has no key, so nobody could update to this release (see dist/publish.sh)"; exit 1; }
       - name: Write the notes
         run: dist/release-notes.sh "v${{ steps.version.outputs.version }}" | tee notes.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -81,7 +91,7 @@ jobs:
           mkdir "$PACKAGE"
           cp out/butter README.md LICENSE.md "$PACKAGE/"
           out/butter man > "$PACKAGE/butter.1"
-          for c in run test new import convert export check-secrets spec spec-untested spec-show mcp mcp-setup completions man; do
+          for c in run test new import convert export check-secrets spec spec-untested spec-show mcp mcp-setup update completions man; do
             out/butter man "$c" > "$PACKAGE/butter-$c.1"
           done
           tar --owner=0 --group=0 -czf "$PACKAGE.tar.gz" "$PACKAGE"
@@ -157,7 +167,7 @@ jobs:
           cache-from: type=gha
 
   release:
-    name: GitHub release
+    name: Draft of the GitHub release
     needs: image
     runs-on: ubuntu-latest
     permissions:
@@ -177,8 +187,8 @@ jobs:
       - uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: SHA256SUMS
-      # A draft until every file is up, so nobody meets half a release.
-      - name: Publish
+      # A draft until it is signed: `butter update` refuses it before that.
+      - name: Draft the release
         run: |
           tag=$GITHUB_REF_NAME
           state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo none)
@@ -187,9 +197,9 @@ jobs:
             true) gh release delete "$tag" --yes ;;
           esac
           case $tag in
-            *-*) prerelease=true latest=false ;;
-            *) prerelease=false latest=true ;;
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
           esac
           gh release create "$tag" --draft --verify-tag --prerelease="$prerelease" --title "Butter ${tag#v}" \
             --notes-file notes.md butter-app-x86_64-linux.tar.gz butter-x86_64-linux.tar.gz SHA256SUMS
-          gh release edit "$tag" --draft=false --prerelease="$prerelease" --latest="$latest"
+          echo "The draft is ready. Sign and publish it with \`dist/publish.sh $tag\`." | tee -a "$GITHUB_STEP_SUMMARY"

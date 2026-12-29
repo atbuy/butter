@@ -46,6 +46,7 @@ pub mod secrets;
 pub mod sending;
 pub mod snippet;
 pub mod specification;
+pub mod update;
 pub mod url_params;
 pub mod vars;
 pub mod weak_tests;

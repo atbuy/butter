@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use butter_core::http::{
     ChallengeAuth, Client, ClientIdentity, ErrorKind, HttpRequest, HttpVersion, IdentityError,
-    Options, user_agent,
+    Options, Transfer, user_agent,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -271,6 +271,31 @@ async fn credentials_are_not_sent_to_another_site() {
     assert!(!second.contains("secret"), "{second}");
     assert!(!second.contains("session"), "{second}");
     assert!(second.contains("X-Kept: yes"), "{second}");
+}
+
+#[tokio::test]
+async fn a_transfer_counts_the_last_body() {
+    let (base, _) = serve(|request| match path_of(request) {
+        "/old" => redirect("302 Found", "/new"),
+        "/chunked" => b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n".to_vec(),
+        _ => ok(&"x".repeat(100_000)),
+    })
+    .await;
+    let transfer = Transfer::default();
+    let options = Options {
+        transfer: Some(transfer.clone()),
+        ..Options::default()
+    };
+    let request = HttpRequest::new("GET", &format!("{base}/old"));
+    Client::new().send(&request, &options).await.unwrap();
+    assert_eq!(transfer.received(), 100_000);
+    assert_eq!(transfer.total(), Some(100_000));
+
+    // The size isn't known ahead, and the framing is counted too.
+    let request = HttpRequest::new("GET", &format!("{base}/chunked"));
+    Client::new().send(&request, &options).await.unwrap();
+    assert!((5..=20).contains(&transfer.received()));
+    assert_eq!(transfer.total(), None);
 }
 
 #[tokio::test]
@@ -1083,7 +1108,13 @@ async fn uses_http2_when_the_server_offers_it() {
         .unwrap();
     let request = HttpRequest::new("GET", &server.url).header("X-Echo", "Hi");
 
-    let exchange = client.send(&request, &Options::default()).await.unwrap();
+    let transfer = Transfer::default();
+    let options = Options {
+        transfer: Some(transfer.clone()),
+        ..Options::default()
+    };
+    let exchange = client.send(&request, &options).await.unwrap();
+    assert_eq!((transfer.received(), transfer.total()), (7, Some(7)));
     let hop = exchange.last();
     assert_eq!(hop.response.version, "HTTP/2");
     assert_eq!(hop.response.status, 200);

@@ -15,6 +15,7 @@ mod run;
 mod spec;
 mod style;
 mod test;
+mod update;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -76,6 +77,17 @@ enum Command {
     /// Let AI agents use Butter, as far as you allow in the app
     #[command(after_long_help = MCP_EXAMPLES)]
     Mcp(McpArgs),
+
+    /// Update Butter to its latest release
+    ///
+    /// Asks GitHub for the latest release, downloads it, checks its signature
+    /// and puts it in place of the installed one: the app and the command, or
+    /// only the command if that is what you have. If anything fails, the old
+    /// version stays. Butter doesn't look for updates at any other time.
+    ///
+    /// `butter upgrade` does the same.
+    #[command(visible_alias = "upgrade", after_long_help = UPDATE_EXAMPLES)]
+    Update(UpdateArgs),
 
     /// Print a shell completion script
     #[command(after_long_help = COMPLETIONS_EXAMPLES)]
@@ -618,6 +630,22 @@ Examples:
   butter completions bash > ~/.local/share/bash-completion/completions/butter
   butter completions zsh > ~/.zfunc/_butter    (with fpath+=(~/.zfunc) in ~/.zshrc)
   butter completions fish > ~/.config/fish/completions/butter.fish";
+
+const UPDATE_EXAMPLES: &str = "\
+Examples:
+  butter update
+  butter update --check
+  sudo /usr/local/bin/butter update
+
+Your own builds:
+  A build from source can be newer than the latest release. It is then left
+  as it is.
+
+Exit codes:
+  0  Butter was updated, or is up to date
+  1  the update failed; with --check, a newer release is out
+  2  this copy of Butter can't update itself, or the command was wrong
+  3  there was no usable response";
 
 const MAN_EXAMPLES: &str = "\
 Examples:
@@ -1169,6 +1197,13 @@ pub enum Format {
     Json,
 }
 
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    /// Only say whether a newer release is out
+    #[arg(long)]
+    pub check: bool,
+}
+
 /// How a run ended, as the process exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Outcome {
@@ -1381,6 +1416,13 @@ fn main() -> ExitCode {
             Some(McpCommand::Setup(setup)) => mcp::setup::setup(setup),
             None => mcp::serve(&args.dir),
         },
+        Command::Update(args) => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("the async runtime starts");
+            runtime.block_on(update::update(&args))
+        }
         Command::Man { command } => man(command.as_deref()),
     };
     ExitCode::from(outcome as u8)

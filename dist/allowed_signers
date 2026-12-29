@@ -1,0 +1,4 @@
+# The keys Butter's releases are signed with, one on each line. `butter update`
+# installs only what one of them has signed. To check a download by hand, see
+# docs/install.md. To add a key, see dist/publish.sh.
+butter ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJBcYbC54FLG1rIwO9uUO14DKv34Py5IuwpIqvDhsi+H

@@ -26,6 +26,7 @@ pub use trust::CertificateInfo;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::CertificateDer;
@@ -136,7 +137,51 @@ pub struct Options {
     pub decompress: bool,
     /// How many bytes of each raw request and response are kept.
     pub raw_limit: usize,
+    /// Counts what arrives, for who wants to follow a long response.
+    pub transfer: Option<Transfer>,
 }
+
+/// How much of a response's body has arrived. Clones count together, so one
+/// can be read while the request is on its way.
+#[derive(Debug, Clone, Default)]
+pub struct Transfer(Arc<Counts>);
+
+#[derive(Debug, Default)]
+struct Counts {
+    received: AtomicU64,
+    /// 0 while it isn't known.
+    total: AtomicU64,
+}
+
+impl Transfer {
+    /// The bytes received so far.
+    pub fn received(&self) -> u64 {
+        self.0.received.load(Ordering::Relaxed)
+    }
+
+    /// The size the server gave, once its headers are there.
+    pub fn total(&self) -> Option<u64> {
+        Some(self.0.total.load(Ordering::Relaxed)).filter(|total| *total > 0)
+    }
+
+    /// A body begins: that of a redirect, or the last one.
+    fn begin(&self, total: Option<u64>) {
+        self.0.received.store(0, Ordering::Relaxed);
+        self.0.total.store(total.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    fn arrived(&self, bytes: usize) {
+        self.0.received.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for Transfer {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Transfer {}
 
 impl Default for Options {
     fn default() -> Self {
@@ -149,6 +194,7 @@ impl Default for Options {
             version: HttpVersion::Auto,
             decompress: true,
             raw_limit: 8 * 1024 * 1024,
+            transfer: None,
         }
     }
 }

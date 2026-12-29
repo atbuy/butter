@@ -201,10 +201,15 @@ fn describe(out: &mut String, name: &str, command: &Command) {
         .map(str::trim)
         .collect();
     let usage = usage.join("\n");
+    let about: Vec<String> = about
+        .to_string()
+        .split("\n\n")
+        .map(|part| format!("{}.", prose(part).trim_end_matches('.')))
+        .collect();
     let _ = write!(
         out,
-        "## butter {name}\n\n{}.\n\n```sh\n{usage}\n```\n\n",
-        prose(&about.to_string())
+        "## butter {name}\n\n{}\n\n```sh\n{usage}\n```\n\n",
+        about.join("\n\n")
     );
     for arg in command.get_arguments() {
         if !arg.is_hide_set() && !arg.is_global_set() && arg.get_id() != "help" {

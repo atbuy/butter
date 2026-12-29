@@ -53,6 +53,15 @@ async function shop(t) {
   return { ...made, url, write };
 }
 
+test('the update in the install guide is a real one', async t => {
+  const { command, printed } = guide('install', 'update');
+  const url = await serve(t, () => ({ status: 302, headers: { Location: '/atbuy/butter/releases/tag/v0.3.0' }, body: '' }));
+  const { shell } = collection(t, url);
+  const run = await shell(`butter ${command}`, { BUTTER_TEST_VERSION: '0.2.1', BUTTER_TEST_RELEASES: `${url}/atbuy/butter/releases` });
+  assert.equal(run.stdout.replace(url, 'https://github.com').trim(), printed.trim());
+  assert.equal(run.code, 1);
+});
+
 test('the run in the CI guide is a real one', async t => {
   const { args, printed } = guide('ci');
   const order = { id: 1043, sku: 'TPS-001', quantity: 3, total: 73.5, status: 'delivered' };

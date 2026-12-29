@@ -38,13 +38,23 @@ if [ -n "$missing" ]; then
     exit 1
 fi
 
-find bin share -type f | while read -r file; do
+# Every file is copied under another name first. If that fails, for lack of
+# space or permission, what was installed before is still whole.
+files=$(find bin share -type f)
+discard() {
+    for file in $files; do rm -f "$prefix/$file.new"; done
+}
+trap discard EXIT
+trap 'exit 1' HUP INT TERM
+for file in $files; do
     mode=644
     case $file in bin/*) mode=755 ;; esac
-    install -Dm"$mode" "$file" "$prefix/$file"
+    install -Dm"$mode" "$file" "$prefix/$file.new"
 done
-desktop=$prefix/share/applications/$app_id.desktop
-sed "s|@BINDIR@|$prefix/bin|g" "share/applications/$app_id.desktop" >"$desktop"
+desktop=share/applications/$app_id.desktop
+sed "s|@BINDIR@|$prefix/bin|g" "$desktop" >"$prefix/$desktop.new"
+for file in $files; do mv -f "$prefix/$file.new" "$prefix/$file"; done
+trap - EXIT HUP INT TERM
 refresh
 
 echo "Installed Butter into $prefix. Open it from your app launcher, or run butter-app."

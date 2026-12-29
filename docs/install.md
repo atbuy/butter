@@ -17,8 +17,6 @@ This has the desktop app and the `butter` command, for systems with <abbr title=
 sudo apt-get install libdbus-1-3 libxcb1 libxkbcommon0 libxkbcommon-x11-0
 ```
 
-To update, download and install the new release the same way.
-
 ### Check the download
 
 Each [release](https://github.com/atbuy/butter/releases) has a `SHA256SUMS` file with the hash of every download. With both in one folder:
@@ -32,6 +30,40 @@ The files are also signed by the workflow that built them. With the [GitHub CLI]
 ```sh
 gh attestation verify butter-app-x86_64-linux.tar.gz --repo atbuy/butter
 ```
+
+Each release is also signed with a key that isn't kept on GitHub, so someone who gets into the repository there can't sign one. `butter update` checks this itself. By hand, with the version you downloaded and `SHA256SUMS.sig` in the same folder:
+
+```sh
+curl -sSfLO https://raw.githubusercontent.com/atbuy/butter/main/dist/allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I butter -n butter-v0.3.0 -s SHA256SUMS.sig < SHA256SUMS
+```
+
+## Update
+
+`butter update` installs the latest release over the one you have: the app and the command, or only the command if you have no app. `butter upgrade` does the same. Your collections and settings are left alone. To see whether there is a newer release without installing it:
+
+<!-- demo: terminal -->
+
+```sh
+butter update --check
+```
+
+```output
+Butter 0.3.0 is available. You have 0.2.1.
+To install it, run `butter update`.
+What's new: https://github.com/atbuy/butter/releases/tag/v0.3.0
+```
+
+<!-- end demo -->
+
+Butter looks for updates only when you run this command. It then asks GitHub, through your proxy if you have one, and sends nothing about you or your collections.
+
+- **Only signed releases are installed.** Butter checks the signature and the hash of the download, and that the new version starts on your system. If anything is wrong, the old version stays.
+- **For every user.** If Butter is in a folder you can't write to, the command to run with `sudo` is printed, such as `sudo /usr/local/bin/butter update`.
+- **From a package manager.** Update Butter there. `butter update` leaves those copies alone.
+- **Built from source.** Your build can be newer than the latest release, and is then left as it is.
+
+Version 0.2.1 and older don't have this command. [Download](#download) the new release and install it over them.
 
 ## Build from source
 

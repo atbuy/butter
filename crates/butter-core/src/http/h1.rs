@@ -73,9 +73,16 @@ pub(super) async fn send(
         host,
         chunk: vec![0; 16 * 1024],
         closed: false,
+        transfer: None,
     };
     let is_head = request.method.eq_ignore_ascii_case("HEAD");
     let (version, status, reason, response_headers) = reader.head().await?;
+    if let Some(transfer) = &options.transfer {
+        let length = list_values(&response_headers, "content-length");
+        transfer.begin(length.first().and_then(|l| l.parse().ok()));
+        transfer.arrived(reader.buf.len() - reader.pos);
+        reader.transfer = Some(transfer);
+    }
     let body = reader.body(status, is_head, &response_headers).await?;
     let end = Instant::now();
     let first_byte = reader.first_byte.unwrap_or(end);
@@ -278,6 +285,8 @@ struct Reader<'a> {
     chunk: Vec<u8>,
     /// Whether the body ran until the server closed the connection.
     closed: bool,
+    /// Counts the body as it arrives.
+    transfer: Option<&'a super::Transfer>,
 }
 
 type Head = (String, u16, String, Vec<(String, String)>);
@@ -309,6 +318,9 @@ impl Reader<'_> {
         };
         if n > 0 {
             self.first_byte.get_or_insert_with(Instant::now);
+            if let Some(transfer) = self.transfer {
+                transfer.arrived(n);
+            }
             let chunk = &self.chunk[..n];
             self.buf.extend_from_slice(chunk);
             let room = self.limit.saturating_sub(self.wire.len());

@@ -946,6 +946,43 @@ Remove Butter from the agent's settings.
 
 Make the change without asking.
 
+## butter update
+
+Update Butter to its latest release.
+
+Asks GitHub for the latest release, downloads it, checks its signature and puts it in place of the installed one: the app and the command, or only the command if that is what you have. If anything fails, the old version stays. Butter doesn't look for updates at any other time.
+
+`butter upgrade` does the same.
+
+```sh
+butter update [OPTIONS]
+```
+
+### `update --check`
+
+Only say whether a newer release is out.
+
+### `update`: examples
+
+```sh
+butter update
+butter update --check
+sudo /usr/local/bin/butter update
+```
+
+### `update`: your own builds
+
+A build from source can be newer than the latest release. It is then left as it is.
+
+### `update`: exit codes
+
+| Code | Meaning                                                           |
+|------|-------------------------------------------------------------------|
+| 0    | Butter was updated, or is up to date                              |
+| 1    | the update failed; with `--check`, a newer release is out         |
+| 2    | this copy of Butter can't update itself, or the command was wrong |
+| 3    | there was no usable response                                      |
+
 ## butter completions
 
 Print a shell completion script.
