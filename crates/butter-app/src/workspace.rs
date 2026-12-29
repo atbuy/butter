@@ -35,7 +35,7 @@ use crate::actions::{
     ShowVars, SwitchCollection, ToggleCopySecrets, ToggleCopyVariables, ToggleHistory,
     ToggleSidebar,
 };
-use crate::agents_bar::AgentsBar;
+use crate::agents_bar::{AgentsBar, AgentsEdge};
 use crate::collection_switcher::{CollectionSwitcher, CollectionSwitcherEvent};
 use crate::editor::{Editor, EditorEvent, TabView, confirm_unsaved};
 use crate::env_editor::{EnvEditor, EnvEditorEvent};
@@ -345,7 +345,7 @@ impl Workspace {
                     let recent = self.recent.collections().to_vec();
                     CollectionSwitcher::new(session.clone(), recent, cx)
                 });
-                let agents = cx.new(|cx| AgentsBar::new(session.clone(), cx));
+                let agents = cx.new(|cx| AgentsBar::new(session.clone(), self.layout.agents(), cx));
                 let mode = self.settings.tab_mode;
                 let editor =
                     cx.new(|cx| Editor::new(Arc::clone(&collection), session.clone(), mode, cx));
@@ -1809,6 +1809,24 @@ impl Workspace {
             return;
         }
         cx.notify();
+        self.save_layout(cx);
+    }
+
+    /// Gives the open Agents bar this height in a sidebar this high, or its
+    /// usual share.
+    fn resize_agents(&mut self, height: Option<f32>, sidebar: f32, cx: &mut Context<Self>) {
+        if !self.layout.set_agents(height, sidebar) {
+            return;
+        }
+        let share = self.layout.agents();
+        if let Screen::Collection(open) = &self.screen {
+            open.agents.update(cx, |bar, cx| bar.set_share(share, cx));
+        }
+        self.save_layout(cx);
+    }
+
+    /// Saves the sizes of panels once they stop changing.
+    fn save_layout(&mut self, cx: &mut Context<Self>) {
         self.layout_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LAYOUT_SAVE_DELAY).await;
             this.update(cx, |this, _| {
@@ -2109,6 +2127,11 @@ impl Workspace {
 
     fn render_collection(&self, open: &Open, window: &Window, cx: &Context<Self>) -> AnyElement {
         let sidebar_width = self.layout.sidebar(window.viewport_size().width.into());
+        let least_requests = if crate::agents::enabled(cx) {
+            crate::layout::LEAST_REQUESTS
+        } else {
+            0.0
+        };
         let collection = &open.collection;
         let theme = cx.theme();
         let colors = theme::colors(cx);
@@ -2168,7 +2191,15 @@ impl Workspace {
                                 .flex_none()
                                 .flex()
                                 .flex_col()
-                                .child(div().flex_1().min_h_0().map(|d| {
+                                .on_drag_move(cx.listener(
+                                    |this, event: &DragMoveEvent<AgentsEdge>, _, cx| {
+                                        let sidebar = event.bounds;
+                                        let height = sidebar.bottom() - event.event.position.y;
+                                        let high = sidebar.size.height.into();
+                                        this.resize_agents(Some(height.into()), high, cx);
+                                    },
+                                ))
+                                .child(div().flex_1().min_h(px(least_requests)).map(|d| {
                                     if open.showing_history {
                                         d.child(open.history.clone())
                                     } else {

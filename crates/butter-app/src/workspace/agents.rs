@@ -35,6 +35,7 @@ impl Workspace {
                 self.follow(bar, window, cx);
             }
             AgentsBarEvent::Permissions => self.show_agent_permissions(window, cx),
+            AgentsBarEvent::UsualHeight => self.resize_agents(None, 0.0, cx),
             AgentsBarEvent::Connect => self.open_settings(Section::Agents, window, cx),
         }
     }

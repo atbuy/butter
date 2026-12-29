@@ -17,11 +17,22 @@ const LEAST_SIDEBAR: f32 = 230.0;
 /// What stays for the request and its response beside the sidebar.
 const LEAST_MAIN: f32 = 640.0;
 
+/// The share of the sidebar's height the open Agents bar takes until it is
+/// dragged.
+pub const AGENTS: f32 = 0.55;
+/// The bar's header and two rows.
+pub const LEAST_AGENTS: f32 = 123.0;
+/// What stays above the bar: the sidebar's tabs and three requests.
+pub const LEAST_REQUESTS: f32 = 120.0;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Layout {
     /// The width the sidebar was dragged to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar: Option<f32>,
+    /// The share of the sidebar's height the Agents bar was dragged to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agents: Option<f32>,
     #[serde(skip)]
     file: Option<PathBuf>,
 }
@@ -60,6 +71,20 @@ impl Layout {
         std::mem::replace(&mut self.sidebar, width) != width
     }
 
+    /// The share of the sidebar's height the open Agents bar takes.
+    pub fn agents(&self) -> f32 {
+        self.agents.map_or(AGENTS, |share| share.clamp(0.0, 1.0))
+    }
+
+    /// Keeps the height the Agents bar was dragged to in a sidebar this
+    /// high, or its usual share for `None`. Returns whether that changed
+    /// anything.
+    pub fn set_agents(&mut self, height: Option<f32>, sidebar: f32) -> bool {
+        let most = (sidebar - LEAST_REQUESTS).max(LEAST_AGENTS);
+        let share = height.map(|height| height.clamp(LEAST_AGENTS, most) / sidebar.max(1.0));
+        std::mem::replace(&mut self.agents, share) != share
+    }
+
     pub fn save(&self) -> io::Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
@@ -94,6 +119,27 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_bar_leaves_room_for_the_requests() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.1, "{a} is not {b}");
+        let mut layout = Layout::default();
+        near(layout.agents(), AGENTS);
+        assert!(layout.set_agents(Some(400.0), 800.0));
+        near(layout.agents() * 800.0, 400.0);
+        // It is a share, so it grows with the window.
+        near(layout.agents() * 1000.0, 500.0);
+        layout.set_agents(Some(5.0), 800.0);
+        near(layout.agents() * 800.0, LEAST_AGENTS);
+        layout.set_agents(Some(5000.0), 800.0);
+        near(layout.agents() * 800.0, 800.0 - LEAST_REQUESTS);
+        // Too little room for both.
+        layout.set_agents(Some(50.0), 150.0);
+        near(layout.agents() * 150.0, LEAST_AGENTS);
+        assert!(layout.set_agents(None, 800.0));
+        near(layout.agents(), AGENTS);
+        assert!(!layout.set_agents(None, 800.0));
+    }
+
+    #[test]
     fn a_broken_file_is_ignored() {
         let home = tempfile::tempdir().unwrap();
         paths::use_test_home(home.path());
@@ -102,7 +148,12 @@ mod tests {
         let mut layout = Layout::load();
         assert_eq!(layout.sidebar(1200.0), SIDEBAR);
         layout.set_sidebar(Some(300.0), 1200.0);
+        layout.set_agents(Some(200.0), 800.0);
         layout.save().unwrap();
         assert_eq!(Layout::load().sidebar(1200.0), 300.0);
+        assert!((Layout::load().agents() - 0.25).abs() < 0.001);
+        // Nonsense keeps the bar inside the sidebar.
+        paths::write_atomic(&file, b"{ \"agents\": 7.0 }").unwrap();
+        assert!(Layout::load().agents() <= 1.0);
     }
 }

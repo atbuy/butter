@@ -95,7 +95,7 @@ Python scripts aren't sandboxed, so they never run for agents, even when you all
 
 ## Seeing what agents do
 
-While AI agents are on, the **Agents** bar is at the bottom of the sidebar. It lists what agents did with the collection, newest first, also while the app was closed.
+While AI agents are on, the **Agents** bar is at the bottom of the sidebar. It lists what agents did with the collection, newest first, also while the app was closed. Drag its top edge to make it taller or lower, and double-click the edge for its usual height.
 
 - A request that was sent opens as it does from the history, with its response.
 - A change to a file opens with the lines that changed. **Undo change** puts the files back as they were, unless they changed again since.

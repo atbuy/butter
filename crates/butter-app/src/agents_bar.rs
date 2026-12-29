@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use butter_core::agent::connect::{Program, State as Connection};
@@ -11,10 +12,13 @@ use butter_core::agent::live::{Answer, Ask, Changed, Did, FileChange, Happened, 
 use butter_core::git::diff::{FileDiff, LineKind};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClickEvent, Context, Entity,
-    EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    Window, div, percentage, px, relative, uniform_list,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Axis, ClickEvent, Context,
+    Entity, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, percentage, px, relative, uniform_list,
+};
+use gpui_base::{
+    InteractiveElementExt as _, ResizeHandleState, Transition, resize_handle, transition,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -23,6 +27,7 @@ use notify::Watcher as _;
 use crate::agents;
 use crate::env_color;
 use crate::history_list::local_millis;
+use crate::layout::LEAST_AGENTS;
 use crate::response_panel::status_color;
 use crate::session::Session;
 use crate::theme;
@@ -30,10 +35,9 @@ use crate::ui;
 
 /// A little slower than the dialogs: it moves further.
 const SLIDE: Duration = Duration::from_millis(220);
-/// How much of the sidebar it takes when open.
-const SHARE: f32 = 0.55;
 const HEADER_HEIGHT: f32 = 35.0;
 const ROW_HEIGHT: f32 = 42.0;
+const GRIP_HEIGHT: f32 = 4.0;
 /// How long an agent counts as at work after what it did last.
 const AT_WORK: Duration = Duration::from_secs(12);
 /// How long to gather changes to the files before reading them.
@@ -51,7 +55,13 @@ pub enum AgentsBarEvent {
     Permissions,
     /// Show the settings that connect agents.
     Connect,
+    /// Give the open bar its usual height again.
+    UsualHeight,
 }
+
+/// Dragged to make the open bar taller or lower. What it is dragged to is
+/// up to the workspace, which keeps the sizes of panels.
+pub struct AgentsEdge;
 
 /// What an agent did, with the lines a change added and removed.
 #[derive(Clone)]
@@ -76,6 +86,8 @@ pub struct AgentsBar {
     /// Whether some agent on this computer can start Butter, once known.
     connected: Option<bool>,
     open: bool,
+    /// How much of the sidebar it takes when open.
+    share: f32,
     /// The last slide: when it began, and how far open the bar was then.
     slide: Option<(Instant, f32)>,
     slides: usize,
@@ -89,7 +101,7 @@ pub struct AgentsBar {
 impl EventEmitter<AgentsBarEvent> for AgentsBar {}
 
 impl AgentsBar {
-    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Entity<Session>, share: f32, cx: &mut Context<Self>) -> Self {
         let root = session.read(cx).collection().root.clone();
         let mut this = Self {
             session,
@@ -103,6 +115,7 @@ impl AgentsBar {
             asks: Vec::new(),
             connected: None,
             open: false,
+            share,
             slide: None,
             slides: 0,
             reads: 0,
@@ -396,6 +409,14 @@ impl AgentsBar {
         cx.notify();
     }
 
+    /// Takes this much of the sidebar when open.
+    pub fn set_share(&mut self, share: f32, cx: &mut Context<Self>) {
+        self.share = share;
+        // A drag is followed at once.
+        self.slide = None;
+        cx.notify();
+    }
+
     /// How far open it is now, from 0 to 1, also halfway through a slide.
     fn how_open(&self) -> f32 {
         let to = if self.open { 1.0 } else { 0.0 };
@@ -516,6 +537,12 @@ impl AgentsBar {
         } else {
             (theme.foreground, colors.text_secondary)
         };
+        let hover = if self.open {
+            theme.accent
+        } else {
+            colors.raised
+        };
+        let (line, raised) = (theme.border, colors.raised);
         let state = self.state(cx);
         let caret = self.render_caret(quiet);
         h_flex()
@@ -550,7 +577,7 @@ impl AgentsBar {
                         if stands_out {
                             d.bg(theme.primary).hover(|s| s.bg(theme.primary_hover))
                         } else {
-                            d.hover(|s| s.bg(colors.raised))
+                            d.hover(|s| s.bg(hover))
                         }
                     })
                     .child(caret)
@@ -577,7 +604,11 @@ impl AgentsBar {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle(cx))),
             )
             .when(self.open, |d| {
-                d.pr(px(6.0)).children(Self::render_buttons(cx))
+                d.pr(px(6.0))
+                    .bg(raised)
+                    .border_b_1()
+                    .border_color(line)
+                    .children(Self::render_buttons(cx))
             })
     }
 
@@ -707,6 +738,8 @@ impl AgentsBar {
         v_flex()
             .flex_1()
             .min_h_0()
+            .pt(px(4.0))
+            .bg(cx.theme().background)
             .when(!asks.is_empty(), |d| {
                 d.child(
                     div()
@@ -767,15 +800,55 @@ impl AgentsBar {
     }
 }
 
+/// The line along the top of the open bar, with a grip that always shows.
+/// A double click gives the bar its usual height again.
+fn edge(cx: &Context<AgentsBar>) -> impl IntoElement + use<> {
+    resize_handle("agents-edge", Axis::Vertical)
+        .with_appearance(Rc::new(|handle, window, cx| {
+            Some(render_grip(handle.state(), window, cx))
+        }))
+        .debug_selector(|| "agents-edge".to_owned())
+        .on_drag(AgentsEdge, |_, _, _, cx| cx.new(|_| gpui::Empty))
+        .on_double_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+            cx.emit(AgentsBarEvent::UsualHeight);
+        }))
+}
+
+/// The grip grows under the pointer, and takes the accent while it is held.
+fn render_grip(state: ResizeHandleState, window: &mut Window, cx: &mut App) -> AnyElement {
+    let theme = cx.theme();
+    let (width, color) = match state {
+        ResizeHandleState::Idle => (28.0, theme::colors(cx).text_secondary),
+        ResizeHandleState::Hovered => (40.0, theme.foreground),
+        ResizeHandleState::Pressed | ResizeHandleState::Dragging => (52.0, theme.primary),
+    };
+    let motion = theme.motion_tokens();
+    let policy = Transition::new(motion.duration_fast).easing(motion.easing_move.clone());
+    let width = transition("agents-grip", px(width), policy, window, cx);
+    h_flex()
+        .flex_none()
+        .h(px(1.0))
+        .w_full()
+        .items_start()
+        .justify_center()
+        .bg(cx.theme().border)
+        .child(
+            div()
+                .flex_none()
+                .h(px(GRIP_HEIGHT))
+                .w(width)
+                // Its middle is on the line.
+                .mt(px((1.0 - GRIP_HEIGHT) / 2.0))
+                .rounded_full()
+                .bg(color),
+        )
+        .into_any_element()
+}
+
 impl Render for AgentsBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar = v_flex()
-            .id("agents")
-            .role(Role::Region)
-            .aria_label("Agents")
-            .flex_none()
-            .w_full()
-            .min_h(px(HEADER_HEIGHT))
+        let content = v_flex()
+            .size_full()
             .overflow_hidden()
             .bg(theme::colors(cx).panel)
             .border_t_1()
@@ -784,19 +857,33 @@ impl Render for AgentsBar {
             .when(self.open || self.slide.is_some(), |d| {
                 d.child(self.render_body(cx))
             });
-        let to = if self.open { SHARE } else { 0.0 };
+        // The edge reaches over the requests, so it is beside what is cut
+        // off at the bar's bounds.
+        let bar = div()
+            .id("agents")
+            .debug_selector(|| "agents".to_owned())
+            .role(Role::Region)
+            .aria_label("Agents")
+            .relative()
+            .w_full()
+            .child(content)
+            .when(self.open, |d| d.child(edge(cx)));
+        // In a small window it gives way to the requests, down to its least.
+        let share = self.share;
+        let sized = move |bar: gpui::Stateful<gpui::Div>, open: f32| {
+            bar.h(relative(share * open))
+                .min_h(px(HEADER_HEIGHT + (LEAST_AGENTS - HEADER_HEIGHT) * open))
+        };
+        let to = if self.open { 1.0 } else { 0.0 };
         match self.slide {
-            Some((_, from)) => {
-                let from = from * SHARE;
-                bar.with_animation(
+            Some((_, from)) => bar
+                .with_animation(
                     ("agents-slide", self.slides),
                     Animation::new(SLIDE).with_easing(ui::motion::ease_out),
-                    move |bar, t| bar.h(relative(from + (to - from) * t)),
+                    move |bar, t| sized(bar, from + (to - from) * t),
                 )
-                .into_any_element()
-            }
-            None if self.open => bar.h(relative(to)).into_any_element(),
-            None => bar.into_any_element(),
+                .into_any_element(),
+            None => sized(bar, to).into_any_element(),
         }
     }
 }

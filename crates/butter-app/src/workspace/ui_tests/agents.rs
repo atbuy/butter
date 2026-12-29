@@ -389,6 +389,87 @@ fn the_bar_is_there_only_while_agents_are_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_open_bar_is_dragged_taller_and_stays_so(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let left = gpui::MouseButton::Left;
+    let none = gpui::Modifiers::none();
+    let height = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        f32::from(cx.debug_bounds("agents").unwrap().size.height)
+    };
+    let open = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| crate::agents::enable(true, cx).unwrap());
+        cx.run_until_parked();
+        // Closed, there is nothing to drag.
+        assert!(cx.debug_bounds("agents-edge").is_none());
+        click("agents-bar", cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+    };
+    let drag = |by: f32, cx: &mut VisualTestContext| {
+        let from = cx.debug_bounds("agents-edge").unwrap().center();
+        cx.simulate_mouse_down(from, left, none);
+        for part in [0.3, 0.6, 1.0] {
+            let to = gpui::point(from.x, from.y + px(by * part));
+            cx.simulate_mouse_move(to, left, none);
+        }
+        cx.simulate_mouse_up(gpui::point(from.x, from.y + px(by)), left, none);
+        cx.run_until_parked();
+    };
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 1.5, "{a} is not {b}");
+    let usual;
+    {
+        let (_w, cx) = window(Some(f.root.clone()), cx);
+        open(cx);
+        let sidebar = f32::from(cx.debug_bounds("sidebar").unwrap().size.height);
+        usual = height(cx);
+        near(usual, sidebar * crate::layout::AGENTS);
+
+        // As far as the header and two rows, and three requests, allow.
+        drag(2000.0, cx);
+        near(height(cx), crate::layout::LEAST_AGENTS);
+        drag(-2000.0, cx);
+        near(height(cx), sidebar - crate::layout::LEAST_REQUESTS);
+
+        // A window that gets small still shows both.
+        cx.simulate_resize(size(px(1280.), px(420.)));
+        cx.run_until_parked();
+        let small = f32::from(cx.debug_bounds("sidebar").unwrap().size.height);
+        near(height(cx), small - crate::layout::LEAST_REQUESTS);
+        cx.simulate_resize(size(px(1280.), px(820.)));
+
+        let now = height(cx);
+        drag(now - 250.0, cx);
+        near(height(cx), 250.0);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    // The next window has it too, until its edge is double-clicked.
+    let (_w, cx) = window(Some(f.root.clone()), cx);
+    open(cx);
+    near(height(cx), 250.0);
+    let edge = cx.debug_bounds("agents-edge").unwrap().center();
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: edge,
+            modifiers: none,
+            button: left,
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: edge,
+            modifiers: none,
+            button: left,
+            click_count,
+        });
+    }
+    near(height(cx), usual);
+}
+
+#[gpui::test]
 fn an_agent_waits_for_the_answer(cx: &mut TestAppContext) {
     let f = fixture(cx);
     let (w, cx) = window(Some(f.root.clone()), cx);
