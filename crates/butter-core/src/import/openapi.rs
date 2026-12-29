@@ -113,7 +113,7 @@ pub fn operation_key(method: &str, url: &str) -> String {
     format!("{} /{}", method.to_ascii_uppercase(), segments.join("/"))
 }
 
-pub(super) fn read(root: &Value, source: Source) -> Result<Import, ImportError> {
+pub(crate) fn read(root: &Value, source: Source) -> Result<Import, ImportError> {
     let mut spec = Spec {
         root,
         swagger: matches!(source, Source::OpenApi { major: 2, .. }),

@@ -585,7 +585,7 @@ impl Collection {
 
     /// A request file and its script files, paired with where they go when
     /// the request becomes `to`. Only files that exist are listed.
-    fn request_files(&self, from: &Path, to: &Path) -> Vec<(PathBuf, PathBuf)> {
+    pub(crate) fn request_files(&self, from: &Path, to: &Path) -> Vec<(PathBuf, PathBuf)> {
         let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned());
         let (Some(from_stem), Some(to_stem)) = (stem(from), stem(to)) else {
             return Vec::new();

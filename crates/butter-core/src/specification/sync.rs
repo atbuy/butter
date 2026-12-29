@@ -1,0 +1,1037 @@
+//! Keeping requests in step with the API description they come from.
+//!
+//! Three versions of each value are compared: what the description said at
+//! the last sync, what it says now, and what the request has. The first is
+//! kept in [`FILE`], beside the settings file that names the description, so
+//! it is the same for everyone who has the collection. It holds only what
+//! the description gives, never what the user wrote.
+//!
+//! Only the address, the parameters, the headers and the body are compared.
+//! Tests, scripts, examples and whatever else a request has stay as they are.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::{Operation, Specification, files};
+use crate::collection::request_file::write_atomically;
+use crate::collection::{Collection, RequestEntry, RequestFile};
+use crate::import::{Import, openapi, operation_key};
+use crate::model::{About, Body, FormPart, KeyValue, PartValue, Request};
+use crate::url_params::{path_params_from_url, url_with_query};
+
+mod fields;
+
+/// What the description said at the last sync.
+pub const FILE: &str = "spec-sync.json";
+/// The version of [`FILE`] this version of Butter writes.
+const FORMAT: u32 = 1;
+
+// ----- What is compared -----
+
+/// Where in a request a value is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Address,
+    Path,
+    Query,
+    Header,
+    Body,
+}
+
+impl Place {
+    /// In lower case, for text and JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Place::Address => "address",
+            Place::Path => "path",
+            Place::Query => "query",
+            Place::Header => "header",
+            Place::Body => "body",
+        }
+    }
+
+    fn same_name(self, a: &str, b: &str) -> bool {
+        a == b || self == Place::Header && a.eq_ignore_ascii_case(b)
+    }
+}
+
+/// A value, and whether it is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    pub value: String,
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks for it")]
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
+impl Entry {
+    fn new(name: &str, value: impl Into<String>, enabled: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            value: value.into(),
+            enabled,
+        }
+    }
+
+    /// Whether a request with this does what `spec` says. Sending what is
+    /// optional is the user's choice.
+    fn satisfies(&self, spec: &Entry) -> bool {
+        self.value == spec.value && (self.enabled || !spec.enabled)
+    }
+}
+
+/// A body, as it is compared.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct BodyValues {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    kind: String,
+    /// One that has no fields, whole.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fields: Vec<Entry>,
+}
+
+impl BodyValues {
+    fn of(body: &Body) -> Self {
+        let whole = |kind: &str, text: &str| Self {
+            kind: kind.to_owned(),
+            text: text.trim().to_owned(),
+            fields: Vec::new(),
+        };
+        let with = |kind: &str, fields: Vec<Entry>| Self {
+            kind: kind.to_owned(),
+            text: String::new(),
+            fields,
+        };
+        match body {
+            Body::None => Self::default(),
+            Body::Json(text) => match fields::read(text) {
+                Some(found) => with(
+                    "json",
+                    found
+                        .iter()
+                        .map(|f| Entry::new(&f.name, fields::tidy(&text[f.value.clone()]), true))
+                        .collect(),
+                ),
+                None => whole("json", &fields::tidy(text)),
+            },
+            Body::Text(text) => whole("text", text),
+            Body::Xml(text) => whole("xml", text),
+            Body::Sparql(text) => whole("sparql", text),
+            Body::Form(pairs) => with("form", entries(pairs)),
+            Body::Multipart(parts) => with(
+                "multipart form",
+                parts
+                    .iter()
+                    .map(|p| Entry::new(&p.name, part_text(&p.value), p.enabled))
+                    .collect(),
+            ),
+            Body::GraphQl { query, variables } => whole(
+                "graphql",
+                &format!("{}\n{}", query.trim(), variables.trim()),
+            ),
+            Body::File(found) => whole(
+                "file",
+                &found
+                    .iter()
+                    .map(|f| f.path.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            Body::Unknown(kind) => whole(kind, ""),
+        }
+    }
+
+    /// Whether its fields can be told apart, and compared with `other`'s.
+    fn by_field(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.text.is_empty()
+            && other.text.is_empty()
+            && !matches!(self.kind.as_str(), "" | "text" | "xml" | "sparql" | "file")
+    }
+
+    /// The whole of it as one value.
+    fn as_entry(&self) -> Entry {
+        let value = if !self.text.is_empty() {
+            self.text.clone()
+        } else if self.fields.is_empty() {
+            self.kind.clone()
+        } else {
+            let names: Vec<_> = self.fields.iter().map(|f| f.name.as_str()).collect();
+            format!("{}: {}", self.kind, names.join(", "))
+        };
+        Entry::new("", value, true)
+    }
+}
+
+fn part_text(value: &PartValue) -> String {
+    match value {
+        PartValue::Text(text) => text.clone(),
+        PartValue::Files(files) => files
+            .iter()
+            .map(|f| format!("@{}", f.display()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn entries(pairs: &[KeyValue]) -> Vec<Entry> {
+    pairs
+        .iter()
+        .map(|p| Entry::new(&p.name, &p.value, p.enabled))
+        .collect()
+}
+
+/// `url` without its query and fragment.
+fn address(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or_default()
+}
+
+/// What an operation gives a request, or what a request has.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Values {
+    /// The `operationId`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    address: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    path: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    query: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    body: BodyValues,
+}
+
+fn is_empty(body: &BodyValues) -> bool {
+    *body == BodyValues::default()
+}
+
+impl Values {
+    fn of(request: &Request, id: Option<&str>) -> Self {
+        Self {
+            id: id.map(str::to_owned),
+            address: address(&request.url).to_owned(),
+            path: entries(&request.path_params),
+            query: entries(&request.query),
+            headers: entries(&request.headers),
+            body: BodyValues::of(&request.body),
+        }
+    }
+}
+
+/// The contents of [`FILE`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Synced {
+    format: u32,
+    /// By name, such as `GET /orders/{id}`.
+    operations: BTreeMap<String, Values>,
+}
+
+impl Synced {
+    /// `None` when nothing was synced yet.
+    fn read(path: &Path) -> Result<Option<Self>, String> {
+        let shown = path.display();
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("{shown} can't be read: {err}")),
+        };
+        let read: Self = serde_json::from_str(&text).map_err(|err| {
+            format!("{shown} can't be read: {err}. If Git left a conflict in it, resolve it first")
+        })?;
+        if read.format > FORMAT {
+            return Err(format!("{shown} was written by a newer version of Butter"));
+        }
+        Ok(Some(read))
+    }
+
+    fn text(&self) -> String {
+        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        text.push('\n');
+        text
+    }
+}
+
+fn key_of(name: &str) -> String {
+    let (method, path) = name.split_once(' ').unwrap_or(("GET", name));
+    operation_key(method, path)
+}
+
+fn key_of_request(request: &Request) -> String {
+    let method = request.method.map_or("GET", |m| m.as_str());
+    operation_key(method, &request.url)
+}
+
+// ----- What changed -----
+
+/// One value that differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Difference {
+    pub place: Place,
+    /// Empty for the address and for a whole body.
+    pub name: String,
+    /// What the request has; `None` when it isn't there.
+    pub yours: Option<Entry>,
+    /// What the description says; `None` when it no longer has it.
+    pub spec: Option<Entry>,
+    /// What it said at the last sync.
+    pub was: Option<Entry>,
+    /// The user changed it since the last sync.
+    pub edited: bool,
+    /// Whether the description's is taken unless the user says otherwise.
+    pub take: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// An operation with no request.
+    New,
+    Changed {
+        request: PathBuf,
+        /// The path it had, when that changed.
+        moved_from: Option<String>,
+        differences: Vec<Difference>,
+    },
+    /// An operation that is no longer described, with a request.
+    Removed { request: PathBuf },
+}
+
+/// An operation whose request isn't what the description says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// Such as `GET /orders/{id}`.
+    pub operation: String,
+    /// What its request is called.
+    pub name: String,
+    pub kind: Kind,
+}
+
+/// What to do about a [`Change`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    /// Nothing, and ask again.
+    Leave,
+    /// Add the request of a new operation, or delete that of a removed one.
+    Do,
+    /// For a changed one: which differences follow the description. For a
+    /// removed one: keep the request (whatever is in the list).
+    Take(Vec<bool>),
+}
+
+impl Change {
+    /// What is done unless the user says otherwise: the user's edits stay,
+    /// and nothing is deleted.
+    pub fn default_choice(&self) -> Choice {
+        match &self.kind {
+            Kind::New => Choice::Do,
+            Kind::Changed { differences, .. } => {
+                Choice::Take(differences.iter().map(|d| d.take).collect())
+            }
+            Kind::Removed { .. } => Choice::Take(Vec::new()),
+        }
+    }
+}
+
+/// How the requests in a folder differ from their description.
+#[derive(Debug)]
+pub struct Changes {
+    dir: PathBuf,
+    import: Import,
+    /// What the description gives now, in its order.
+    now: Vec<(String, Values)>,
+    synced: Synced,
+    /// Whether nothing was synced before, so nobody can tell who changed a
+    /// value.
+    pub first: bool,
+    /// Operations whose request is what they say, or that have none by the
+    /// user's choice.
+    settled: HashSet<String>,
+    pub list: Vec<Change>,
+}
+
+impl Changes {
+    /// Compares the requests in `dir`, relative to the collection and empty
+    /// for all of it, with the description they come from.
+    ///
+    /// # Errors
+    ///
+    /// Returns why they can't be compared, as a sentence without its period.
+    pub fn of(
+        collection: &Collection,
+        dir: &Path,
+        specification: &Specification,
+    ) -> Result<Self, String> {
+        let file = collection.root.join(dir).join(FILE);
+        let read = Synced::read(&file)?;
+        let first = read.is_none();
+        let synced = read.unwrap_or_default();
+        let import = openapi::read(&specification.root, specification.source)
+            .map_err(|err| err.to_string())?;
+        let given: HashMap<String, &Request> =
+            import.requests().map(|r| (key_of_request(r), r)).collect();
+        let operations: Vec<(Operation<'_>, &Request)> = specification
+            .operations()
+            .into_iter()
+            .filter_map(|o| Some((o, *given.get(&operation_key(o.method, o.path))?)))
+            .collect();
+        let mut found = Self {
+            dir: dir.to_path_buf(),
+            now: operations
+                .iter()
+                .map(|(o, r)| (o.name(), Values::of(r, o.id())))
+                .collect(),
+            import: import.clone(),
+            synced,
+            first,
+            settled: HashSet::new(),
+            list: Vec::new(),
+        };
+        found.compare(&own_requests(collection, dir), specification, &operations);
+        Ok(found)
+    }
+
+    fn compare(
+        &mut self,
+        entries: &[&RequestEntry],
+        specification: &Specification,
+        operations: &[(Operation<'_>, &Request)],
+    ) {
+        let before: HashMap<String, (&String, &Values)> = self
+            .synced
+            .operations
+            .iter()
+            .map(|(name, values)| (key_of(name), (name, values)))
+            .collect();
+        let now: HashSet<String> = self.now.iter().map(|(name, _)| key_of(name)).collect();
+        // Those that were synced and are no longer described, by key.
+        let gone = |entry: &RequestEntry| {
+            let key = key_of_request(&entry.request);
+            before.contains_key(&key) && !now.contains(&key)
+        };
+        let mut requests: HashMap<String, &RequestEntry> = HashMap::new();
+        let mut unmatched: Vec<&RequestEntry> = Vec::new();
+        for entry in entries {
+            let method = entry.request.method.map_or("GET", |m| m.as_str());
+            let operation = if gone(entry) {
+                None
+            } else {
+                specification.operation_for(method, &entry.request.url)
+            };
+            match operation {
+                Some(operation) => {
+                    requests.entry(operation.name()).or_insert(entry);
+                }
+                None => unmatched.push(entry),
+            }
+        }
+        let mut moved: HashSet<String> = HashSet::new();
+        let mut list = Vec::new();
+        for ((name, values), (operation, request)) in self.now.iter().zip(operations) {
+            let key = key_of(name);
+            let mut was = before.get(&key).map(|(_, values)| *values);
+            let mut from = None;
+            let mut entry = requests.get(name).copied();
+            if entry.is_none() && was.is_none() {
+                // The same operation, on another path?
+                let same_id = operation.id().and_then(|id| {
+                    let (old, old_values) = before
+                        .iter()
+                        .find(|(key, (_, v))| v.id.as_deref() == Some(id) && !now.contains(*key))
+                        .map(|(_, found)| *found)?;
+                    let entry = unmatched
+                        .iter()
+                        .find(|e| key_of_request(&e.request) == key_of(old))?;
+                    Some((*entry, old.clone(), Some(old_values)))
+                });
+                let same_name = || {
+                    let mut alike = unmatched.iter().filter(|e| {
+                        self.first
+                            && e.request.name == request.name
+                            && e.request.method == request.method
+                            && e.request.url.starts_with("{{baseUrl}}")
+                    });
+                    let entry = alike.next().filter(|_| alike.next().is_none())?;
+                    let method = operation.method;
+                    let old = format!("{method} {}", braces(address(&entry.request.url)));
+                    Some((*entry, old, None))
+                };
+                if let Some((found, old, values)) = same_id.or_else(same_name) {
+                    moved.insert(key_of(&old));
+                    from = old.split_once(' ').map(|(_, path)| path.to_owned());
+                    entry = Some(found);
+                    was = values;
+                }
+            }
+            let Some(entry) = entry else {
+                if was.is_some() {
+                    // The user deleted its request, or sent it elsewhere.
+                    self.settled.insert(name.clone());
+                } else {
+                    list.push(Change {
+                        operation: name.clone(),
+                        name: request.name.clone(),
+                        kind: Kind::New,
+                    });
+                }
+                continue;
+            };
+            let yours = Values::of(&entry.request, None);
+            let differences = differences(&yours, values, was, from.is_some());
+            if differences.is_empty() {
+                self.settled.insert(name.clone());
+            } else {
+                list.push(Change {
+                    operation: name.clone(),
+                    name: entry.request.name.clone(),
+                    kind: Kind::Changed {
+                        request: entry.path.clone(),
+                        moved_from: from,
+                        differences,
+                    },
+                });
+            }
+        }
+        list.extend(self.removed(&now, &moved, &unmatched));
+        self.list = list;
+    }
+
+    /// Operations that were synced and are no longer described, when they
+    /// have a request.
+    fn removed(
+        &self,
+        now: &HashSet<String>,
+        moved: &HashSet<String>,
+        unmatched: &[&RequestEntry],
+    ) -> Vec<Change> {
+        self.synced
+            .operations
+            .keys()
+            .filter_map(|name| {
+                let key = key_of(name);
+                if now.contains(&key) || moved.contains(&key) {
+                    return None;
+                }
+                let entry = unmatched
+                    .iter()
+                    .find(|e| key_of_request(&e.request) == key)?;
+                Some(Change {
+                    operation: name.clone(),
+                    name: entry.request.name.clone(),
+                    kind: Kind::Removed {
+                        request: entry.path.clone(),
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// Changes the requests as chosen, one choice for each of
+    /// [`Changes::list`], and notes what the description says now. If a file
+    /// can't be written, everything is put back.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it couldn't be done, as a sentence without its period.
+    pub fn apply(&self, collection: &Collection, choices: &[Choice]) -> Result<Applied, String> {
+        let mut backup = Backup::default();
+        self.write(collection, choices, &mut backup)
+            .map_err(|why| match backup.put_back() {
+                Ok(()) => why,
+                Err(err) => format!("{why}. Not everything could be put back: {err}"),
+            })
+    }
+
+    fn write(
+        &self,
+        collection: &Collection,
+        choices: &[Choice],
+        backup: &mut Backup,
+    ) -> Result<Applied, String> {
+        let mut done = Applied::default();
+        let mut synced = Synced {
+            format: FORMAT,
+            ..self.synced.clone()
+        };
+        let mut settle = |name: &str, old: Option<&str>| {
+            let keys: Vec<String> = [Some(name), old]
+                .into_iter()
+                .flatten()
+                .map(key_of)
+                .collect();
+            synced
+                .operations
+                .retain(|name, _| !keys.contains(&key_of(name)));
+            if let Some((name, values)) = self.now.iter().find(|(n, _)| n == name) {
+                synced.operations.insert(name.clone(), values.clone());
+            }
+        };
+        for name in &self.settled {
+            settle(name, None);
+        }
+        let mut new = HashSet::new();
+        let mut delete = Vec::new();
+        for (change, choice) in self.list.iter().zip(choices) {
+            match (&change.kind, choice) {
+                (_, Choice::Leave) => done.left += 1,
+                (Kind::New, _) => {
+                    new.insert(key_of(&change.operation));
+                    settle(&change.operation, None);
+                }
+                (
+                    Kind::Changed {
+                        request,
+                        moved_from,
+                        differences,
+                    },
+                    choice,
+                ) => {
+                    let followed: Vec<&Difference> = differences
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| match choice {
+                            Choice::Take(list) => list.get(*i).copied().unwrap_or(false),
+                            _ => true,
+                        })
+                        .map(|(_, difference)| difference)
+                        .collect();
+                    if followed.is_empty() {
+                        done.kept.push(request.clone());
+                    } else {
+                        let path = collection.root.join(request);
+                        self.update(&change.operation, &path, &followed, backup)?;
+                        done.updated.push(request.clone());
+                    }
+                    let method = change.operation.split(' ').next().unwrap_or("GET");
+                    let old = moved_from.as_ref().map(|path| format!("{method} {path}"));
+                    settle(&change.operation, old.as_deref());
+                }
+                (Kind::Removed { request }, choice) => {
+                    settle(&change.operation, None);
+                    if *choice == Choice::Do {
+                        delete.push(request.clone());
+                    } else {
+                        done.kept.push(request.clone());
+                    }
+                }
+            }
+        }
+        if !new.is_empty() {
+            let made = collection
+                .add_operations(&self.dir, &self.import.items, &|r| {
+                    new.contains(&key_of_request(r))
+                })
+                .map_err(|err| err.to_string())?;
+            let files = collection.with_files_beside(&made);
+            backup.made(files.iter().map(|path| collection.root.join(path)));
+            let after = Collection::open(&collection.root).map_err(|err| err.to_string())?;
+            done.added = after
+                .requests()
+                .into_iter()
+                .map(|(_, entry)| entry.path.clone())
+                .filter(|path| made.iter().any(|made| path.starts_with(made)))
+                .collect();
+        }
+        for request in delete {
+            backup.beside(&collection.root.join(&request))?;
+            collection.delete(&request).map_err(|e| e.to_string())?;
+            done.deleted.push(request);
+        }
+        let file = collection.root.join(&self.dir).join(FILE);
+        if synced != self.synced {
+            backup.file(&file)?;
+            write_atomically(&file, &synced.text())
+                .map_err(|err| format!("can't write {}: {err}", file.display()))?;
+        }
+        Ok(done)
+    }
+
+    /// Puts what the description says for these values into a request's file.
+    fn update(
+        &self,
+        operation: &str,
+        path: &Path,
+        followed: &[&Difference],
+        backup: &mut Backup,
+    ) -> Result<(), String> {
+        let spec = self
+            .given(operation)
+            .ok_or_else(|| format!("the specification has no {operation}"))?;
+        backup.beside(path)?;
+        let mut file = RequestFile::open(path).map_err(|err| err.to_string())?;
+        let mut wanted = file.request();
+        for difference in followed {
+            take(difference, spec, &mut wanted);
+        }
+        file.save_request(&wanted).map_err(|err| err.to_string())
+    }
+
+    /// The request the description gives for an operation.
+    pub fn given(&self, operation: &str) -> Option<&Request> {
+        let key = key_of(operation);
+        self.import.requests().find(|r| key_of_request(r) == key)
+    }
+}
+
+/// What [`Changes::apply`] did, by the requests' paths.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Applied {
+    pub added: Vec<PathBuf>,
+    pub updated: Vec<PathBuf>,
+    /// Those that differ, or are no longer described, by the user's choice.
+    pub kept: Vec<PathBuf>,
+    pub deleted: Vec<PathBuf>,
+    /// Changes still to decide on.
+    pub left: usize,
+}
+
+/// The folders of `collection` that name a description, with its file.
+pub fn homes(collection: &Collection) -> Vec<(PathBuf, PathBuf)> {
+    files(collection)
+}
+
+/// The requests a description in `dir` is for: not those in a folder with
+/// one of its own.
+fn own_requests<'a>(collection: &'a Collection, dir: &Path) -> Vec<&'a RequestEntry> {
+    let deeper: Vec<PathBuf> = files(collection)
+        .into_iter()
+        .map(|(other, _)| other)
+        .filter(|other| other != dir && other.starts_with(dir))
+        .collect();
+    collection
+        .requests()
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .filter(|e| e.path.starts_with(dir) && !deeper.iter().any(|d| e.path.starts_with(d)))
+        .collect()
+}
+
+/// Notes what the description says for each request that is just what it
+/// gives, as after an import. What was noted before stays.
+pub(super) fn seed(root: &Path, dir: &Path, file: &Path) -> Result<(), String> {
+    let collection = Collection::open(root).map_err(|err| err.to_string())?;
+    let changes = Changes::of(&collection, dir, &Specification::read(file)?)?;
+    let mut synced = changes.synced.clone();
+    synced.format = FORMAT;
+    for (name, values) in &changes.now {
+        let known = synced.operations.keys().any(|n| key_of(n) == key_of(name));
+        if !known && changes.settled.contains(name) {
+            synced.operations.insert(name.clone(), values.clone());
+        }
+    }
+    if synced.operations.is_empty() || synced == changes.synced {
+        return Ok(());
+    }
+    let path = root.join(dir).join(FILE);
+    write_atomically(&path, &synced.text())
+        .map_err(|err| format!("can't write {}: {err}", path.display()))
+}
+
+/// `{{baseUrl}}/orders/:id` as a description writes it: `/orders/{id}`.
+fn braces(address: &str) -> String {
+    let path = address.strip_prefix("{{baseUrl}}").unwrap_or(address);
+    path.split('/')
+        .map(|part| match part.strip_prefix(':') {
+            Some(name) => format!("{{{name}}}"),
+            None => part.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+// ----- Comparing -----
+
+fn differences(
+    yours: &Values,
+    spec: &Values,
+    was: Option<&Values>,
+    moved: bool,
+) -> Vec<Difference> {
+    let mut out = Vec::new();
+    // Without a last sync, another address is the user's own way to reach
+    // the same operation.
+    if was.is_some() || moved {
+        let one = |address: &str| vec![Entry::new("", address, true)];
+        let before = was.map(|w| one(&w.address));
+        let (yours, spec) = (one(&yours.address), one(&spec.address));
+        compare(Place::Address, &yours, &spec, before.as_deref(), &mut out);
+    }
+    let lists = [
+        (Place::Path, &yours.path, &spec.path, was.map(|w| &w.path)),
+        (
+            Place::Query,
+            &yours.query,
+            &spec.query,
+            was.map(|w| &w.query),
+        ),
+        (
+            Place::Header,
+            &yours.headers,
+            &spec.headers,
+            was.map(|w| &w.headers),
+        ),
+    ];
+    for (place, yours, spec, was) in lists {
+        compare(place, yours, spec, was.map(Vec::as_slice), &mut out);
+    }
+    let body = was.map(|w| &w.body);
+    if yours.body.by_field(&spec.body) && body.is_none_or(|was| was.by_field(&spec.body)) {
+        let was = body.map(|b| b.fields.as_slice());
+        compare(
+            Place::Body,
+            &yours.body.fields,
+            &spec.body.fields,
+            was,
+            &mut out,
+        );
+    } else if yours.body != spec.body && body != Some(&spec.body) {
+        // An operation without a body says nothing about one that is sent.
+        let edited = body.is_some_and(|was| *was != yours.body);
+        if body.is_some() || !is_empty(&spec.body) {
+            let entry = |b: &BodyValues| (!is_empty(b)).then(|| b.as_entry());
+            out.push(Difference {
+                place: Place::Body,
+                name: String::new(),
+                yours: entry(&yours.body),
+                spec: entry(&spec.body),
+                was: body.and_then(entry),
+                edited,
+                take: body.is_some() && !edited,
+            });
+        }
+    }
+    out
+}
+
+fn compare(
+    place: Place,
+    yours: &[Entry],
+    spec: &[Entry],
+    was: Option<&[Entry]>,
+    out: &mut Vec<Difference>,
+) {
+    let get = |list: &[Entry], name: &str| {
+        list.iter()
+            .find(|e| place.same_name(&e.name, name))
+            .cloned()
+    };
+    let mut names: Vec<&str> = Vec::new();
+    for entry in spec.iter().chain(was.unwrap_or_default()) {
+        if !names.iter().any(|n| place.same_name(n, &entry.name)) {
+            names.push(&entry.name);
+        }
+    }
+    for name in names {
+        let (mine, says) = (get(yours, name), get(spec, name));
+        let before = was.and_then(|was| get(was, name));
+        let same = match (&mine, &says) {
+            (Some(mine), Some(says)) => mine.satisfies(says),
+            (None, None) => true,
+            // The address says which there are.
+            _ => place == Place::Path,
+        };
+        let unchanged = was.is_some()
+            && match (&before, &says) {
+                (Some(a), Some(b)) => a.value == b.value && a.enabled == b.enabled,
+                (None, None) => true,
+                _ => false,
+            };
+        if same || unchanged {
+            continue;
+        }
+        let edited = was.is_some()
+            && match (&mine, &before) {
+                (Some(a), Some(b)) => a.value != b.value || a.enabled != b.enabled,
+                (None, None) => false,
+                _ => true,
+            };
+        out.push(Difference {
+            place,
+            name: name.to_owned(),
+            yours: mine,
+            spec: says,
+            was: before,
+            edited,
+            take: was.is_some() && !edited,
+        });
+    }
+}
+
+// ----- Applying -----
+
+/// Puts what the description says for one value into `request`.
+fn take(difference: &Difference, spec: &Request, request: &mut Request) {
+    let name = difference.name.as_str();
+    match difference.place {
+        Place::Address => {
+            request.url = url_with_query(address(&spec.url), &request.query);
+            let mut params = path_params_from_url(&request.path_params, &request.url);
+            for param in &mut params {
+                let had = request.path_params.iter().any(|p| p.name == param.name);
+                if let Some(given) = spec.path_params.iter().find(|p| p.name == param.name)
+                    && !had
+                {
+                    *param = given.clone();
+                }
+            }
+            request.path_params = params;
+        }
+        Place::Path => put(
+            &mut request.path_params,
+            &spec.path_params,
+            Place::Path,
+            name,
+        ),
+        Place::Query => {
+            put(&mut request.query, &spec.query, Place::Query, name);
+            request.url = url_with_query(&request.url, &request.query);
+        }
+        Place::Header => put(&mut request.headers, &spec.headers, Place::Header, name),
+        Place::Body => match (&mut request.body, &spec.body) {
+            _ if name.is_empty() => request.body = spec.body.clone(),
+            (Body::Json(yours), Body::Json(spec)) => {
+                *yours = match fields::raw(spec, name) {
+                    Some(value) => fields::set(yours, name, value),
+                    None => fields::remove(yours, name),
+                };
+            }
+            (Body::Form(yours), Body::Form(spec)) => put(yours, spec, Place::Body, name),
+            (Body::Multipart(yours), Body::Multipart(spec)) => put(yours, spec, Place::Body, name),
+            (yours, spec) => *yours = spec.clone(),
+        },
+    }
+}
+
+/// What has a name and can be switched off.
+trait Named: Clone {
+    fn name(&self) -> &str;
+    fn enabled(&mut self) -> &mut bool;
+    fn about(&mut self) -> &mut About;
+}
+
+impl Named for KeyValue {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn enabled(&mut self) -> &mut bool {
+        &mut self.enabled
+    }
+    fn about(&mut self) -> &mut About {
+        &mut self.about
+    }
+}
+
+impl Named for FormPart {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn enabled(&mut self) -> &mut bool {
+        &mut self.enabled
+    }
+    fn about(&mut self) -> &mut About {
+        &mut self.about
+    }
+}
+
+/// Makes `name` in `yours` what it is in `spec`: set, added at the end, or
+/// removed.
+fn put<T: Named>(yours: &mut Vec<T>, spec: &[T], place: Place, name: &str) {
+    let at = yours.iter().position(|p| place.same_name(p.name(), name));
+    let given = spec.iter().find(|p| place.same_name(p.name(), name));
+    match (at, given) {
+        (Some(at), Some(given)) => {
+            let mut new = given.clone();
+            // What is sent stays sent, and what the user wrote about it.
+            *new.enabled() |= *yours[at].enabled();
+            let about = yours[at].about().clone();
+            if !about.is_empty() {
+                *new.about() = about;
+            }
+            yours[at] = new;
+        }
+        (Some(at), None) => {
+            yours.remove(at);
+        }
+        (None, Some(given)) => yours.push(given.clone()),
+        (None, None) => {}
+    }
+}
+
+/// How files were before a sync.
+#[derive(Debug, Default)]
+struct Backup {
+    /// `None` for one that wasn't there.
+    before: Vec<(PathBuf, Option<Vec<u8>>)>,
+    made: Vec<PathBuf>,
+}
+
+impl Backup {
+    fn file(&mut self, path: &Path) -> Result<(), String> {
+        let text = match fs::read(path) {
+            Ok(text) => Some(text),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(format!("can't read {}: {err}", path.display())),
+        };
+        self.before.push((path.to_path_buf(), text));
+        Ok(())
+    }
+
+    /// A request's file, and its scripts and examples in files beside it.
+    fn beside(&mut self, request: &Path) -> Result<(), String> {
+        self.file(request)?;
+        let (Some(dir), Some(stem)) = (request.parent(), request.file_stem()) else {
+            return Ok(());
+        };
+        let start = format!("{}.", stem.to_string_lossy());
+        let read = fs::read_dir(dir).map_err(|e| format!("can't read {}: {e}", dir.display()))?;
+        for found in read.filter_map(Result::ok) {
+            let path = found.path();
+            if path != request
+                && path.is_file()
+                && found.file_name().to_string_lossy().starts_with(&start)
+            {
+                self.file(&path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn made(&mut self, paths: impl Iterator<Item = PathBuf>) {
+        self.made.extend(paths);
+    }
+
+    fn put_back(&self) -> io::Result<()> {
+        let mut result = Ok(());
+        for path in &self.made {
+            if path.exists() {
+                result = result.and(fs::remove_dir_all(path).or_else(|_| fs::remove_file(path)));
+            }
+        }
+        for (path, text) in &self.before {
+            let put = match text {
+                Some(text) if fs::read(path).ok().as_ref() == Some(text) => Ok(()),
+                Some(text) => fs::write(path, text),
+                None if path.exists() => fs::remove_file(path),
+                None => Ok(()),
+            };
+            result = result.and(put);
+        }
+        result
+    }
+}

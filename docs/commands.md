@@ -861,6 +861,8 @@ butter spec untested shop-api
 butter spec show shop-api
 butter spec show shop-api/orders/create-order.butter
 butter spec show shop-api --operation "POST /orders"
+butter spec changes shop-api
+butter spec sync shop-api
 butter test shop-api --check-spec
 ```
 
@@ -872,13 +874,17 @@ The file an OpenAPI or Swagger import came from. It is the `specification` line 
 
 A documented status counts when an assertion on `res.status` names it with eq or in, or when a line of a test script that speaks of a status does.
 
+### `spec`: what sync does
+
+It adds requests for new operations and puts changed values into those that are there. A value you edited stays yours, a request is never deleted, and tests, scripts and examples aren't touched. What the specification said is kept in spec-sync.json, to commit with the requests: that is how the next sync tells your edits from its changes.
+
 ### `spec`: exit codes
 
-| Code | Meaning                                              |
-|------|------------------------------------------------------|
-| 0    | everything is tested, or the specification was shown |
-| 1    | something isn't tested (listed)                      |
-| 2    | there is no specification, or it can't be read       |
+| Code | Meaning                                                       |
+|------|---------------------------------------------------------------|
+| 0    | everything is tested, nothing changed, or it was done         |
+| 1    | something isn't tested, or changed (listed)                   |
+| 2    | there is no specification, or a file can't be read or written |
 
 ## butter spec untested
 
@@ -922,6 +928,47 @@ The collection, a folder, or the request whose operation to show; `@name` works 
 The operation to show, such as "POST /orders", or its operationId.
 
 ### `spec show --spec <FILE>`
+
+Use this specification rather than the collection's.
+
+## butter spec changes
+
+List what changed in the specification and isn't in the requests.
+
+```sh
+butter spec changes [OPTIONS] [PATH]
+```
+
+### `spec changes [PATH]`
+
+The collection, or a folder with a specification of its own; `@name` works too. The default is `.`.
+
+### `spec changes --spec <FILE>`
+
+Use this specification rather than the collection's.
+
+### `spec changes --output <FORMAT>`
+
+Output format. Short form: `-o`. The default is `pretty`.
+
+| Value    | Meaning                        |
+|----------|--------------------------------|
+| `pretty` | Readable, colored lines        |
+| `json`   | One JSON document, for scripts |
+
+## butter spec sync
+
+Bring the requests in step with the specification.
+
+```sh
+butter spec sync [OPTIONS] [PATH]
+```
+
+### `spec sync [PATH]`
+
+The collection, or a folder with a specification of its own; `@name` works too. The default is `.`.
+
+### `spec sync --spec <FILE>`
 
 Use this specification rather than the collection's.
 

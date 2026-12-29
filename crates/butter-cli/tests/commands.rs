@@ -108,7 +108,13 @@ fn every_page_a_man_page_names_is_there() {
         }
         next += 1;
     }
-    for name in ["spec-untested", "spec-show", "mcp-setup"] {
+    for name in [
+        "spec-untested",
+        "spec-show",
+        "spec-changes",
+        "spec-sync",
+        "mcp-setup",
+    ] {
         assert!(names.iter().any(|n| n == name), "{name} isn't named");
     }
     names.retain(|n| !n.is_empty());
@@ -137,7 +143,7 @@ fn an_unknown_man_page_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "error: there is no command `nope`: choose one of run, test, new, list, import, convert, export, check-secrets, spec, spec-untested, spec-show, mcp, mcp-setup, update, completions, man\n"
+        "error: there is no command `nope`: choose one of run, test, new, list, import, convert, export, check-secrets, spec, spec-untested, spec-show, spec-changes, spec-sync, mcp, mcp-setup, update, completions, man\n"
     );
 }
 

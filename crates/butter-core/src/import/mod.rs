@@ -23,7 +23,7 @@ mod collection_v2;
 mod convert;
 pub mod curl;
 pub mod har;
-mod openapi;
+pub(crate) mod openapi;
 mod shell;
 pub(crate) mod structured;
 mod workspace;

@@ -14,6 +14,7 @@ mod reference;
 mod report;
 mod run;
 mod spec;
+mod spec_sync;
 mod style;
 mod test;
 mod update;
@@ -169,6 +170,8 @@ Examples:
   butter spec show shop-api
   butter spec show shop-api/orders/create-order.butter
   butter spec show shop-api --operation \"POST /orders\"
+  butter spec changes shop-api
+  butter spec sync shop-api
   butter test shop-api --check-spec
 
 Which specification:
@@ -182,10 +185,17 @@ What counts as tested:
   A documented status counts when an assertion on res.status names it with eq
   or in, or when a line of a test script that speaks of a status does.
 
+What sync does:
+  It adds requests for new operations and puts changed values into those that
+  are there. A value you edited stays yours, a request is never deleted, and
+  tests, scripts and examples aren't touched. What the specification said is
+  kept in spec-sync.json, to commit with the requests: that is how the next
+  sync tells your edits from its changes.
+
 Exit codes:
-  0  everything is tested, or the specification was shown
-  1  something isn't tested (listed)
-  2  there is no specification, or it can't be read";
+  0  everything is tested, nothing changed, or it was done
+  1  something isn't tested, or changed (listed)
+  2  there is no specification, or a file can't be read or written";
 
 #[derive(Debug, Args)]
 struct SpecArgs {
@@ -199,6 +209,38 @@ enum SpecCommand {
     Untested(UntestedArgs),
     /// List the operations, or show what the specification says about one
     Show(ShowArgs),
+    /// List what changed in the specification and isn't in the requests
+    Changes(ChangesArgs),
+    /// Bring the requests in step with the specification
+    Sync(SyncArgs),
+}
+
+#[derive(Debug, Args)]
+struct ChangesArgs {
+    /// The collection, or a folder with a specification of its own; @name
+    /// works too
+    #[arg(value_name = "PATH", default_value = ".")]
+    path: PathBuf,
+
+    /// Use this specification rather than the collection's
+    #[arg(long, value_name = "FILE")]
+    spec: Option<PathBuf>,
+
+    /// Output format
+    #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
+    output: Format,
+}
+
+#[derive(Debug, Args)]
+struct SyncArgs {
+    /// The collection, or a folder with a specification of its own; @name
+    /// works too
+    #[arg(value_name = "PATH", default_value = ".")]
+    path: PathBuf,
+
+    /// Use this specification rather than the collection's
+    #[arg(long, value_name = "FILE")]
+    spec: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -1419,6 +1461,8 @@ fn resolve_names(command: &mut Command) -> Result<(), String> {
         Command::Spec(args) => match &mut args.command {
             SpecCommand::Untested(args) => Some(&mut args.path),
             SpecCommand::Show(args) => Some(&mut args.path),
+            SpecCommand::Changes(args) => Some(&mut args.path),
+            SpecCommand::Sync(args) => Some(&mut args.path),
         },
         Command::New(_)
         | Command::List(_)
@@ -1480,6 +1524,8 @@ fn main() -> ExitCode {
         Command::Spec(args) => match &args.command {
             SpecCommand::Untested(args) => spec::untested(args),
             SpecCommand::Show(args) => spec::show(args),
+            SpecCommand::Changes(args) => spec_sync::changes(args),
+            SpecCommand::Sync(args) => spec_sync::sync(args),
         },
         Command::Mcp(args) => match &args.command {
             Some(McpCommand::Setup(setup)) => mcp::setup::setup(setup),

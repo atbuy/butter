@@ -84,7 +84,8 @@ impl Collection {
             );
         }
 
-        let (plan, added_places) = self.plan(dir, &import.items, &existing);
+        let (plan, added_places) =
+            self.plan(dir, &import.items, &|r| !existing.contains_key(&key(r)));
         // The import's notes about what is added.
         for note in import.report.notes() {
             for place in note.places.iter().filter(|p| added_places.contains(*p)) {
@@ -95,18 +96,7 @@ impl Collection {
             home: Some(dir.to_path_buf()),
             ..Added::default()
         };
-        for (target, items) in plan {
-            match self.add_items(&target, &items) {
-                Ok(paths) => added.paths.extend(paths),
-                Err(err) => {
-                    for path in &added.paths {
-                        let full = self.root.join(path);
-                        let _ = fs::remove_dir_all(&full).or_else(|_| fs::remove_file(&full));
-                    }
-                    return Err(err);
-                }
-            }
-        }
+        added.paths = self.add_planned(plan)?;
         for environment in &import.environments {
             let taken = self
                 .environments
@@ -139,6 +129,45 @@ impl Collection {
             report,
         });
         Ok(Some(added))
+    }
+
+    /// Adds those of a description's operations `wanted` picks, each in the
+    /// folder of its tag. If one can't be written, none is.
+    pub(crate) fn add_operations(
+        &self,
+        dir: &Path,
+        items: &[Item],
+        wanted: &dyn Fn(&Request) -> bool,
+    ) -> Result<Vec<PathBuf>, EditError> {
+        let root = self
+            .sync_root(dir, &incoming(items))
+            .unwrap_or_else(|| dir.to_path_buf());
+        self.add_planned(self.plan(&root, items, wanted).0)
+    }
+
+    fn add_planned(&self, plan: Vec<(PathBuf, Vec<Item>)>) -> Result<Vec<PathBuf>, EditError> {
+        let mut made: Vec<PathBuf> = Vec::new();
+        for (target, items) in plan {
+            match self.add_items(&target, &items) {
+                Ok(paths) => made.extend(paths),
+                Err(err) => {
+                    for path in self.with_files_beside(&made) {
+                        let full = self.root.join(path);
+                        let _ = fs::remove_dir_all(&full).or_else(|_| fs::remove_file(&full));
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(made)
+    }
+
+    /// `made`, and the scripts and examples in files beside its requests.
+    pub(crate) fn with_files_beside(&self, made: &[PathBuf]) -> Vec<PathBuf> {
+        made.iter()
+            .flat_map(|path| self.request_files(path, path))
+            .map(|(file, _)| file)
+            .collect()
     }
 
     /// Fills in what requests already there don't say about their
@@ -278,10 +307,10 @@ impl Collection {
         &self,
         dir: &Path,
         items: &[Item],
-        existing: &HashMap<String, Existing<'_>>,
+        wanted: &dyn Fn(&Request) -> bool,
     ) -> (Vec<(PathBuf, Vec<Item>)>, HashSet<String>) {
         let is_new = |item: &Item| match item {
-            Item::Request(r, _) => !existing.contains_key(&key(r)),
+            Item::Request(r, _) => wanted(r),
             Item::Folder { .. } => true,
         };
         let mut plan: Vec<(PathBuf, Vec<Item>)> = Vec::new();

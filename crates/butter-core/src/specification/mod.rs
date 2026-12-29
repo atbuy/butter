@@ -10,6 +10,7 @@
 //! Only files on this computer are read, and nothing they refer to.
 
 mod schema;
+pub mod sync;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -66,6 +67,11 @@ impl Operation<'_> {
     /// `GET /orders/{id}`.
     pub fn name(&self) -> String {
         format!("{} {}", self.method, self.path)
+    }
+
+    /// Its `operationId`, which stays when its path changes.
+    pub fn id(&self) -> Option<&str> {
+        self.value.str("operationId").filter(|id| !id.is_empty())
     }
 }
 
@@ -675,6 +681,8 @@ pub fn remember(collection: &Collection, dir: &Path, file: &Path) -> Result<Reme
     if local != before {
         local.save(&root).map_err(|err| why(&err))?;
     }
+    // Without it the first sync only asks about more than it has to.
+    let _ = sync::seed(&root, dir, &file);
     Ok(remembered)
 }
 

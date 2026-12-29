@@ -162,6 +162,68 @@ fn an_operation_is_shown() {
 }
 
 #[test]
+fn a_changed_specification_is_listed_and_followed() {
+    let dir = shop();
+    let same = butter(dir.path(), &["spec", "changes", "shop"]);
+    assert_eq!(same.status.code(), Some(0), "{}{}", out(&same), err(&same));
+    assert!(out(&same).contains("The requests match"), "{}", out(&same));
+
+    let api = dir.path().join("api.yaml");
+    let text = fs::read_to_string(&api).unwrap();
+    let text = text
+        .replace(
+            "      summary: List orders\n",
+            "      summary: List orders\n      parameters: [{name: limit, in: query, required: true, schema: {type: integer, default: 20}}]\n",
+        )
+        .replace("  /me:\n", "  /you:\n");
+    fs::write(&api, text).unwrap();
+    let request = dir.path().join("shop/orders");
+    let before = fs::read_dir(&request).map_or(0, Iterator::count);
+    let changed = butter(dir.path(), &["spec", "changes", "shop"]);
+    let shown = out(&changed);
+    assert_eq!(changed.status.code(), Some(1), "{shown}{}", err(&changed));
+    for part in [
+        "limit  added",
+        "GET     /you",
+        "Removed",
+        "1 new, 1 changed, 1 removed",
+    ] {
+        assert!(shown.contains(part), "{part} in {shown}");
+    }
+    assert_eq!(fs::read_dir(&request).map_or(0, Iterator::count), before);
+    let output = butter(dir.path(), &["spec", "changes", "shop", "-o", "json"]);
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let list = document["changes"].as_array().unwrap();
+    let one = list.iter().find(|c| c["change"] == "changed").unwrap();
+    assert_eq!(one["operation"], "GET /orders");
+    assert_eq!(one["differences"][0]["sync"], "specification");
+
+    let synced = butter(dir.path(), &["spec", "sync", "shop"]);
+    let shown = out(&synced);
+    assert!(synced.status.success(), "{shown}{}", err(&synced));
+    assert!(shown.contains("1 added, 1 updated, 1 kept"), "{shown}");
+    let after = butter(dir.path(), &["spec", "changes", "shop"]);
+    assert_eq!(after.status.code(), Some(0), "{}", out(&after));
+}
+
+#[test]
+fn changes_are_for_the_folder_that_names_the_specification() {
+    let dir = shop();
+    let request = fs::read_dir(dir.path().join("shop"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir() && p.join("folder.butter").is_file());
+    let folder = request.unwrap();
+    let output = butter(dir.path(), &["spec", "sync", folder.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        err(&output).contains("give that folder"),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
 fn without_a_specification_it_says_how_to_name_one() {
     let dir = tempfile::tempdir().unwrap();
     assert!(butter(dir.path(), &["new", "shop"]).status.success());

@@ -13,7 +13,7 @@ use crate::report::usage_error;
 use crate::style::{self, BOLD, DIM, FAIL, PASS, WARN};
 use crate::{Format, Outcome, SendArgs, ShowArgs, UntestedArgs};
 
-const NONE: &str = "the collection doesn't say which specification it comes from: import it again, add a `specification` line to its settings file, or give the file with --spec";
+pub const NONE: &str = "the collection doesn't say which specification it comes from: import it again, add a `specification` line to its settings file, or give the file with --spec";
 
 /// What `--check-spec` and `--spec` ask for.
 pub fn wanted(args: &SendArgs, collection: &Collection) -> Result<Option<Specifications>, String> {
@@ -176,7 +176,7 @@ fn shown(args: &ShowArgs) -> Result<(), String> {
 }
 
 /// `POST /orders` with its method in its color, padded to `width`.
-fn operation(name: &str, width: usize) -> String {
+pub fn operation(name: &str, width: usize) -> String {
     let (method, path) = name.split_once(' ').unwrap_or(("", name));
     let color = style::method(method);
     let pad = " ".repeat(width.saturating_sub(shown_width(name)));
@@ -189,11 +189,11 @@ fn shown_width(name: &str) -> usize {
     method.len().max(7) + 1 + path.chars().count()
 }
 
-fn widest<'a>(names: impl Iterator<Item = &'a str>) -> usize {
+pub fn widest<'a>(names: impl Iterator<Item = &'a str>) -> usize {
     names.map(shown_width).max().unwrap_or(0)
 }
 
-fn slashes(path: &Path) -> String {
+pub fn slashes(path: &Path) -> String {
     path.components()
         .map(|part| part.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()

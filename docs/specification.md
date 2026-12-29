@@ -89,6 +89,57 @@ This lists operations with no request, with requests but no tests, and documente
 
 The command exits with 1 when something is missing, so a job can insist on full coverage. Give a folder to look at only that part.
 
+## When the specification changes
+
+<!-- demo: terminal -->
+
+```sh
+butter spec changes shop-api
+```
+
+```output
+Shop API · ../openapi.yaml
+
+  New
+    POST    /orders/{id}/refunds   Refund an order
+
+  Changed
+    GET     /orders                List orders
+        limit     20 → 50  edited, yours is 3
+        currency  added, optional
+    PATCH   /orders/{id}/shipment  Mark as shipped
+        address  moved from /orders/{id}
+
+  Removed
+    PUT     /products/{sku}/price  Update price
+
+1 new, 2 changed, 1 removed
+```
+
+<!-- end demo -->
+
+This lists what the specification now says and your requests don't: new operations, changed addresses, parameters, headers and body fields, and operations that are gone. It changes nothing, and exits with 1 when there is something, so a job can tell you that a collection is out of date.
+
+```sh
+butter spec sync shop-api
+```
+
+This makes the changes:
+
+- New operations get a request, in the folder of their tag.
+- Values that changed are put into the requests. **A value you edited stays yours.**
+- An operation that moved to another path keeps its request, when its `operationId` is the same.
+- Requests of operations that are gone are kept. Delete them yourself if you don't need them.
+- Tests, scripts, examples and anything you added aren't touched.
+
+If a file can't be written, everything is put back as it was.
+
+### The sync file
+
+Butter tells your edits from the specification's changes by what the specification said last time. That is in `spec-sync.json`, beside the file that names the specification. Importing writes it, and so does `sync`. Commit it with the requests: whoever pulls them then has nothing left to sync. It holds only what the specification says, never your own values.
+
+A value you kept is asked about again only when the specification changes it once more. Without the file, as in a collection imported by an older version, every difference is listed and `sync` keeps yours.
+
 ## Reading the specification
 
 ```sh
