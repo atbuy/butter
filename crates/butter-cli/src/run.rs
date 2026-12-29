@@ -151,6 +151,7 @@ pub async fn run(args: RunArgs) -> Outcome {
         settings: &settings,
         cancel: &cancel,
         python: python.access(),
+        reach: butter_core::prepare::Reach::Everything,
     };
     let mut memory = Memory::new();
     let totals = runner
@@ -211,6 +212,7 @@ fn print_code(plan: &Plan, args: &RunArgs, language: snippet::Language) -> Outco
         let context = Context {
             collection,
             folders,
+            reach: butter_core::prepare::Reach::Everything,
         };
         match snippet::write(request, context, &vars, options) {
             Ok(code) => {

@@ -18,6 +18,7 @@ mod pkcs12;
 mod proxy;
 mod trust;
 
+pub(crate) use identity::host_matches;
 pub use identity::{ClientIdentity, IdentityError, host_pattern};
 pub use proxy::{Proxy, ProxyKind, ProxyRules};
 pub use trust::CertificateInfo;
@@ -314,6 +315,8 @@ pub enum ErrorKind {
     /// The connection failed while sending or receiving.
     Io,
     TooManyRedirects,
+    /// The client was told not to send it (see [`Client::ask_before_each`]).
+    NotAllowed,
 }
 
 /// Why a request failed, with the hops that completed before it.
@@ -372,7 +375,7 @@ impl SendError {
     /// Whether the request never got a usable response because of the network,
     /// as opposed to a mistake in the request.
     pub fn is_network(&self) -> bool {
-        !matches!(self.kind, ErrorKind::InvalidRequest)
+        !matches!(self.kind, ErrorKind::InvalidRequest | ErrorKind::NotAllowed)
     }
 }
 
@@ -401,6 +404,43 @@ impl std::error::Error for CertificateError {}
 pub struct Client {
     trust: Arc<trust::Trust>,
     proxies: Arc<ProxyRules>,
+    gate: Option<Gate>,
+}
+
+/// A request about to go out: the first, one a redirect leads to, or one
+/// sent again to answer a login challenge.
+#[derive(Debug, Clone, Copy)]
+pub struct Leaving<'a> {
+    pub request: &'a HttpRequest,
+    /// Where it goes.
+    pub url: &'a Url,
+    /// The proxy it goes through.
+    pub proxy: Option<&'a Proxy>,
+    /// Whether [`Options::insecure`] is set.
+    pub insecure: bool,
+}
+
+impl Leaving<'_> {
+    /// The values of the request's headers called `name`.
+    pub fn headers(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.request
+            .headers
+            .iter()
+            .filter(move |(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// See [`Client::ask_before_each`].
+#[derive(Clone)]
+struct Gate(Arc<Check>);
+
+type Check = dyn Fn(&Leaving<'_>) -> Result<(), String> + Send + Sync;
+
+impl fmt::Debug for Gate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Gate")
+    }
 }
 
 impl Default for Client {
@@ -417,6 +457,7 @@ impl Client {
         Self {
             trust: Arc::new(trust),
             proxies: Arc::default(),
+            gate: None,
         }
     }
 
@@ -425,6 +466,7 @@ impl Client {
         Self {
             trust: Arc::new(trust::Trust::default()),
             proxies: Arc::default(),
+            gate: None,
         }
     }
 
@@ -478,6 +520,17 @@ impl Client {
     /// Stops checking certificates for `authority` (`host:port`).
     pub fn skip_checks_for(&mut self, authority: &str) {
         Arc::make_mut(&mut self.trust).skip(authority);
+    }
+
+    /// Has `check` say whether each request may go, before anything is sent
+    /// or connected to: the first, every redirect and every answer to a
+    /// login challenge. An error stops it there, as
+    /// [`ErrorKind::NotAllowed`] with its text.
+    pub fn ask_before_each(
+        &mut self,
+        check: impl Fn(&Leaving<'_>) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        self.gate = Some(Gate(Arc::new(check)));
     }
 
     /// Sends a request, following redirects when asked.
@@ -593,6 +646,15 @@ impl Client {
         let reuse = reuse
             .filter(|kept| Url::parse(&kept.url).is_ok_and(|from| from.origin() == url.origin()));
         let proxy = self.proxies.for_url(&url);
+        if let Some(Gate(check)) = &self.gate {
+            check(&Leaving {
+                request,
+                url: &url,
+                proxy,
+                insecure: options.insecure,
+            })
+            .map_err(|why| SendError::new(ErrorKind::NotAllowed, why))?;
+        }
         let connected = if let Some(kept) = reuse {
             connect::Connected {
                 stream: kept.stream,

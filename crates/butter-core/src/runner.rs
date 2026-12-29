@@ -32,6 +32,7 @@ use tokio::sync::{Semaphore, oneshot};
 use crate::collection::{Collection, Folder, RequestEntry};
 use crate::http::{Client, Exchange, HttpRequest, Options, SendError};
 use crate::model::Environment;
+use crate::prepare::Reach;
 use crate::script::Limits;
 use crate::secrets::SecretStore;
 use crate::sending::{Iteration, Memory, NotReady, PythonAccess, Ready, Report, Scripts, Send};
@@ -393,6 +394,8 @@ pub struct Runner<'a> {
     pub cancel: &'a Arc<AtomicBool>,
     /// Whether the Python scripts run.
     pub python: PythonAccess<'a>,
+    /// What the requests and their scripts may use on this computer.
+    pub reach: Reach,
 }
 
 impl Runner<'_> {
@@ -672,6 +675,7 @@ impl Runner<'_> {
             cancel: self.cancel,
             iteration: Some(place.iteration),
             python: self.python,
+            reach: self.reach,
         }
     }
 

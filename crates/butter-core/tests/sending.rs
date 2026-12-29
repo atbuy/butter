@@ -84,6 +84,7 @@ fn with_send<T>(
         cancel,
         iteration: None,
         python: PythonAccess::Undecided,
+        reach: butter_core::prepare::Reach::Everything,
     };
     f(&send)
 }
@@ -385,6 +386,7 @@ fn unsaved_script_edits_run_and_saving_writes_them_beside_the_file() {
         cancel: &cancel,
         iteration: None,
         python: PythonAccess::Undecided,
+        reach: butter_core::prepare::Reach::Everything,
     };
     send.before(&send.scripts(), &mut Memory::new(), &mut report)
         .unwrap();

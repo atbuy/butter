@@ -198,6 +198,7 @@ pub async fn test(args: TestArgs) -> Outcome {
         settings: &settings,
         cancel: &cancel,
         python: python.access(),
+        reach: butter_core::prepare::Reach::Everything,
     };
     let mut memory = Memory::new();
     let mut done = |ran: &Ran| {

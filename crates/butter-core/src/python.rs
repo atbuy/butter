@@ -121,10 +121,15 @@ pub fn defaults_file() -> Option<PathBuf> {
     xdg("XDG_CONFIG_HOME", ".config").map(|d| d.join("python.json"))
 }
 
+/// Butter's state folder.
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    xdg("XDG_STATE_HOME", ".local/state")
+}
+
 /// Where the answers about running collections' Python scripts are kept:
 /// `python-trust.json` in Butter's state folder.
 pub fn trust_file() -> Option<PathBuf> {
-    xdg("XDG_STATE_HOME", ".local/state").map(|d| d.join("python-trust.json"))
+    state_dir().map(|d| d.join("python-trust.json"))
 }
 
 /// Butter's data folder, for its own Python environment.

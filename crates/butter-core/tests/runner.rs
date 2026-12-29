@@ -139,6 +139,7 @@ async fn run(
         settings,
         cancel,
         python: PythonAccess::Undecided,
+        reach: butter_core::prepare::Reach::Everything,
     };
     let mut ran = Vec::new();
     let mut sending = Vec::new();

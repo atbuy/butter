@@ -1927,6 +1927,7 @@ pub(crate) fn error_title(kind: ErrorKind) -> &'static str {
         ErrorKind::Protocol => "Not a valid HTTP response",
         ErrorKind::Io => "Connection lost",
         ErrorKind::TooManyRedirects => "Too many redirects",
+        ErrorKind::NotAllowed => "Not allowed",
     }
 }
 

@@ -861,6 +861,7 @@ pub fn kind_name(kind: ErrorKind) -> &'static str {
         ErrorKind::Protocol => "protocol",
         ErrorKind::Io => "io",
         ErrorKind::TooManyRedirects => "too_many_redirects",
+        ErrorKind::NotAllowed => "not_allowed",
     }
 }
 

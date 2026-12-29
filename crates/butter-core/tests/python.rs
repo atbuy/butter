@@ -85,6 +85,7 @@ fn send_with(
         cancel,
         iteration: None,
         python,
+        reach: butter_core::prepare::Reach::Everything,
     };
     let scripts = send.scripts();
     let mut report = Report::default();

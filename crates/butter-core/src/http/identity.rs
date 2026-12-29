@@ -326,6 +326,12 @@ pub(crate) fn host_match(pattern: &str, authority: &str) -> Option<u8> {
         .then_some(if exact { 4 } else { 3 })
 }
 
+/// Whether `pattern`, as [`host_pattern`] gives it, stands for `authority`
+/// (`host:port`).
+pub(crate) fn host_matches(pattern: &str, authority: &str) -> bool {
+    host_match(pattern, authority).is_some()
+}
+
 /// `host:port` (or `[::1]:port`) as host and port.
 fn split_authority(authority: &str) -> (&str, &str) {
     let (host, port) = split_pattern(authority);

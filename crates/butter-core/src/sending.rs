@@ -37,7 +37,7 @@ use crate::capture;
 use crate::collection::{Collection, EnvironmentFile, Folder, Format};
 use crate::http::{Options, Response};
 use crate::model::{Defaults, Environment, Request, Variable};
-use crate::prepare::{self, Context, PrepareError, Prepared};
+use crate::prepare::{self, Context, PrepareError, Prepared, Reach};
 use crate::script::{
     self, Control, Info, Input, IterationInfo, Limits, Location, Log, Phase, Script, ScriptError,
     ScriptRequest, TestResult, json_text,
@@ -85,8 +85,12 @@ pub struct Send<'a> {
     pub cancel: &'a Arc<AtomicBool>,
     /// The round of a collection run this send is in, when a run sends it.
     pub iteration: Option<Iteration<'a>>,
-    /// Whether the Python scripts run.
+    /// Whether the Python scripts run. They never do when `reach` is
+    /// confined: they aren't sandboxed, and an agent could have changed one
+    /// since the user allowed them.
     pub python: PythonAccess<'a>,
+    /// What the request and its scripts may use on this computer.
+    pub reach: Reach,
 }
 
 /// One round of a collection run: which it is, and the data file's row it
@@ -450,6 +454,15 @@ impl Send<'_> {
         Context {
             collection: self.collection,
             folders: self.folders,
+            reach: self.reach,
+        }
+    }
+
+    fn python(&self) -> PythonAccess<'_> {
+        if self.reach.is_confined() {
+            PythonAccess::Refused
+        } else {
+            self.python
         }
     }
 
@@ -510,7 +523,7 @@ impl Send<'_> {
                         continue;
                     };
                     let file = dir.join(format!("{stem}.{suffix}"));
-                    if matches!(self.python, PythonAccess::Allowed(_)) {
+                    if matches!(self.python(), PythonAccess::Allowed(_)) {
                         python[i] = Some(Script {
                             source: source.clone(),
                             file,
@@ -594,6 +607,7 @@ impl Send<'_> {
             self.environment,
             self.secrets,
         );
+        self.reach.confine(&mut vars, &self.collection.root);
         memory.apply(&mut vars);
         if let Some(iteration) = self.iteration.filter(|i| !i.data.is_empty()) {
             let mut layer = Layer::new(Source::Data);
@@ -623,6 +637,7 @@ impl Send<'_> {
     ) -> Result<Ready, NotReady> {
         for file in &scripts.not_run {
             let why = match self.python {
+                _ if self.reach.is_confined() => "Python scripts don't run for agents",
                 PythonAccess::Refused => {
                     "this collection's Python scripts are set not to run on this machine"
                 }
@@ -806,7 +821,7 @@ impl Send<'_> {
                 }),
             },
         };
-        let python = match self.python {
+        let python = match self.python() {
             PythonAccess::Allowed(setup) => Some(script::PythonHost {
                 setup,
                 root: &self.collection.root,
@@ -873,6 +888,9 @@ impl Send<'_> {
     /// environment's file, or the secret store for a secret.
     fn save(&self, scope: VarScope, name: &str, value: Option<&str>) -> Result<(), String> {
         let not_saved = |why: &str| format!("`{name}` wasn't saved: {why}");
+        if self.reach.is_confined() {
+            return Err(not_saved("agents can't change an environment"));
+        }
         if scope != VarScope::Environment {
             return Err(not_saved("only environment variables can be saved"));
         }
@@ -934,6 +952,7 @@ fn secret_values(vars: &Variables) -> Vec<String> {
             }
         }
     }
+    out.extend(vars.secret_process_env().map(str::to_owned));
     out.sort();
     out.dedup();
     out

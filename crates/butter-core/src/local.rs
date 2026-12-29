@@ -591,6 +591,50 @@ impl LocalSettings {
         (client, problems)
     }
 
+    /// These settings with only what says how requests are sent: the proxy
+    /// and the certificates, except for the authorities, which
+    /// [`Self::authorities`] reads.
+    pub(crate) fn connection_only(&self) -> Self {
+        Self {
+            client_certificates: self.client_certificates.clone(),
+            trusted_certificates: self.trusted_certificates.clone(),
+            skip_certificate_checks: self.skip_certificate_checks.clone(),
+            proxy: self.proxy.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The certificates of the authorities trusted for the collection in
+    /// `root`, in PEM form.
+    ///
+    /// # Errors
+    ///
+    /// Returns which file can't be used, and why.
+    pub(crate) fn authorities(&self, root: &Path) -> Result<Vec<String>, String> {
+        let mut all = Vec::new();
+        for entry in &self.ca_certificates {
+            let ders = read_certificates(&Self::ca_file_path(root, entry))
+                .map_err(|err| format!("the CA file `{entry}` can't be used: {err}"))?;
+            all.extend(ders.iter().map(|der| pem(der)));
+        }
+        Ok(all)
+    }
+
+    /// The proxies requests can go through now, without a password.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the proxy can't be used.
+    pub(crate) fn proxies_used(&self) -> Result<Vec<Proxy>, String> {
+        let rules = match self.proxy.mode {
+            ProxyMode::System => system_proxies()?,
+            ProxyMode::Off => ProxyRules::none(),
+            ProxyMode::Custom => self.proxy.custom_rules(None)?,
+        };
+        let (http, https) = rules.proxies();
+        Ok(http.into_iter().chain(https).cloned().collect())
+    }
+
     /// After an environment was renamed: its settings follow it.
     pub fn rename_environment(&mut self, old: &str, new: &str) {
         if self.confirms(old) {

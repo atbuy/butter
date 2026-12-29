@@ -27,7 +27,7 @@ use butter_core::history::{
 use butter_core::http::{Client, Exchange, Options, SendError};
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
-use butter_core::prepare::Context;
+use butter_core::prepare::{Context, Reach};
 use butter_core::protect::Protection;
 use butter_core::runner::{self, Event, Ran, RanResult, Runner, Totals};
 use butter_core::script::{Limits, Phase};
@@ -428,6 +428,7 @@ fn run_on_this_thread(
         settings: &job.settings,
         cancel,
         python: job.python.access(),
+        reach: Reach::Everything,
     };
     let mut memory = job.memory.clone();
     let started = std::time::SystemTime::now();
@@ -616,6 +617,7 @@ fn with_send<T>(job: &mut Job, f: impl FnOnce(&sending::Send<'_>, &mut Memory) -
         cancel: &job.cancel,
         iteration: None,
         python: job.python.access(),
+        reach: Reach::Everything,
     };
     f(&send, &mut job.memory)
 }
@@ -664,6 +666,7 @@ pub fn write_code(job: &Job, options: snippet::Options) -> Result<String, String
     let context = Context {
         collection,
         folders: &folders,
+        reach: butter_core::prepare::Reach::Everything,
     };
     snippet::write(&job.request, context, &vars, options)
         .map_err(|err| capitalized(&err.to_string()))

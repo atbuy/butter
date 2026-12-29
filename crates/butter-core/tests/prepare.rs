@@ -31,6 +31,7 @@ fn prepare_named(
     let context = Context {
         collection: &collection,
         folders: &folders,
+        reach: butter_core::prepare::Reach::Everything,
     };
     prepare(&entry.request, context, &vars)
 }

@@ -44,6 +44,8 @@ pub enum PrepareError {
     /// A file the body refers to can't be read. `path` is as the request
     /// wrote it, relative to the collection folder unless absolute.
     File { path: PathBuf, source: io::Error },
+    /// The body refers to a file out of reach (see [`Reach`]).
+    OutOfReach(PathBuf),
     /// The GraphQL variables are not valid JSON.
     GraphQlVariables(serde_json::Error),
     /// The auth method isn't supported yet.
@@ -66,6 +68,11 @@ impl fmt::Display for PrepareError {
                 };
                 write!(f, "can't read the body file `{}`: {reason}", path.display())
             }
+            PrepareError::OutOfReach(path) => write!(
+                f,
+                "agents can't send the file `{}`: only files inside the collection, and not hidden ones",
+                path.display()
+            ),
             PrepareError::GraphQlVariables(err) => {
                 write!(f, "the GraphQL variables are not valid JSON: {err}")
             }
@@ -93,6 +100,58 @@ impl std::error::Error for PrepareError {
 pub struct Context<'a> {
     pub collection: &'a Collection,
     pub folders: &'a [&'a Folder],
+    pub reach: Reach,
+}
+
+/// What sending a request may use on this computer besides the collection,
+/// its secrets and what the caller gives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// Whatever the user could use: they chose the request.
+    #[default]
+    Everything,
+    /// The collection's own files, for a request an AI agent chose. The
+    /// shell's variables, files elsewhere or hidden, and AWS profiles are
+    /// out of reach, no Python script runs, and scripts can't save to the
+    /// environment's file.
+    Collection {
+        /// Whether `.env` can be used, its values hidden like secrets.
+        dotenv: bool,
+    },
+}
+
+impl Reach {
+    pub fn is_confined(self) -> bool {
+        self != Self::Everything
+    }
+
+    /// Takes the shell's variables away from `vars` when they are out of
+    /// reach.
+    pub(crate) fn confine(self, vars: &mut Variables, root: &Path) {
+        if let Self::Collection { dotenv } = self {
+            let values = if dotenv {
+                crate::vars::dotenv(root).into_iter().collect()
+            } else {
+                std::collections::HashMap::new()
+            };
+            vars.set_secret_process_env(values);
+        }
+    }
+
+    /// Whether the file at `full`, which exists, can be read. Links are
+    /// followed: what counts is where the file really is.
+    fn has(self, root: &Path, full: &Path) -> io::Result<bool> {
+        if !self.is_confined() {
+            return Ok(true);
+        }
+        let (root, full) = (root.canonicalize()?, full.canonicalize()?);
+        Ok(full.strip_prefix(&root).is_ok_and(|inside| {
+            // `.env`, `.butter`, `.git` and the like.
+            !inside
+                .components()
+                .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
+        }))
+    }
 }
 
 /// Prepares a request for sending.
@@ -148,6 +207,7 @@ fn prepare_with(
 ) -> Result<Prepared, PrepareError> {
     let mut out = Filler {
         vars,
+        reach: context.reach,
         place: "the URL".to_owned(),
         issues: Vec::new(),
         secrets: Vec::new(),
@@ -386,6 +446,7 @@ fn join_places(places: &[String]) -> String {
 /// Fills placeholders, gathering issues and secrets across the whole request.
 struct Filler<'a> {
     vars: &'a Variables,
+    reach: Reach,
     /// The part being filled, for the issues met there.
     place: String,
     issues: Vec<(Issue, Vec<String>)>,
@@ -613,7 +674,12 @@ fn read_body_file(
     } else {
         root.join(&written)
     };
-    match fs::read(&full) {
+    let read = match out.reach.has(root, &full) {
+        Ok(true) => fs::read(&full),
+        Ok(false) => return Err(PrepareError::OutOfReach(written)),
+        Err(err) => Err(err),
+    };
+    match read {
         Ok(bytes) => Ok((full, bytes)),
         Err(source) => Err(PrepareError::File {
             path: written,
@@ -708,6 +774,10 @@ fn apply_auth(
                     secret_access_key: out.fill(secret_access_key),
                     session_token: out.fill(session_token),
                 }
+            } else if out.reach.is_confined() {
+                return Err(PrepareError::Auth(
+                    "agents can't use the AWS profiles on this computer".to_owned(),
+                ));
             } else {
                 let credentials = aws::profile(profile_name.trim()).map_err(PrepareError::Auth)?;
                 // Values read from a file are secret wherever they show.

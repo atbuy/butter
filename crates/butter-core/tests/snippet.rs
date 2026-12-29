@@ -39,6 +39,7 @@ fn write(path: &str, request: Option<Request>, options: Options) -> String {
     let context = Context {
         collection: &collection,
         folders: &folders,
+        reach: butter_core::prepare::Reach::Everything,
     };
     snippet::write(&request, context, &vars, options).unwrap()
 }

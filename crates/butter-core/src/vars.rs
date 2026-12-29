@@ -222,6 +222,8 @@ pub struct Variables {
     /// Lowest priority first.
     layers: Vec<Layer>,
     process_env: HashMap<String, String>,
+    /// Whether the values of `process_env` are hidden like secrets.
+    process_env_is_secret: bool,
     /// Secrets are left as their `{{name}}` placeholders.
     keep_secrets: bool,
 }
@@ -266,6 +268,23 @@ impl Variables {
     /// Sets the values `{{process.env.NAME}}` reads.
     pub fn set_process_env(&mut self, values: HashMap<String, String>) {
         self.process_env = values;
+    }
+
+    /// Sets the values `{{process.env.NAME}}` reads, and hides them like
+    /// secrets.
+    pub fn set_secret_process_env(&mut self, values: HashMap<String, String>) {
+        self.process_env = values;
+        self.process_env_is_secret = true;
+    }
+
+    /// The values of the process environment that are hidden like secrets.
+    /// Ones too short to be a secret are left out: hiding every `1` would
+    /// spoil what is shown.
+    pub fn secret_process_env(&self) -> impl Iterator<Item = &str> {
+        self.process_env
+            .values()
+            .filter(|value| self.process_env_is_secret && value.len() >= 4)
+            .map(String::as_str)
     }
 
     /// The value `{{process.env.NAME}}` reads.
@@ -320,11 +339,19 @@ impl Variables {
             return None;
         }
         if let Some(key) = name.strip_prefix(PROCESS_ENV) {
-            let value = self.process_env.get(key).cloned();
-            if value.is_none() {
+            let Some(value) = self.process_env.get(key).cloned() else {
                 note(out, Issue::Missing(name.to_owned()));
+                return None;
+            };
+            if self.process_env_is_secret {
+                if self.keep_secrets {
+                    return None;
+                }
+                if !value.is_empty() && !out.secrets.contains(&value) {
+                    out.secrets.push(value.clone());
+                }
             }
-            return value;
+            return Some(value);
         }
         let Some((value, _)) = self.get(name) else {
             if let Some(value) = crate::dynamic::generate(name) {
