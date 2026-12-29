@@ -386,9 +386,30 @@ fn an_import_into_a_folder_is_for_that_folder() {
 
 #[test]
 fn other_formats_and_conversions_keep_it() {
-    let (_dir, collection, remembered) = imported(Format::Bru);
-    assert_eq!(remembered, Remembered::OnThisComputer);
-    assert!(!Specifications::of(&collection).is_empty());
+    for format in [Format::Bru, Format::OpenCollection] {
+        let (_dir, collection, remembered) = imported(format);
+        assert_eq!(
+            remembered,
+            Remembered::InCollection("../openapi.yaml".into())
+        );
+        let marker = collection.root.join(format.marker());
+        let settings = fs::read_to_string(&marker).unwrap();
+        // As for someone who cloned it, or after another program rewrote
+        // its settings.
+        let _ = fs::remove_dir_all(collection.root.join(".butter"));
+        assert!(!settings.contains("openapi.yaml"), "{settings}");
+        let cloned = Collection::open(&collection.root).unwrap();
+        let specifications = Specifications::of(&cloned);
+        assert_eq!(specifications.problems().count(), 0);
+        for (_, entry) in cloned.requests() {
+            assert!(specifications.operation_of(entry, None).is_some());
+        }
+        // A conflict in the file is told, not taken for no specification.
+        let file = collection.root.join("spec-sync.json");
+        fs::write(file, "<<<<<<< HEAD\n").unwrap();
+        let broken = Specifications::of(&cloned);
+        assert!(broken.problems().next().unwrap().contains("resolve it"));
+    }
 
     let (_dir, collection, _) = imported(Format::Butter);
     let into = collection.root.with_file_name("converted");

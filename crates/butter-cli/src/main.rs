@@ -177,9 +177,10 @@ Examples:
 Which specification:
   The file an OpenAPI or Swagger import came from. It is the `specification`
   line of collection.butter, or of a folder.butter for the requests inside: a
-  path relative to the collection. When the file is outside the repository, or
-  the collection's files are .bru or OpenCollection ones, it is remembered on
-  this machine only. --spec gives another one. Nothing is ever fetched.
+  path relative to the collection. Collections of .bru or OpenCollection files
+  have it in spec-sync.json. When the file is outside the repository, it is
+  remembered on this machine only. --spec gives another one. Nothing is ever
+  fetched.
 
 What counts as tested:
   A documented status counts when an assertion on res.status names it with eq

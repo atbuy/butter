@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anstream::println;
 use butter_core::collection::Collection;
-use butter_core::specification::Specification;
 use butter_core::specification::sync::{Change, Changes, Difference, Entry, Kind, Place, homes};
+use butter_core::specification::{Specification, Specifications};
 use serde_json::{Value, json};
 
 use crate::report::usage_error;
@@ -47,6 +47,9 @@ fn compare(path: &Path, spec: Option<&Path>) -> Result<(Collection, Vec<Compared
             .collect(),
     };
     if homes.is_empty() {
+        if let Some(problem) = Specifications::of(&collection).problems().next() {
+            return Err(problem.to_owned());
+        }
         let above = all.iter().rfind(|(dir, _)| start.starts_with(dir));
         return Err(match above {
             Some((dir, _)) => format!(

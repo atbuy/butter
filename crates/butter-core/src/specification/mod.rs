@@ -3,9 +3,10 @@
 //!
 //! The file is named by `specification` in `collection.butter`, or in a
 //! `folder.butter` for the requests inside, as a path relative to the
-//! collection, so it is the same for everyone. Where that can't be, in a
-//! collection of other files or with a description kept elsewhere on this
-//! computer, `.butter/local.json` has it.
+//! collection, so it is the same for everyone. In collections of other files
+//! [`sync::FILE`] has it: other programs rewrite their settings files, and
+//! leave out what they don't know. A description kept elsewhere on this
+//! computer is in `.butter/local.json`.
 //!
 //! Only files on this computer are read, and nothing they refer to.
 
@@ -666,13 +667,17 @@ pub fn remember(collection: &Collection, dir: &Path, file: &Path) -> Result<Reme
         None => root.parent().map(Path::to_path_buf),
     };
     let relative = shared
-        .filter(|shared| file.starts_with(shared) && collection.format == Format::Butter)
+        .filter(|shared| file.starts_with(shared))
         .and_then(|_| relative(&root, &file));
     let mut local = LocalSettings::load(&root)?;
     let before = local.clone();
     local.set_specification(dir, None);
     let remembered = if let Some(path) = relative {
-        write_key(collection, dir, &path)?;
+        if collection.format == Format::Butter {
+            write_key(collection, dir, &path)?;
+        } else {
+            sync::set_link(&root, dir, &path)?;
+        }
         Remembered::InCollection(path)
     } else {
         local.set_specification(dir, Some(&file.to_string_lossy()));
@@ -747,21 +752,33 @@ fn write_key(collection: &Collection, dir: &Path, path: &str) -> Result<(), Stri
         .map_err(|err| format!("can't write {shown}: {err}"))
 }
 
-/// The specification named for `dir` itself, as it is written.
-fn named(collection: &Collection, local: &LocalSettings, dir: &Path) -> Option<String> {
+/// The specification named for `dir` itself, as it is written. An error
+/// says why the file that may name it can't be read.
+fn named(
+    collection: &Collection,
+    local: &LocalSettings,
+    dir: &Path,
+) -> Result<Option<String>, String> {
     if let Some(path) = local.specification(dir) {
-        return Some(path.to_owned());
+        return Ok(Some(path.to_owned()));
     }
-    if collection.format != Format::Butter {
-        return None;
-    }
+    let path = if collection.format == Format::Butter {
+        in_settings(collection, dir)
+    } else {
+        sync::link(&collection.root, dir)?
+    };
+    Ok(path
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty()))
+}
+
+fn in_settings(collection: &Collection, dir: &Path) -> Option<String> {
     let text = fs::read_to_string(settings_path(collection, dir)).ok()?;
     if !text.contains(KEY) {
         return None;
     }
     let doc: DocumentMut = text.parse().ok()?;
-    let path = doc.get(KEY)?.as_str()?.trim();
-    (!path.is_empty()).then(|| path.to_owned())
+    Some(doc.get(KEY)?.as_str()?.to_owned())
 }
 
 /// The collection's folders, itself first as an empty path.
@@ -785,7 +802,7 @@ pub fn files(collection: &Collection) -> Vec<(PathBuf, PathBuf)> {
     dirs(collection)
         .into_iter()
         .filter_map(|dir| {
-            let path = named(collection, &local, &dir)?;
+            let path = named(collection, &local, &dir).ok()??;
             let file = tidy(&collection.root.join(path));
             Some((dir, file))
         })
@@ -808,7 +825,10 @@ impl Specifications {
         let found = dirs
             .into_iter()
             .filter_map(|dir| {
-                let path = named(collection, &local, &dir)?;
+                let path = match named(collection, &local, &dir) {
+                    Ok(path) => path?,
+                    Err(why) => return Some((dir, Err(why))),
+                };
                 let read = if path.contains("://") {
                     Err(format!(
                         "the specification is an address, {path}, which Butter doesn't fetch: save it as a file"

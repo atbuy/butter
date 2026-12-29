@@ -41,7 +41,17 @@ specification = "../openapi.yaml"
 
 An import into a folder of a collection puts the line in that folder's `folder.butter`, for the requests inside. For a collection you already have, add the line yourself or import the file again: requests that are there stay as they are.
 
-The line isn't written when others wouldn't have the file, because it is outside the Git repository, or when the collection's files are `.bru` or OpenCollection ones. Butter then remembers the file on your computer only.
+Collections of `.bru` or OpenCollection files have no place for the line that other programs would leave alone, so it is in `spec-sync.json`, the [sync file](#the-sync-file):
+
+```json
+{
+  "format": 1,
+  "specification": "../openapi.yaml",
+  "operations": {}
+}
+```
+
+When others wouldn't have the file, because it is outside the Git repository, Butter remembers it on your computer only.
 
 Butter reads OpenAPI 3.0 and 3.1, and Swagger 2.0. It never fetches a specification: save one from the web as a file first. What a `$ref` points to in another file isn't checked, and a note says so.
 

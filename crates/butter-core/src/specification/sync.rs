@@ -240,11 +240,21 @@ impl Values {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Synced {
     format: u32,
+    /// The description's file, relative to the collection, where the
+    /// collection's own files have no place for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    specification: Option<String>,
     /// By name, such as `GET /orders/{id}`.
+    #[serde(default)]
     operations: BTreeMap<String, Values>,
 }
 
 impl Synced {
+    fn write(&self, path: &Path) -> Result<(), String> {
+        write_atomically(path, &self.text())
+            .map_err(|err| format!("can't write {}: {err}", path.display()))
+    }
+
     /// `None` when nothing was synced yet.
     fn read(path: &Path) -> Result<Option<Self>, String> {
         let shown = path.display();
@@ -267,6 +277,25 @@ impl Synced {
         text.push('\n');
         text
     }
+}
+
+/// The description [`FILE`] in `dir` names.
+pub(super) fn link(root: &Path, dir: &Path) -> Result<Option<String>, String> {
+    let read = Synced::read(&root.join(dir).join(FILE))?;
+    Ok(read.and_then(|synced| synced.specification))
+}
+
+/// Names the description in [`FILE`] in `dir`.
+pub(super) fn set_link(root: &Path, dir: &Path, to: &str) -> Result<(), String> {
+    let path = root.join(dir).join(FILE);
+    let before = Synced::read(&path)?;
+    let mut synced = before.clone().unwrap_or_default();
+    synced.format = FORMAT;
+    synced.specification = Some(to.to_owned());
+    if before.as_ref() == Some(&synced) {
+        return Ok(());
+    }
+    synced.write(&path)
 }
 
 fn key_of(name: &str) -> String {
@@ -379,9 +408,8 @@ impl Changes {
         specification: &Specification,
     ) -> Result<Self, String> {
         let file = collection.root.join(dir).join(FILE);
-        let read = Synced::read(&file)?;
-        let first = read.is_none();
-        let synced = read.unwrap_or_default();
+        let synced = Synced::read(&file)?.unwrap_or_default();
+        let first = synced.operations.is_empty();
         let import = openapi::read(&specification.root, specification.source)
             .map_err(|err| err.to_string())?;
         let given: HashMap<String, &Request> =
@@ -656,8 +684,7 @@ impl Changes {
         let file = collection.root.join(&self.dir).join(FILE);
         if synced != self.synced {
             backup.file(&file)?;
-            write_atomically(&file, &synced.text())
-                .map_err(|err| format!("can't write {}: {err}", file.display()))?;
+            synced.write(&file)?;
         }
         Ok(done)
     }
@@ -739,8 +766,7 @@ pub(super) fn seed(root: &Path, dir: &Path, file: &Path) -> Result<(), String> {
         return Ok(());
     }
     let path = root.join(dir).join(FILE);
-    write_atomically(&path, &synced.text())
-        .map_err(|err| format!("can't write {}: {err}", path.display()))
+    synced.write(&path)
 }
 
 /// `{{baseUrl}}/orders/:id` as a description writes it: `/orders/{id}`.
