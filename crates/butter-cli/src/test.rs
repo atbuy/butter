@@ -13,6 +13,7 @@ use butter_core::script::Limits;
 use butter_core::sending::{Memory, Report};
 use butter_core::vars::mask_secrets;
 
+use crate::confirm;
 use crate::report::{self, Reporter};
 use crate::run::{self, Plan, Ran, RanResult, Summary};
 use crate::{Outcome, ReportFormat, ReporterArg, TestArgs};
@@ -151,6 +152,10 @@ pub async fn test(args: TestArgs) -> Outcome {
         Ok(client) => client,
         Err(message) => return usage(&message),
     };
+    let items = runner::requests(&plan.collection, &plan.start, settings.only.as_deref());
+    if let Err(message) = confirm::before_sending(&plan, &args.send, &items, settings.rounds()) {
+        return usage(&message);
+    }
     let options = run::send_options(&args.send);
     let python = match run::PythonGate::new(&plan, &args.send) {
         Ok(python) => python,
@@ -158,7 +163,6 @@ pub async fn test(args: TestArgs) -> Outcome {
     };
 
     let collection = &plan.collection;
-    let items = runner::requests(collection, &plan.start, settings.only.as_deref());
     let names: Vec<&str> = items.iter().map(|(_, e)| e.request.name.as_str()).collect();
     let rounds = round_labels(&settings);
     let pretty = reporters.iter().any(|r| r.format == ReportFormat::Pretty);

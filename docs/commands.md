@@ -30,6 +30,10 @@ Set a variable, overriding every other value (repeatable). NAME alone takes the 
 
 Set the variables in this file, one `NAME=VALUE` a line (repeatable).
 
+### `run --yes`
+
+Send without asking, even with an environment that asks first.
+
 ### `run --timeout <TIME>`
 
 Give up on a request after this long, such as 30s or 500ms.
@@ -146,6 +150,10 @@ JavaScript scripts run around each request, in a sandbox with no file, network o
 
 Scripts are the `<name>.pre.js`, `.post.js` and `.test.js` files beside a `.butter` file (`collection.*` and `folder.*` for those), or the script and tests blocks of a `.bru` file. Console output is shown under the request. Values scripts and post-response variables set carry over to the next requests of the run; an environment value set with `{ persist: true }` is saved to the environment's file. Scripts can also stop the run or choose the request that runs next. Python scripts, the `.pre.py`, `.post.py` and `.test.py` files beside a `.butter` file, run after the JavaScript ones of the same place, with the same API and the same 10 seconds, but not sandboxed: they run only once allowed. Butter asks at a terminal and keeps the answer for the collection; `--allow-python` runs them without asking. `--python` (or `BUTTER_PYTHON`) picks the Python: butter (an environment Butter makes for scripts, the default), project (the collection's `.venv`), system, `pyenv[:VERSION]`, `conda:ENV` or a path.
 
+### `run`: asking before sending
+
+An environment set in Butter's app to confirm before sending asks here too, once for the whole run. With no terminal to ask in, nothing is sent unless `--yes` is given. `--print` never asks, as it sends nothing.
+
 ### `run`: dynamic values
 
 `{{$uuid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$randomEmail}}` and others are made new wherever they appear, each send. A variable with the same name is used instead. `--timeline` and JSON output list the values each request was sent with.
@@ -188,7 +196,7 @@ Requests go through the proxy set for the collection in Butter's app, or else th
 |------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | 0    | every request passed: its assertions and tests when it has any, otherwise a 1xx, 2xx or 3xx response                                                          |
 | 1    | a request failed an assertion or test, got a 4xx or 5xx response with no assertions or tests to check it, could not be prepared, or one of its scripts failed |
-| 2    | wrong usage, or the collection or environment can't be used                                                                                                   |
+| 2    | wrong usage, the collection or environment can't be used, or sending or Python scripts weren't allowed                                                        |
 | 3    | a request got no response: DNS, connection, TLS or timeout                                                                                                    |
 
 ## butter test
@@ -214,6 +222,10 @@ Set a variable, overriding every other value (repeatable). NAME alone takes the 
 ### `test --env-file <FILE>`
 
 Set the variables in this file, one `NAME=VALUE` a line (repeatable).
+
+### `test --yes`
+
+Send without asking, even with an environment that asks first.
 
 ### `test --timeout <TIME>`
 
@@ -357,18 +369,22 @@ Secret values are hidden in every report.
 
 There is no keyring in CI, so give secret values with `--env-var` NAME, which sets the variable NAME to the value of the environment variable of the same name and keeps it out of the command line, or with `--env-file` FILE, a `.env` file of `NAME=VALUE` lines. These values win over every other and are hidden in all output when the environment marks the variable secret.
 
+### `test`: asking before sending
+
+An environment set in Butter's app to confirm before sending asks here too, once for the whole run. With no terminal to ask in, nothing is sent unless `--yes` is given. The setting stays on this machine, so CI never asks.
+
 ### `test`: Python scripts
 
 Python scripts aren't sandboxed, so they run only once allowed: Butter asks at a terminal and keeps the answer for the collection, and in CI `--allow-python` runs them. `--python` (or `BUTTER_PYTHON`) picks the Python: butter (an environment Butter makes for scripts, the default), project (the collection's `.venv`), system, `pyenv[:VERSION]`, `conda:ENV` or a path.
 
 ### `test`: exit codes
 
-| Code | Meaning                                                                                                                                                                                         |
-|------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 0    | every request passed: its assertions and tests when it has any, otherwise a 1xx, 2xx or 3xx response                                                                                            |
-| 1    | a request failed an assertion or test, got a 4xx or 5xx response with no assertions or tests to check it, could not be prepared, or one of its scripts failed                                   |
-| 2    | wrong usage, a broken request file, no request matched the filters, the collection, environment or data file can't be used, a report can't be written, or Python scripts weren't allowed to run |
-| 3    | a request got no response: DNS, connection, TLS or timeout                                                                                                                                      |
+| Code | Meaning                                                                                                                                                                                             |
+|------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 0    | every request passed: its assertions and tests when it has any, otherwise a 1xx, 2xx or 3xx response                                                                                                |
+| 1    | a request failed an assertion or test, got a 4xx or 5xx response with no assertions or tests to check it, could not be prepared, or one of its scripts failed                                       |
+| 2    | wrong usage, a broken request file, no request matched the filters, the collection, environment or data file can't be used, a report can't be written, or sending or Python scripts weren't allowed |
+| 3    | a request got no response: DNS, connection, TLS or timeout                                                                                                                                          |
 
 ## butter new
 

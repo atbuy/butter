@@ -48,6 +48,16 @@ vars = [
 ]
 ```
 
+## Confirming before a request is sent
+
+For an environment you don't want to send to by accident, such as production, turn on **Confirm before sending** in the environment editor (`Ctrl+Shift+E`). The app then asks before it sends a request with that environment, and so do `butter run` and `butter test`, once for the whole run:
+
+```text
+Send POST https://staging.shop.example/orders with Staging? [y/N]
+```
+
+With no terminal to ask in, such as in a script, the commands send nothing and exit with code 2. Pass `--yes` to send without being asked. The setting is kept on your machine and isn't committed, so it doesn't affect CI or your teammates.
+
 ## Names
 
 A name can have letters, digits, `_`, `-`, `.` and `$`. Capital letters matter: `{{baseUrl}}` and `{{baseurl}}` are different variables.

@@ -122,7 +122,7 @@ Tags are set on the request's Docs tab in the app, or in its file: `tags = ["smo
 |------|-------------------------------------------------------------------------------------------------------------|
 | 0    | Every request passed.                                                                                       |
 | 1    | A request failed a check, got a 4xx or 5xx response with no checks to expect it, or a script failed.        |
-| 2    | Wrong usage, a broken request file, no request matched the filters, a file that can't be read or written, or Python scripts that weren't allowed to run. |
+| 2    | Wrong usage, a broken request file, no request matched the filters, a file that can't be read or written, or sending or Python scripts that weren't allowed. |
 | 3    | A request got no response: DNS, connection, TLS or timeout.                                                 |
 
 ## GitHub Actions

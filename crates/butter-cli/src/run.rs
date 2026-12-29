@@ -1,7 +1,6 @@
 //! `butter run`: sending a request, or every request in a folder.
 
 use std::fs;
-use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -21,6 +20,7 @@ use butter_core::sending::{Memory, PythonAccess};
 use butter_core::snippet;
 use butter_core::vars::{Layer, Source, Variables};
 
+use crate::confirm;
 use crate::report::{self, Reporter};
 use crate::{Outcome, RunArgs, SendArgs};
 
@@ -90,6 +90,11 @@ pub async fn run(args: RunArgs) -> Outcome {
             return Outcome::Usage;
         }
     };
+    let items = plan.items();
+    if let Err(message) = confirm::before_sending(&plan, &args.send, &items, 1) {
+        report::usage_error(&message);
+        return Outcome::Usage;
+    }
     let options = send_options(&args.send);
     let python = match PythonGate::new(&plan, &args.send) {
         Ok(python) => python,
@@ -100,7 +105,6 @@ pub async fn run(args: RunArgs) -> Outcome {
     };
 
     let collection = &plan.collection;
-    let items = plan.items();
     let mut reporter = Reporter::new(
         args.output,
         args.quiet,
@@ -519,8 +523,7 @@ impl PythonGate {
             Some(false) => return Ok(Self::Refused),
             None => {}
         }
-        let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-        if !terminal {
+        if !confirm::at_terminal() {
             return Err(format!(
                 "the collection `{}` has Python scripts, and running them hasn't been allowed on this machine: \
                  pass --allow-python to run them (they aren't sandboxed)",
@@ -551,18 +554,8 @@ impl PythonGate {
 
 /// Asks at the terminal whether to run a collection's Python scripts.
 fn ask_python(collection: &str) -> bool {
-    use std::io::Write as _;
-    let mut err = std::io::stderr().lock();
-    let _ = write!(
-        err,
+    confirm::ask(&format!(
         "The collection `{collection}` has Python scripts. They aren't sandboxed: they can do \
-         anything you can on this machine.\nRun them? Butter keeps the answer for this collection. [y/N] "
-    );
-    let _ = err.flush();
-    drop(err);
-    let mut answer = String::new();
-    if std::io::stdin().read_line(&mut answer).is_err() {
-        return false;
-    }
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+         anything you can on this machine.\nRun them? Butter keeps the answer for this collection."
+    ))
 }

@@ -399,3 +399,88 @@ fn without_an_environment_the_ones_that_set_the_variable_are_named() {
     assert!(out.contains("--env NAME chooses an environment"), "{out}");
     assert!(!out.contains("is not a full URL"), "{out}");
 }
+
+/// Marks environments as asking before a request is sent with them, as the
+/// app does.
+fn ask_before_sending(dir: &Path, environments: &[&str]) {
+    fs::create_dir_all(dir.join(".butter")).unwrap();
+    let settings = serde_json::json!({ "confirmBeforeSending": environments });
+    fs::write(dir.join(".butter/local.json"), settings.to_string()).unwrap();
+}
+
+/// A port that is listened on, and whether anything has connected to it.
+fn silent_server() -> (String, impl Fn() -> bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    (base, move || listener.accept().is_ok())
+}
+
+#[test]
+fn an_environment_that_asks_first_sends_nothing_when_no_one_can_answer() {
+    let (base, reached) = silent_server();
+    let dir = collection(&base);
+    ask_before_sending(dir.path(), &["Local"]);
+    for command in ["run", "test"] {
+        let output = butter(
+            dir.path(),
+            &[command, ".", "--env", "local", "--timeout", "2s"],
+        );
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{command}: {err}");
+        assert_eq!(stdout(&output), "", "{command}");
+        assert!(
+            err.contains("the environment `local` asks before sending"),
+            "{command}: {err}"
+        );
+        assert!(err.contains("--yes"), "{command}: {err}");
+    }
+    assert!(!reached());
+}
+
+#[test]
+fn yes_sends_without_asking_and_other_environments_never_ask() {
+    let base = server();
+    let dir = collection(&base);
+    let send = |more: &[&str]| {
+        let mut args = vec!["run", "1-login.bru", "--env", "local"];
+        args.extend(more);
+        butter(dir.path(), &args)
+    };
+    ask_before_sending(dir.path(), &["local"]);
+    let output = send(&["--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    ask_before_sending(dir.path(), &["production"]);
+    let output = send(&[]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
+fn printing_a_request_never_asks() {
+    let dir = collection("http://localhost:1");
+    ask_before_sending(dir.path(), &["local"]);
+    let output = butter(
+        dir.path(),
+        &["run", "1-login.bru", "--env", "local", "--print", "curl"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).contains("/login"));
+}
+
+#[test]
+fn settings_that_cant_be_read_count_as_asking() {
+    let (base, reached) = silent_server();
+    let dir = collection(&base);
+    fs::create_dir_all(dir.path().join(".butter")).unwrap();
+    fs::write(dir.path().join(".butter/local.json"), "{ not json").unwrap();
+    let output = butter(
+        dir.path(),
+        &["run", "1-login.bru", "--env", "local", "--timeout", "2s"],
+    );
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(2), "{err}");
+    assert!(err.contains("can't tell whether"), "{err}");
+    assert!(err.contains("--yes"), "{err}");
+    assert!(!reached());
+}

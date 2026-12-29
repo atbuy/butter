@@ -1,6 +1,7 @@
 //! The `butter` command.
 
 mod check_secrets;
+mod confirm;
 mod convert;
 mod export;
 mod html;
@@ -541,6 +542,12 @@ Secrets in CI:
   --env-file FILE, a .env file of NAME=VALUE lines. These values win over every other and are hidden in all output
   when the environment marks the variable secret.
 
+Asking before sending:
+  An environment set in Butter's app to confirm before sending asks here
+  too, once for the whole run. With no terminal to ask in, nothing is sent
+  unless --yes is given. The setting stays on this machine, so CI never
+  asks.
+
 Python scripts:
   Python scripts aren't sandboxed, so they run only once allowed: Butter
   asks at a terminal and keeps the answer for the collection, and in CI
@@ -556,7 +563,7 @@ Exit codes:
      one of its scripts failed
   2  wrong usage, a broken request file, no request matched the filters,
      the collection, environment or data file can't be used, a report
-     can't be written, or Python scripts weren't allowed to run
+     can't be written, or sending or Python scripts weren't allowed
   3  a request got no response: DNS, connection, TLS or timeout";
 
 const RUN_EXAMPLES: &str = "\
@@ -601,6 +608,11 @@ Scripts and tests:
   picks the Python: butter (an environment Butter makes for scripts, the
   default), project (the collection's .venv), system, pyenv[:VERSION],
   conda:ENV or a path.
+
+Asking before sending:
+  An environment set in Butter's app to confirm before sending asks here
+  too, once for the whole run. With no terminal to ask in, nothing is sent
+  unless --yes is given. --print never asks, as it sends nothing.
 
 Dynamic values:
   {{$uuid}}, {{$timestamp}}, {{$isoTimestamp}}, {{$randomInt}},
@@ -654,7 +666,8 @@ Exit codes:
   1  a request failed an assertion or test, got a 4xx or 5xx response
      with no assertions or tests to check it, could not be prepared, or
      one of its scripts failed
-  2  wrong usage, or the collection or environment can't be used
+  2  wrong usage, the collection or environment can't be used, or sending
+     or Python scripts weren't allowed
   3  a request got no response: DNS, connection, TLS or timeout";
 
 #[derive(Debug, Args)]
@@ -736,6 +749,10 @@ struct SendArgs {
     /// Set the variables in this file, one NAME=VALUE a line (repeatable)
     #[arg(long = "env-file", value_name = "FILE")]
     env_files: Vec<PathBuf>,
+
+    /// Send without asking, even with an environment that asks first
+    #[arg(long)]
+    yes: bool,
 
     /// Give up on a request after this long, such as 30s or 500ms
     #[arg(long, value_name = "TIME", value_parser = parse_duration)]
