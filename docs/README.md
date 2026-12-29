@@ -9,6 +9,7 @@
 
 - [Scripts and tests](scripts.md): check responses without code, write scripts in JavaScript or Python, and run a whole collection
 - [Run tests in CI](ci.md): get the `butter` command, pass it secrets and publish reports
+- [AI agents](agents.md): let Claude Code, opencode or Codex send requests and write tests, as far as you allow
 - [Git and secrets](git.md): review and commit changes, resolve conflicts, and keep secrets out of files
 - [Import, export and convert](import-export.md): bring in OpenAPI descriptions, cURL commands and collections, and take yours elsewhere
 - [Themes, shortcuts and history](customize.md): change colors and keys, and look back at what you sent

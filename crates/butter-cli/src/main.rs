@@ -7,6 +7,7 @@ mod export;
 mod html;
 mod import;
 mod junit;
+mod mcp;
 #[cfg(test)]
 mod reference;
 mod report;
@@ -66,6 +67,10 @@ enum Command {
     /// Look for secrets in what a commit would take, or in a collection's files
     #[command(after_long_help = CHECK_SECRETS_EXAMPLES)]
     CheckSecrets(CheckSecretsArgs),
+
+    /// Let AI agents use Butter, as far as you allow in the app
+    #[command(after_long_help = MCP_EXAMPLES)]
+    Mcp(McpArgs),
 
     /// Print a shell completion script
     #[command(after_long_help = COMPLETIONS_EXAMPLES)]
@@ -133,6 +138,69 @@ struct CheckSecretsArgs {
     /// Output format
     #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
     output: Format,
+}
+
+const MCP_EXAMPLES: &str = "\
+Examples:
+  butter mcp setup
+  butter mcp setup claude-code
+  butter mcp setup codex --remove
+
+What it does:
+  Without setup, this is the server an agent starts and talks to over
+  standard input and output (the Model Context Protocol). You don't run it
+  yourself. It uses the collection in the folder it is started in, or in one
+  below it.
+
+What agents may do:
+  Nothing until you turn AI agents on in the app's settings. Then, for each
+  collection, its Agents settings say which environments they may send with,
+  to which hosts, and what they may change. No command changes that.
+
+Exit codes:
+  0  the agent went away, or setup is done
+  2  AI agents are turned off, or an agent's settings can't be changed";
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+struct McpArgs {
+    #[command(subcommand)]
+    command: Option<McpCommand>,
+
+    /// Look for collections in this folder
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    dir: PathBuf,
+}
+
+#[derive(Debug, Subcommand)]
+enum McpCommand {
+    /// Add Butter to an agent's settings, showing the change first
+    Setup(SetupArgs),
+}
+
+#[derive(Debug, Args)]
+struct SetupArgs {
+    /// The agent to add Butter to [default: each one found, asking first]
+    #[arg(value_enum, value_name = "AGENT", hide_default_value = true)]
+    agent: Option<Agent>,
+
+    /// Remove Butter from the agent's settings
+    #[arg(long, requires = "agent")]
+    remove: bool,
+
+    /// Make the change without asking
+    #[arg(long, requires = "agent")]
+    yes: bool,
+}
+
+/// An AI agent `butter mcp setup` knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Agent {
+    #[value(alias = "claude")]
+    ClaudeCode,
+    #[value(name = "opencode")]
+    OpenCode,
+    Codex,
 }
 
 const NEW_EXAMPLES: &str = "\
@@ -1193,6 +1261,10 @@ fn main() -> ExitCode {
         Command::Convert(args) => convert::convert(&args),
         Command::Export(args) => export::export(&args),
         Command::CheckSecrets(args) => check_secrets::check(&args),
+        Command::Mcp(args) => match &args.command {
+            Some(McpCommand::Setup(setup)) => mcp::setup::setup(setup),
+            None => mcp::serve(&args.dir),
+        },
         Command::Man { command } => man(command.as_deref()),
     };
     ExitCode::from(outcome as u8)

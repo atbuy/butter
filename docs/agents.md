@@ -1,0 +1,85 @@
+# AI agents
+
+Butter lets AI agents such as Claude Code, opencode and Codex read your requests, send them and write their tests. You choose which environments they may send with, to which hosts, and what they may change. It is all off until you turn it on.
+
+## Turning it on
+
+1. In Settings (`Ctrl+,`), choose **Agents** and switch on **AI agents**.
+2. Next to your agent, choose **Connect…**. Butter shows the lines it adds to the agent's own settings before it writes them. From a terminal, `butter mcp setup` does the same.
+3. Choose **Permissions for** your collection, and allow an environment.
+4. Start the agent again, in the collection's folder or one above it.
+
+The agent starts the [`butter mcp`](commands.md#butter-mcp) command, so `butter` has to be on your `PATH`. The app doesn't have to be open. Any other agent that speaks the Model Context Protocol can use Butter too: give it the command `butter mcp`.
+
+Then ask for what you want, such as:
+
+> Write tests for the requests in `orders/`, following `openapi.yaml`. Use the local environment.
+
+## What agents may do
+
+The permissions are in the collection's settings, under **Agents**. They are kept on your computer, not in the collection, and only the app changes them. What you turn off stops at once.
+
+### Environments
+
+| Choice    | What agents may send                 |
+|-----------|--------------------------------------|
+| **Off**   | Nothing. This is where each one starts. |
+| **Read**  | `GET`, `HEAD` and `OPTIONS` requests |
+| **Allow** | Every request                        |
+
+Turning an environment on fills in the hosts its requests go to at that moment. Agents can send to those hosts only, whatever an edited request, a script or a redirect says. Add or remove hosts as you need: `api.example.com` covers the usual ports, `localhost:8080` one port, and `*.example.com` every subdomain.
+
+An environment [protected with a password](variables.md#protecting-an-environment-with-a-password) is never open to agents. That is the best place for production.
+
+### File changes
+
+| Choice         | What agents may change through Butter                   |
+|----------------|---------------------------------------------------------|
+| **None**       | Nothing                                                 |
+| **Tests only** | Assertions and JavaScript tests. This is the default.   |
+| **Everything** | For now, the same as **Tests only**                     |
+
+An agent can't write over a test that changed since it read it. Assertions you switched off are kept.
+
+### What stays hidden
+
+Butter fills in secrets when it sends a request, and hides their values in everything the agent gets back: bodies, headers, errors, test results and logs. Passwords, cookies, `Authorization` headers and common kinds of tokens are hidden too. Add the names of other headers and fields under **Also hide**.
+
+Values from the collection's `.env` file aren't used unless you allow it, and the variables of your shell never are.
+
+### Proxy and certificates
+
+Agents' requests use the proxy and certificates you approved. When the collection's settings change, **Use for agents** approves the new ones. A server's certificate is always checked.
+
+### Python scripts
+
+Python scripts aren't sandboxed, so they never run for agents, even when you allowed them for yourself. JavaScript ones do.
+
+## The tools
+
+| Tool                | What it does                                                      |
+|---------------------|-------------------------------------------------------------------|
+| `list_requests`     | Lists the requests, and what tests each has                       |
+| `get_request`       | Reads one request                                                 |
+| `list_environments` | Lists the environments the agent may use, with secrets by name    |
+| `send_request`      | Sends one request, and says where it really went                  |
+| `run_tests`         | Runs a folder or the whole collection                             |
+| `test_guide`        | Tells the agent how to write good tests                           |
+| `set_tests`         | Replaces a request's assertions or JavaScript tests               |
+
+Every answer to a send names the environment and the final address. Values that requests keep, such as the token of a login, last until the agent quits, for each environment apart. A run stops after about 25 seconds, before agents stop waiting, and the agent goes on from there.
+
+## Good tests
+
+A test written from a response only says that nothing changed, bugs included. Give the agent your API's specification, or point it to the code. Butter tells agents to report a difference between the two rather than write a test that accepts it, and to mark tests written only from a response as unconfirmed. They are still an agent's tests: read them before you commit.
+
+## What this doesn't protect against
+
+> [!WARNING]
+> These permissions prevent accidents. They aren't a wall around the agent.
+
+They hold for what goes through Butter. An agent that can run commands runs them as you: it could use `curl`, or read the secrets of an unprotected environment from your keyring. A JavaScript test could also change a secret's letters around and print it, which Butter can't recognize.
+
+- Protect production with a password, and use test accounts everywhere else.
+- Look at what your agent lets commands do. Claude Code has a [sandbox](https://code.claude.com/docs/en/sandboxing) that is off until you turn it on, and Codex keeps commands off the network unless you allow it. opencode has [rules for commands](https://opencode.ai/docs/permissions/) and allows them all to begin with. Butter runs outside such limits, so it can be the one way out that you approved.
+- Where a mistake would really hurt, make the server refuse it: an account that can only read, or a network the agent's computer isn't on.

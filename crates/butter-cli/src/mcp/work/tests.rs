@@ -1,0 +1,698 @@
+//! The tools, against a server on this computer.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::TcpListener;
+
+use butter_core::agent::Rule;
+use serde_json::json;
+
+use super::*;
+
+/// A server that keeps what it was asked. `/login` gives a token, `/me`
+/// wants it, `/slow` takes a while, `/away` leads to another host.
+fn server() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let asked = Arc::<Mutex<Vec<String>>>::default();
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let path = head.split(' ').nth(1).unwrap_or("/").to_owned();
+            let auth = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Authorization: "))
+                .unwrap_or_default();
+            let (status, more, text) = match path.as_str() {
+                "/login" => (
+                    "200 OK",
+                    "Set-Cookie: sid=cookie-value-1; Path=/\r\n",
+                    r#"{"token":"token-value-1","sessionId":"session-1"}"#.to_owned(),
+                ),
+                "/me" if auth == "Bearer token-value-1" => {
+                    ("200 OK", "", r#"{"name":"Ada"}"#.to_owned())
+                }
+                "/me" => ("401 Unauthorized", "", format!(r#"{{"auth":"{auth}"}}"#)),
+                "/away" => (
+                    "302 Found",
+                    "Location: http://127.0.0.2:9/x\r\n",
+                    String::new(),
+                ),
+                "/slow" => {
+                    std::thread::sleep(Duration::from_millis(120));
+                    ("200 OK", "", "{}".to_owned())
+                }
+                "/guide" => (
+                    "201 Created",
+                    "",
+                    json!({
+                        "id": 7, "status": "open", "total": 29,
+                        "items": [{"price": 12.5, "quantity": 2}, {"price": 4, "quantity": 1}],
+                        "orders": [{"status": "open"}],
+                    })
+                    .to_string(),
+                ),
+                "/big" => ("200 OK", "", "x".repeat(50_000)),
+                _ => (
+                    "200 OK",
+                    "",
+                    format!(
+                        r#"{{"auth":"{auth}","sent":{:?}}}"#,
+                        String::from_utf8_lossy(&body)
+                    ),
+                ),
+            };
+            log.lock()
+                .unwrap()
+                .push(format!("{head}\n{}", String::from_utf8_lossy(&body)));
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\n{more}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            );
+        }
+    });
+    (host, asked)
+}
+
+struct Shop {
+    dir: tempfile::TempDir,
+    butter: Butter,
+    host: String,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Shop {
+    fn new() -> Self {
+        let (host, asked) = server();
+        let dir = tempfile::tempdir().unwrap();
+        let butter = Butter::new(
+            dir.path().join("state/agents.json"),
+            dir.path().canonicalize().unwrap(),
+        );
+        let shop = Self {
+            dir,
+            butter,
+            host,
+            asked,
+        };
+        let base = format!("http://{}", shop.host);
+        shop.write("collection.butter", "format = 1\nname = \"Shop\"\n");
+        for name in ["local", "staging"] {
+            shop.write(
+                &format!("environments/{name}.butter"),
+                &format!(
+                    "vars = [\n  {{ name = \"base\", value = \"{base}\" }},\n  {{ name = \"key\", value = \"s3cret-{name}\" }},\n]\nsecrets = [\"key\"]\n"
+                ),
+            );
+        }
+        shop.request(
+            "1-login",
+            "POST",
+            "/login",
+            "captures = [\n  { name = \"token\", from = \"res.body.token\" },\n]\n",
+        );
+        shop.request(
+            "2-me",
+            "GET",
+            "/me",
+            "headers = [\n  { name = \"Authorization\", value = \"Bearer {{token}}\" },\n]\n",
+        );
+        shop.request(
+            "3-key",
+            "GET",
+            "/echo",
+            "headers = [\n  { name = \"Authorization\", value = \"{{key}}\" },\n]\n",
+        );
+        shop.permit(|p| {
+            for name in ["local", "staging"] {
+                p.set_rule(Some(name), shop.rule(Access::Allow));
+            }
+        });
+        shop
+    }
+
+    fn rule(&self, access: Access) -> Rule {
+        Rule {
+            access,
+            hosts: vec![self.host.clone()],
+        }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("apis/shop")
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.root().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.root().join(path)).unwrap()
+    }
+
+    fn request(&self, name: &str, method: &str, path: &str, more: &str) {
+        self.write(
+            &format!("{name}.butter"),
+            &format!(
+                "name = \"{name}\"\nmethod = \"{method}\"\nurl = \"{{{{base}}}}{path}\"\n{more}"
+            ),
+        );
+    }
+
+    fn permit(&self, change: impl FnOnce(&mut Permissions)) {
+        Agents::change(&self.butter.file, |agents| {
+            agents.enabled = true;
+            let mut permissions = agents.permissions(&self.root());
+            change(&mut permissions);
+            agents.set_permissions(&self.root(), permissions);
+        })
+        .unwrap();
+    }
+
+    fn call(&self, tool: &str, arguments: Value) -> Answer {
+        let Value::Object(arguments) = arguments else {
+            panic!("arguments are an object")
+        };
+        let call = Call {
+            cancel: Arc::default(),
+            progress: Box::new(|_, _| {}),
+        };
+        self.butter.call(tool, arguments, &call)
+    }
+
+    fn send(&self, request: &str, environment: &str) -> Answer {
+        self.call(
+            "send_request",
+            json!({"request": format!("{request}.butter"), "environment": environment}),
+        )
+    }
+
+    fn version(&self, request: &str) -> String {
+        let text = self
+            .call("get_request", json!({"request": request}))
+            .unwrap();
+        text.rsplit_once("version: ").unwrap().1.to_owned()
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+fn has(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "no `{part}` in:\n{text}");
+    }
+}
+
+fn lacks(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(!text.contains(part), "`{part}` in:\n{text}");
+    }
+}
+
+#[test]
+fn nothing_works_while_agents_are_off() {
+    let shop = Shop::new();
+    Agents::change(&shop.butter.file, |agents| agents.enabled = false).unwrap();
+    for tool in tools::all() {
+        let why = shop.call(&tool.name, json!({})).unwrap_err();
+        has(&why, &["turned off", "Tell the user"]);
+    }
+    // Nor when it isn't known what is allowed.
+    fs::write(&shop.butter.file, "{").unwrap();
+    has(
+        &shop.call("list_requests", json!({})).unwrap_err(),
+        &["can't be read"],
+    );
+}
+
+#[test]
+fn every_tool_listed_is_there() {
+    let shop = Shop::new();
+    for tool in tools::all() {
+        if let Err(why) = shop.call(&tool.name, json!({})) {
+            lacks(&why, &["no tool"]);
+        }
+    }
+    has(
+        &shop.call("read_secret", json!({})).unwrap_err(),
+        &["no tool named"],
+    );
+    has(
+        &shop
+            .call("list_requests", json!({"insecure": true}))
+            .unwrap_err(),
+        &["unknown field `insecure`"],
+    );
+    assert!(tools::INSTRUCTIONS.len() < 2_000);
+}
+
+#[test]
+fn a_login_lasts_within_its_environment_only() {
+    let shop = Shop::new();
+    has(&shop.send("2-me", "local").unwrap(), &["401 Unauthorized"]);
+    let answer = shop.send("1-login", "local").unwrap();
+    has(
+        &answer,
+        &[
+            "environment  local",
+            &format!("sent to      POST http://{}/login", shop.host),
+            "200 OK",
+            "none: this request has no assertions",
+        ],
+    );
+    has(&shop.send("2-me", "local").unwrap(), &["200 OK", "Ada"]);
+    // The other one doesn't get it.
+    has(&shop.send("2-me", "staging").unwrap(), &["401"]);
+    lacks(
+        shop.asked.lock().unwrap().last().unwrap(),
+        &["token-value-1"],
+    );
+}
+
+#[test]
+fn secrets_are_sent_and_never_shown() {
+    let shop = Shop::new();
+    shop.permit(|p| p.hidden = vec!["sessionId".into()]);
+    shop.write(
+        "3-key.test.js",
+        "console.log('key ' + env.get('key'));\ntest('the key ' + env.get('key'), () => { expect(res.body.auth).to.equal('x'); });\n",
+    );
+    let mut all = shop.send("3-key", "local").unwrap();
+    has(
+        shop.asked.lock().unwrap().last().unwrap(),
+        &["s3cret-local"],
+    );
+    has(&all, &["✗ the key", "log: key"]);
+    let run = shop.call("run_tests", json!({"environment": "local"}));
+    all += &run.unwrap();
+    all += &shop.send("1-login", "local").unwrap();
+    all += &shop.call("list_environments", json!({})).unwrap();
+    all += &shop
+        .call("get_request", json!({"request": "3-key"}))
+        .unwrap();
+    has(&all, &[HIDDEN, "{{key}} = (secret)"]);
+    lacks(&all, &["s3cret", "session-1", "cookie-value-1"]);
+}
+
+#[test]
+fn a_script_that_fails_before_sending_shows_no_secret() {
+    let shop = Shop::new();
+    shop.write(
+        "3-key.pre.js",
+        "console.log(env.get('key')); throw new Error(env.get('key'));",
+    );
+    let why = shop.send("3-key", "local").unwrap_err();
+    has(&why, &["Not sent", "pre-request script failed", HIDDEN]);
+    lacks(&why, &["s3cret"]);
+}
+
+#[test]
+fn what_is_not_allowed_is_not_sent() {
+    let shop = Shop::new();
+    shop.permit(|p| {
+        p.set_rule(Some("staging"), shop.rule(Access::Read));
+        p.set_rule(Some("local"), Rule::default());
+    });
+    let why = shop.send("1-login", "local").unwrap_err();
+    has(
+        &why,
+        &["Not sent", "`local`", "Tell the user", "use: staging."],
+    );
+    has(
+        &shop.send("1-login", "staging").unwrap_err(),
+        &["Not sent", "only read", "POST"],
+    );
+    let why = shop.call("send_request", json!({"request": "2-me.butter"}));
+    has(&why.unwrap_err(), &["without an environment"]);
+    // One that isn't open to agents is only counted.
+    let environments = shop.call("list_environments", json!({})).unwrap();
+    has(
+        &environments,
+        &[
+            "staging",
+            "GET, HEAD and OPTIONS only",
+            "1 environment is not open",
+        ],
+    );
+    lacks(&environments, &["local\n"]);
+    assert_eq!(shop.asked(), 0);
+    // An edited request can't choose the server.
+    shop.request("2-me", "GET", "@127.0.0.2:9/", "");
+    has(
+        &shop.send("2-me", "staging").unwrap_err(),
+        &["Not sent", "127.0.0.2:9"],
+    );
+}
+
+#[test]
+fn an_answer_that_leads_elsewhere_says_what_was_sent() {
+    let shop = Shop::new();
+    shop.request("4-away", "GET", "/away", "");
+    let why = shop.send("4-away", "local").unwrap_err();
+    has(
+        &why,
+        &[
+            "sent to      GET",
+            "answered     302",
+            "wasn't followed",
+            "127.0.0.2:9",
+        ],
+    );
+    lacks(&why, &["Not sent"]);
+}
+
+#[test]
+fn a_run_says_what_failed_and_what_is_not_tested() {
+    let shop = Shop::new();
+    shop.request(
+        "4-wrong",
+        "GET",
+        "/x",
+        "assertions = [\n  { check = \"res.status\", expect = \"eq 201\" },\n]\n",
+    );
+    shop.write("5-broken.butter", "name = ");
+    let answer = shop
+        .call("run_tests", json!({"environment": "Local"}))
+        .unwrap();
+    has(
+        &answer,
+        &[
+            "3 of 4 passed, 1 failed",
+            "0 passed, 1 failed",
+            "Failed: 4-wrong.butter",
+            "expected 200 to equal 201",
+            "3 requests ran without any tests",
+            "Can't be read, so not run: 5-broken.butter",
+        ],
+    );
+}
+
+#[test]
+fn a_long_run_stops_in_time_and_goes_on() {
+    let mut shop = Shop::new();
+    shop.butter.run_for = Duration::from_millis(100);
+    for name in ["1-login", "2-me", "3-key"] {
+        fs::remove_file(shop.root().join(format!("{name}.butter"))).unwrap();
+    }
+    for i in 1..=3 {
+        shop.request(&format!("slow/{i}"), "GET", "/slow", "");
+    }
+    let run = |from: Value| {
+        let mut arguments = json!({"path": "slow/", "environment": "local"});
+        if !from.is_null() {
+            arguments["from"] = from;
+        }
+        shop.call("run_tests", arguments).unwrap()
+    };
+    let first = run(Value::Null);
+    has(&first, &["1 of 3 passed", "2 not run", "\"slow/2.butter\""]);
+    lacks(&first, &["cancelled"]);
+    has(
+        &run(json!("slow/2.butter")),
+        &["1 of 2", "\"slow/3.butter\""],
+    );
+    let last = run(json!("slow/3.butter"));
+    has(&last, &["1 of 1 passed"]);
+    lacks(&last, &["go on"]);
+    assert_eq!(shop.asked(), 3);
+}
+
+#[test]
+fn a_cancelled_call_sends_nothing_more() {
+    let shop = Shop::new();
+    let call = Call {
+        cancel: Arc::new(AtomicBool::new(true)),
+        progress: Box::new(|_, _| {}),
+    };
+    let Value::Object(arguments) = json!({"request": "2-me.butter", "environment": "local"}) else {
+        unreachable!()
+    };
+    let why = shop.butter.call("send_request", arguments, &call);
+    has(&why.unwrap_err(), &["cancelled"]);
+    assert_eq!(shop.asked(), 0);
+}
+
+#[test]
+fn a_large_body_is_cut_and_says_so() {
+    let shop = Shop::new();
+    shop.request("4-big", "GET", "/big", "");
+    let answer = shop.send("4-big", "local").unwrap();
+    has(&answer, &["the first 20000 characters of 50000 bytes"]);
+    assert!(answer.len() < 21_000);
+}
+
+#[test]
+fn tests_are_written_and_run() {
+    let shop = Shop::new();
+    shop.write("1-login.pre.js", "vars.set('a', 1);\n");
+    shop.write("1-login.test.py", "def test(): pass\n");
+    let before = shop.read("1-login.butter");
+    let version = shop.version("1-login.butter");
+    let answer = shop
+        .call(
+            "set_tests",
+            json!({
+                "request": "1-login.butter",
+                "version": version,
+                "assertions": [{"check": "res.status", "expect": "200"}],
+                "tests": "test('gives a token', () => { expect(res.body.token).to.be.a('string'); });",
+            }),
+        )
+        .unwrap();
+    has(&answer, &["1 assertion and JavaScript tests"]);
+    has(&shop.read("1-login.butter"), &[before.trim_end()]);
+    assert_eq!(shop.read("1-login.pre.js"), "vars.set('a', 1);\n");
+    assert_eq!(shop.read("1-login.test.py"), "def test(): pass\n");
+    let answered = shop.send("1-login", "local").unwrap();
+    has(
+        &answered,
+        &[
+            "2 passed, 0 failed",
+            "✓ gives a token",
+            "don't run for agents",
+        ],
+    );
+
+    // The version given back is the one to go on with; the first is old.
+    let next = answer.rsplit_once("version: ").unwrap().1;
+    let set = |version: &str, more: Value| {
+        let mut arguments = json!({"request": "1-login.butter", "version": version});
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        shop.call("set_tests", arguments)
+    };
+    has(
+        &set(&version, json!({"tests": ""})).unwrap_err(),
+        &["changed since you read it"],
+    );
+    // What is left out stays.
+    set(next, json!({"assertions": []})).unwrap();
+    has(&shop.read("1-login.test.js"), &["gives a token"]);
+    lacks(&shop.read("1-login.butter"), &["res.status"]);
+}
+
+#[test]
+fn a_change_to_the_test_file_alone_counts() {
+    let shop = Shop::new();
+    shop.write("2-me.test.js", "test('mine', () => {});\n");
+    let version = shop.version("2-me.butter");
+    shop.write("2-me.test.js", "test('mine, edited', () => {});\n");
+    let why = shop.call(
+        "set_tests",
+        json!({"request": "2-me.butter", "version": version, "tests": "test('x', () => {});"}),
+    );
+    has(&why.unwrap_err(), &["changed since"]);
+    has(&shop.read("2-me.test.js"), &["mine, edited"]);
+}
+
+#[test]
+fn tests_that_could_not_run_are_refused() {
+    let shop = Shop::new();
+    let before = shop.read("2-me.butter");
+    let version = shop.version("2-me.butter");
+    for (what, why) in [
+        (json!({"tests": "test('x', () => {"}), "can't be read"),
+        (json!({"tests": "const a = require('fs');"}), "require"),
+        (json!({"tests": format!("expect('{HIDDEN}')")}), "can't see"),
+        (
+            json!({"assertions": [{"check": "status", "expect": "eq 200"}]}),
+            "won't work",
+        ),
+        (
+            json!({"assertions": [{"check": "res.status", "expect": "eq"}]}),
+            "needs a value",
+        ),
+        (
+            json!({"assertions": [{"check": "res.body.a", "expect": "matches ("}]}),
+            "won't work",
+        ),
+        (json!({}), "Nothing to save"),
+    ] {
+        let mut arguments = json!({"request": "2-me.butter", "version": version});
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(what.as_object().unwrap().clone());
+        has(&shop.call("set_tests", arguments).unwrap_err(), &[why]);
+    }
+    assert_eq!(shop.read("2-me.butter"), before);
+    assert!(!shop.root().join("2-me.test.js").exists());
+    // Nor when the user lets agents change nothing.
+    shop.permit(|p| p.files = FileChanges::None);
+    let why = shop.call(
+        "set_tests",
+        json!({"request": "2-me.butter", "version": version, "tests": ""}),
+    );
+    has(&why.unwrap_err(), &["may not change", "Tell the user"]);
+}
+
+#[test]
+fn assertions_switched_off_are_kept() {
+    let shop = Shop::new();
+    shop.request(
+        "4-off",
+        "GET",
+        "/x",
+        "assertions = [\n  { check = \"res.status\", expect = \"eq 200\" },\n  { check = \"res.body.a\", expect = \"eq 1\", enabled = false },\n]\n",
+    );
+    has(
+        &shop
+            .call("get_request", json!({"request": "4-off"}))
+            .unwrap(),
+        &["res.body.a: eq 1  (switched off, and kept so)"],
+    );
+    shop.call(
+        "set_tests",
+        json!({
+            "request": "4-off.butter",
+            "version": shop.version("4-off.butter"),
+            "assertions": [{"check": "res.status", "expect": "eq 201"}],
+        }),
+    )
+    .unwrap();
+    has(
+        &shop.read("4-off.butter"),
+        &["eq 201", "res.body.a", "enabled = false"],
+    );
+}
+
+#[test]
+fn a_collection_is_found_or_asked_for() {
+    let shop = Shop::new();
+    // Found below the folder; a second one has to be named.
+    has(
+        &shop.call("list_requests", json!({})).unwrap(),
+        &["Shop, 3 requests"],
+    );
+    fs::create_dir_all(shop.dir.path().join("apis/other")).unwrap();
+    fs::write(
+        shop.dir.path().join("apis/other/collection.butter"),
+        "format = 1\nname = \"Other\"\n",
+    )
+    .unwrap();
+    has(
+        &shop.call("list_requests", json!({})).unwrap_err(),
+        &["several", "apis/other", "apis/shop"],
+    );
+    has(
+        &shop
+            .call("list_requests", json!({"collection": "apis/other"}))
+            .unwrap(),
+        &["Other, 0 requests"],
+    );
+    // What is allowed in one says nothing about the other.
+    has(
+        &shop
+            .call("list_environments", json!({"collection": "apis/other"}))
+            .unwrap(),
+        &["may not send anything"],
+    );
+}
+
+#[test]
+fn every_example_in_the_guide_works() {
+    let shop = Shop::new();
+    shop.request("4-guide", "GET", "/guide", "");
+    let table = tools::TEST_GUIDE
+        .split_once("| check | expect |")
+        .unwrap()
+        .1;
+    let assertions: Vec<Value> = table
+        .lines()
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| {
+            let cells: Vec<&str> = line.split('`').collect();
+            json!({"check": cells[1], "expect": cells[3]})
+        })
+        .collect();
+    assert_eq!(assertions.len(), 6);
+    let scripts: String = tools::TEST_GUIDE
+        .split("```js\n")
+        .skip(1)
+        .map(|block| block.split_once("```").unwrap().0)
+        .collect();
+    shop.call(
+        "set_tests",
+        json!({
+            "request": "4-guide.butter",
+            "version": shop.version("4-guide.butter"),
+            "assertions": assertions,
+            "tests": scripts,
+        }),
+    )
+    .unwrap();
+    has(
+        &shop.send("4-guide", "local").unwrap(),
+        &["8 passed, 0 failed"],
+    );
+
+    // Every operator it names is one that can be saved.
+    let operators = tools::TEST_GUIDE
+        .lines()
+        .find_map(|line| line.strip_prefix("Operators: "))
+        .unwrap();
+    let all: Vec<Value> = operators
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(|operator| {
+            let expect = match operator {
+                "between" => "between 1, 2".to_owned(),
+                _ if operator.starts_with("is") => operator.to_owned(),
+                _ => format!("{operator} 1"),
+            };
+            json!({"check": "res.body[\"any key\"]", "expect": expect})
+        })
+        .collect();
+    assert_eq!(all.len(), 28);
+    shop.call(
+        "set_tests",
+        json!({
+            "request": "4-guide.butter",
+            "version": shop.version("4-guide.butter"),
+            "assertions": all,
+        }),
+    )
+    .unwrap();
+}

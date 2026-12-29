@@ -1,0 +1,1406 @@
+//! What each tool does, and what it answers.
+//!
+//! The permissions are read again for every call. Nothing is answered that
+//! hasn't been through [`Hide`].
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::fs;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use butter_core::agent::{Access, Agents, FileChanges, Grant, HIDDEN, Hide, Permissions, Refusal};
+use butter_core::assertions;
+use butter_core::collection::{Collection, Folder, Format, RequestEntry, RequestFile};
+use butter_core::http::{Client, ErrorKind, Hop, Options, SendError, format_duration};
+use butter_core::model::{Auth, Body, Environment, KeyValue, PartValue};
+use butter_core::protect::Protection;
+use butter_core::runner::{self, Event, Ran, RanResult, Runner, Settings, Stopped, Verdict};
+use butter_core::script::{self, Limits, Script};
+use butter_core::secrets::{self, MemoryStore, SecretStore};
+use butter_core::sending::{Memory, PythonAccess};
+use butter_core::vars;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use super::tools;
+use crate::report::phase_name;
+
+/// The longest one request may take. Agents give up on a tool after a
+/// minute or so.
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// A run starts no more requests after this long.
+const RUN_FOR: Duration = Duration::from_secs(25);
+/// The most of a body shown, in characters.
+const BODY: usize = 20_000;
+/// The same, for each request that failed in a run.
+const FAILED_BODY: usize = 1_500;
+/// The most of a body looked at, in bytes.
+const BODY_READ: usize = 2 * 1024 * 1024;
+/// The most of one message shown, in characters.
+const MESSAGE: usize = 600;
+/// The most lines of a script's log shown.
+const LOGS: usize = 40;
+/// The most failures described, and requests listed.
+const FAILURES: usize = 15;
+const LISTED: usize = 400;
+/// How deep below the server's folder collections are looked for, and in
+/// how many folders.
+const DEPTH: usize = 5;
+const FOLDERS: usize = 4_000;
+
+/// One call of a tool.
+pub struct Call {
+    /// Set when the agent cancels it.
+    pub cancel: Arc<AtomicBool>,
+    /// Told how many requests of a run are done, and of how many.
+    pub progress: Box<dyn Fn(f64, f64) + Send>,
+}
+
+/// What a tool answers; an error is worded for the agent.
+type Answer = Result<String, String>;
+
+/// By collection and environment.
+type Memories = HashMap<(PathBuf, Option<String>), Arc<Mutex<Memory>>>;
+
+pub struct Butter {
+    /// Where the permissions are kept.
+    file: PathBuf,
+    /// Where collections are looked for.
+    dir: PathBuf,
+    run_for: Duration,
+    /// What scripts set, for each collection and environment apart: a token
+    /// from one environment never goes to another.
+    memories: Mutex<Memories>,
+    /// Values hidden in earlier answers, which later ones may repeat.
+    seen: Mutex<BTreeSet<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListRequests {
+    collection: Option<String>,
+    folder: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetRequest {
+    collection: Option<String>,
+    request: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListEnvironments {
+    collection: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendRequest {
+    collection: Option<String>,
+    request: String,
+    environment: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunTests {
+    collection: Option<String>,
+    path: Option<String>,
+    environment: Option<String>,
+    from: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetTests {
+    collection: Option<String>,
+    request: String,
+    version: String,
+    assertions: Option<Vec<Assertion>>,
+    tests: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assertion {
+    check: String,
+    expect: String,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn read<T: DeserializeOwned>(arguments: Map<String, Value>) -> Result<T, String> {
+    serde_json::from_value(Value::Object(arguments))
+        .map_err(|err| format!("The arguments can't be read: {err}"))
+}
+
+impl Butter {
+    pub fn new(file: PathBuf, dir: PathBuf) -> Self {
+        Self {
+            file,
+            dir,
+            run_for: RUN_FOR,
+            memories: Mutex::default(),
+            seen: Mutex::default(),
+        }
+    }
+
+    /// Does what the tool `name` is for.
+    pub fn call(&self, name: &str, arguments: Map<String, Value>, call: &Call) -> Answer {
+        let agents = Agents::for_agent(&self.file).map_err(|why| refused(&why))?;
+        match name {
+            "list_requests" => self.list_requests(&agents, &read(arguments)?),
+            "get_request" => self.get_request(&agents, &read(arguments)?),
+            "list_environments" => self.list_environments(&agents, &read(arguments)?),
+            "send_request" => self.send_request(&agents, &read(arguments)?, call),
+            "run_tests" => self.run_tests(&agents, &read(arguments)?, call),
+            "test_guide" => Ok(tools::TEST_GUIDE.to_owned()),
+            "set_tests" => self.set_tests(&agents, &read(arguments)?),
+            _ => Err(format!("There is no tool named `{name}`.")),
+        }
+    }
+
+    // ----- Finding things -----
+
+    /// The collection asked for, or the only one there is.
+    fn collection(&self, asked: Option<&str>) -> Result<Collection, String> {
+        let root = if let Some(asked) = asked {
+            let dir = fs::canonicalize(self.dir.join(asked))
+                .map_err(|_| format!("There is no folder `{asked}`."))?;
+            Collection::find_root(&dir)
+                .ok_or_else(|| format!("`{asked}` isn't a Butter collection."))?
+        } else if let Some(root) = Collection::find_root(&self.dir) {
+            root
+        } else {
+            let mut found = self.collections();
+            match found.len() {
+                0 => {
+                    return Err(format!(
+                        "There is no Butter collection in {}. Give the folder of one as `collection`.",
+                        self.dir.display()
+                    ));
+                }
+                1 => found.swap_remove(0),
+                _ => {
+                    let names: Vec<String> = found
+                        .iter()
+                        .take(20)
+                        .map(|root| slashes(root.strip_prefix(&self.dir).unwrap_or(root)))
+                        .collect();
+                    return Err(format!(
+                        "There are several collections. Give one as `collection`:\n{}",
+                        names.join("\n")
+                    ));
+                }
+            }
+        };
+        Collection::open(&root).map_err(|err| err.to_string())
+    }
+
+    /// The collections below the server's folder, nearest first.
+    fn collections(&self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut level = vec![self.dir.clone()];
+        let mut looked = 0;
+        for _ in 0..=DEPTH {
+            let mut next = Vec::new();
+            for dir in level {
+                looked += 1;
+                if looked > FOLDERS {
+                    return found;
+                }
+                if Format::of(&dir).is_some() {
+                    found.push(dir);
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                next.extend(
+                    entries
+                        .flatten()
+                        // Not links, which could go in circles.
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                        .filter(|entry| {
+                            let name = entry.file_name();
+                            let name = name.to_string_lossy();
+                            !name.starts_with('.')
+                                && !["node_modules", "target", "vendor"].contains(&&*name)
+                        })
+                        .map(|entry| entry.path()),
+                );
+            }
+            next.sort();
+            level = next;
+        }
+        found
+    }
+
+    // ----- Reading -----
+
+    fn list_requests(&self, agents: &Agents, asked: &ListRequests) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        let start = match &asked.folder {
+            Some(folder) => folder_path(&collection, folder)?,
+            None => PathBuf::new(),
+        };
+        let hide = self.hide(&agents.permissions(&collection.root).hidden);
+        let requests = runner::requests(&collection, &start, None);
+        let mut out = format!(
+            "{}, {}\n\n",
+            collection.name,
+            count(requests.len(), "request", "requests")
+        );
+        for (_, entry) in requests.iter().take(LISTED) {
+            let request = &entry.request;
+            let _ = writeln!(
+                out,
+                "{}  {} {}  \"{}\"  {}",
+                slashes(&entry.path),
+                request.method.map_or("GET", |m| m.as_str()),
+                request.url,
+                request.name,
+                checks_of(entry)
+            );
+        }
+        if requests.len() > LISTED {
+            let _ = writeln!(
+                out,
+                "… and {} more. Give a `folder` to see fewer at a time.",
+                requests.len() - LISTED
+            );
+        }
+        for problem in &collection.problems {
+            let _ = writeln!(out, "Can't be read: {problem}");
+        }
+        Ok(hide.text(out.trim_end()))
+    }
+
+    fn get_request(&self, agents: &Agents, asked: &GetRequest) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        let (folders, entry) = find(&collection, &asked.request)?;
+        let hide = self.hide(&agents.permissions(&collection.root).hidden);
+        let mut out = describe(entry, &hide);
+        let inherited = inherited(&collection, &folders);
+        if !inherited.is_empty() {
+            let _ = writeln!(out, "\nAlso applies: {}", inherited.join(", "));
+        }
+        let version = version(&collection.root.join(&entry.path))?;
+        let request = &entry.request;
+        out.push_str("\nAssertions:\n");
+        for assertion in &request.assertions {
+            let (operator, value) = assertions::split(&assertion.value);
+            let _ = writeln!(
+                out,
+                "  {}: {}{}",
+                assertion.name,
+                hide.known(&assertions::join(operator, value)),
+                if assertion.enabled {
+                    ""
+                } else {
+                    "  (switched off, and kept so)"
+                }
+            );
+        }
+        if request.assertions.is_empty() {
+            out.push_str("  none\n");
+        }
+        // As they are, apart from secrets: an agent writes them back.
+        match &request.tests {
+            Some(tests) => {
+                let _ = writeln!(out, "\nJavaScript tests:\n{}", hide.known(tests.trim_end()));
+            }
+            None => out.push_str("\nJavaScript tests:\n  none\n"),
+        }
+        if request.python.tests.is_some() {
+            out.push_str(
+                "\nIt has Python tests too, which don't run for agents and stay as they are.\n",
+            );
+        }
+        if let Some(why) = &entry.read_only {
+            let _ = writeln!(out, "\nIts tests can't be changed here: {why}");
+        }
+        let _ = write!(out, "\nversion: {version}");
+        Ok(out)
+    }
+
+    fn list_environments(&self, agents: &Agents, asked: &ListEnvironments) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        let permissions = agents.permissions(&collection.root);
+        let hide = self.hide(&permissions.hidden);
+        let allowed = allowed(&collection, &permissions);
+        let mut out = String::new();
+        for environment in &allowed {
+            let rule = permissions.rule(environment.map(|e| e.name.as_str()));
+            let access = match rule.access {
+                Access::Read => "GET, HEAD and OPTIONS only",
+                _ => "every method",
+            };
+            let hosts = if rule.hosts.is_empty() {
+                "no hosts yet, so nothing can be sent".to_owned()
+            } else {
+                rule.hosts.join(", ")
+            };
+            let name = environment.map_or("(without an environment)", |e| e.name.as_str());
+            let _ = writeln!(out, "{name}\n  allowed  {access}\n  hosts    {hosts}");
+            for variable in environment
+                .iter()
+                .flat_map(|e| &e.variables)
+                .filter(|v| v.enabled)
+            {
+                let value = if variable.secret {
+                    "(secret)".to_owned()
+                } else {
+                    hide.value_of(&variable.name, &variable.value)
+                };
+                let _ = writeln!(out, "  {{{{{}}}}} = {value}", variable.name);
+            }
+            out.push('\n');
+        }
+        if allowed.is_empty() {
+            out.push_str("You may not send anything in this collection yet. ");
+        }
+        let others = collection.environments.len() - allowed.iter().flatten().count();
+        if others > 0 {
+            let _ = write!(
+                out,
+                "{} not open to agents. ",
+                count(others, "environment is", "environments are")
+            );
+        }
+        if allowed.is_empty() || others > 0 {
+            out.push_str(
+                "The user can change this in Butter, in the collection's Agents settings.",
+            );
+        }
+        let files = match permissions.files {
+            FileChanges::None => "You may not change files.",
+            FileChanges::Tests | FileChanges::Everything => {
+                "You may change assertions and JavaScript tests."
+            }
+        };
+        Ok(format!("{}\n\n{files}", out.trim_end()))
+    }
+
+    // ----- Sending -----
+
+    fn send_request(&self, agents: &Agents, asked: &SendRequest, call: &Call) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        let (_, entry) = find(&collection, &asked.request)?;
+        let start = entry.path.clone();
+        let sent = self.run(
+            agents,
+            &collection,
+            asked.environment.as_deref(),
+            &Settings::default(),
+            &start,
+            call,
+        )?;
+        let Some((ran, _)) = sent.ran.first() else {
+            return Err("Not sent: it was cancelled.".to_owned());
+        };
+        let hide = &sent.hide;
+        let mut out = String::new();
+        let _ = writeln!(out, "environment  {}", sent.environment);
+        out.push_str(&sent_to(ran, ""));
+        match checks_line(ran) {
+            Some(line) => {
+                let _ = writeln!(out, "checks       {line}");
+            }
+            None if matches!(ran.result, RanResult::Response(_)) => {
+                out.push_str("checks       none: this request has no assertions or tests\n");
+            }
+            None => {}
+        }
+        out.push_str(&results(ran, hide, true));
+        for warning in &sent.warnings {
+            let _ = writeln!(out, "warning: {warning}");
+        }
+        if let RanResult::Response(exchange) = &ran.result {
+            let response = exchange.response();
+            out.push_str("\nheaders\n");
+            for (name, value) in &response.headers {
+                let _ = writeln!(out, "  {name}: {}", hide.value_of(name, value));
+            }
+            out.push_str(&body(
+                &response.body,
+                response.header("content-type"),
+                BODY,
+                hide,
+            ));
+        }
+        let out = hide.text(out.trim_end());
+        match &ran.result {
+            RanResult::Response(_) | RanResult::Skipped => Ok(out),
+            RanResult::NotSent(_) | RanResult::NotPrepared(_) => Err(out),
+        }
+    }
+
+    fn run_tests(&self, agents: &Agents, asked: &RunTests, call: &Call) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        let start = match asked.path.as_deref().map(str::trim) {
+            None | Some("" | "." | "./") => PathBuf::new(),
+            Some(path) => match folder_path(&collection, path) {
+                Ok(folder) => folder,
+                Err(_) => find(&collection, path)?.1.path.clone(),
+            },
+        };
+        let mut only: Vec<PathBuf> = runner::requests(&collection, &start, None)
+            .into_iter()
+            .map(|(_, entry)| entry.path.clone())
+            .collect();
+        if let Some(from) = &asked.from {
+            let from = &find(&collection, from)?.1.path;
+            let at = only
+                .iter()
+                .position(|path| path == from)
+                .ok_or_else(|| format!("`{}` isn't in this run.", slashes(from)))?;
+            only.drain(..at);
+        }
+        if only.is_empty() {
+            return Err("There are no requests there.".to_owned());
+        }
+        let settings = Settings {
+            only: Some(only.clone()),
+            ..Settings::default()
+        };
+        let sent = self.run(
+            agents,
+            &collection,
+            asked.environment.as_deref(),
+            &settings,
+            &start,
+            call,
+        )?;
+        let mut out = summary(&sent, only.len());
+        let broken: Vec<_> = collection
+            .problems
+            .iter()
+            .filter(|problem| problem.path.starts_with(&start))
+            .collect();
+        for problem in broken {
+            let _ = writeln!(out, "Can't be read, so not run: {problem}");
+        }
+        for warning in &sent.warnings {
+            let _ = writeln!(out, "warning: {warning}");
+        }
+        if let Some(next) = sent.next.and_then(|at| only.get(at)) {
+            let _ = writeln!(
+                out,
+                "\nStopped part way, before agents stop waiting. To go on, call run_tests \
+                 again with the same arguments and `from`: \"{}\"",
+                slashes(next)
+            );
+        }
+        Ok(sent.hide.text(out.trim_end()))
+    }
+
+    /// Sends what `settings` and `start` say, as far as the user allows.
+    fn run(
+        &self,
+        agents: &Agents,
+        collection: &Collection,
+        environment: Option<&str>,
+        settings: &Settings,
+        start: &Path,
+        call: &Call,
+    ) -> Result<Sent, String> {
+        let root = &collection.root;
+        let permissions = agents.permissions(root);
+        let choices = || choices(collection, &permissions);
+        let environment = environment.map(str::trim).filter(|name| !name.is_empty());
+        let environment = match environment {
+            None => None,
+            Some(name) => Some(
+                collection
+                    .environments
+                    .iter()
+                    .find(|e| e.name.to_lowercase() == name.to_lowercase())
+                    .ok_or_else(|| format!("There is no environment `{name}`.{}", choices()))?,
+            ),
+        };
+        let name = environment.map(|e| e.name.as_str());
+        let protection = Protection::new(root);
+        let refuse = |why: Refusal| format!("Not sent: {}{}", refused(&why), choices());
+        let grant = Grant::new(&self.file, root, &protection, name).map_err(refuse)?;
+        let reach = grant.reach().map_err(refuse)?;
+        let open = || open_secrets(root, &protection);
+        let (client, warnings) = grant.client(&Client::new(), open).map_err(refuse)?;
+        let store: Box<dyn SecretStore> = match environment {
+            Some(e) if e.variables.iter().any(|v| v.enabled && v.secret) => open(),
+            _ => Box::new(MemoryStore::new()),
+        };
+
+        let hide = self.hide_with(&permissions, root, environment, store.as_ref());
+        let memory = lock(&self.memories)
+            .entry((root.clone(), name.map(str::to_owned)))
+            .or_default()
+            .clone();
+        // One run at a time in each environment, so that its values are
+        // whole ones.
+        let mut memory = lock(&memory);
+        let options = Options {
+            timeout: Some(TIMEOUT),
+            ..Options::default()
+        };
+        let runner = Runner {
+            collection,
+            start,
+            environment,
+            secrets: store.as_ref(),
+            overrides: None,
+            client: &client,
+            options: &options,
+            limits: Limits::default(),
+            settings,
+            cancel: &call.cancel,
+            python: PythonAccess::Refused,
+            reach,
+        };
+        let names: Vec<String> = runner
+            .requests()
+            .iter()
+            .map(|(_, entry)| entry.request.name.clone())
+            .collect();
+        let mut sent = Sent {
+            environment: name.unwrap_or("none").to_owned(),
+            hide,
+            ran: Vec::new(),
+            warnings,
+            totals: runner::Totals::default(),
+            next: None,
+        };
+        let started = Instant::now();
+        let mut next = None;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|err| format!("Not sent: {err}"))?;
+        sent.totals = runtime.block_on(runner.run(&mut memory, |event| match event {
+            Event::Sending { .. } => {}
+            Event::Warning(warning) => sent.warnings.push(warning),
+            Event::Done(mut ran) => {
+                learn(&mut sent.hide, &ran);
+                #[allow(clippy::cast_precision_loss, reason = "counts of requests")]
+                (call.progress)((sent.ran.len() + 1) as f64, names.len() as f64);
+                if started.elapsed() >= self.run_for {
+                    let chosen = ran.report.control.next_request.as_ref();
+                    next = chosen
+                        .and_then(|chosen| names.iter().position(|n| n == chosen))
+                        .or(Some(ran.index + 1))
+                        .filter(|next| *next < names.len() && !ran.report.control.stop);
+                    if next.is_some() {
+                        call.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+                let excerpt = keep(&mut ran, &sent.hide, names.len() == 1);
+                sent.ran.push((*ran, excerpt));
+            }
+        }));
+        sent.next = next;
+        lock(&self.seen).extend(
+            sent.hide
+                .values()
+                .filter(|value| value.len() >= butter_core::agent::DISTINCT)
+                .map(str::to_owned),
+        );
+        Ok(sent)
+    }
+
+    /// Hides `names`, and what was hidden before.
+    fn hide(&self, names: &[String]) -> Hide {
+        let mut hide = Hide::new(names.iter().map(String::as_str));
+        hide.values_again(lock(&self.seen).iter().cloned());
+        hide
+    }
+
+    /// Hides also the secrets a run with `environment` could use.
+    fn hide_with(
+        &self,
+        permissions: &Permissions,
+        root: &Path,
+        environment: Option<&Environment>,
+        store: &dyn SecretStore,
+    ) -> Hide {
+        let mut hide = self.hide(&permissions.hidden);
+        if let Some(environment) = environment {
+            let layer = vars::environment_layer(environment, store);
+            for (_, value) in layer.iter().filter(|(_, value)| value.secret) {
+                hide.secret(&value.value);
+            }
+        }
+        if permissions.dotenv {
+            // Hiding every `1` would spoil what is shown.
+            for (_, value) in vars::dotenv(root).iter().filter(|(_, v)| v.len() >= 4) {
+                hide.secret(value);
+            }
+        }
+        hide
+    }
+
+    // ----- Writing tests -----
+
+    fn set_tests(&self, agents: &Agents, asked: &SetTests) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        if agents.permissions(&collection.root).files == FileChanges::None {
+            return Err(format!("Not saved: {}", refused(&Refusal::Files)));
+        }
+        let (_, entry) = find(&collection, &asked.request)?;
+        if asked.assertions.is_none() && asked.tests.is_none() {
+            return Err("Nothing to save: give `assertions`, `tests` or both.".to_owned());
+        }
+        if let Some(why) = &entry.read_only {
+            return Err(format!(
+                "Not saved: this file can't be edited, because {why}"
+            ));
+        }
+        let path = collection.root.join(&entry.path);
+        let mut file = RequestFile::open(&path).map_err(|err| format!("Not saved: {err}"))?;
+        // After opening: what is compared is at least as new as what is
+        // written over.
+        if version(&path)? != asked.version.trim() {
+            return Err(
+                "Not saved: the request has changed since you read it. Read it again with \
+                 get_request, and make your changes to what is there now."
+                    .to_owned(),
+            );
+        }
+        let current = file.request();
+        let assertions = match &asked.assertions {
+            Some(wanted) => merged(&current.assertions, wanted)?,
+            None => current.assertions.clone(),
+        };
+        let tests = match &asked.tests {
+            Some(tests) => {
+                check_script(&entry.path, tests)?;
+                Some(tests.as_str())
+            }
+            None => current.tests.as_deref(),
+        };
+        file.save_checks(&assertions, tests)
+            .map_err(|err| format!("Not saved: {err}"))?;
+        let mut out = format!(
+            "Saved {}: {}",
+            slashes(&entry.path),
+            count(assertions.len(), "assertion", "assertions")
+        );
+        out.push_str(if tests.is_some_and(|t| !t.trim().is_empty()) {
+            " and JavaScript tests."
+        } else {
+            ", no JavaScript tests."
+        });
+        let _ = write!(
+            out,
+            " Run them with run_tests before telling the user they work.\nversion: {}",
+            version(&path)?
+        );
+        Ok(out)
+    }
+}
+
+fn open_secrets(root: &Path, protection: &Protection) -> Box<dyn SecretStore> {
+    if cfg!(test) {
+        // Never this computer's keyring.
+        return Box::new(MemoryStore::new());
+    }
+    secrets::open_with(root, protection)
+}
+
+/// The environments to use instead of one that was refused.
+fn choices(collection: &Collection, permissions: &Permissions) -> String {
+    let names: Vec<&str> = allowed(collection, permissions)
+        .iter()
+        .flatten()
+        .map(|e| e.name.as_str())
+        .collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(" Environments you may use: {}.", names.join(", "))
+    }
+}
+
+/// What a run did.
+struct Sent {
+    environment: String,
+    hide: Hide,
+    /// Each request, with the start of its response's body when it failed.
+    ran: Vec<(Ran, String)>,
+    warnings: Vec<String>,
+    totals: runner::Totals,
+    /// The place of the request to go on from, when time ran out.
+    next: Option<usize>,
+}
+
+/// A refusal, as a sentence for the agent.
+fn refused(why: &Refusal) -> String {
+    let mut text = why.to_string();
+    if !text.ends_with('.') {
+        text.push('.');
+    }
+    text.push_str(" Tell the user, and don't look for another way.");
+    text
+}
+
+/// The environments agents may send with; `None` is without one.
+fn allowed<'a>(
+    collection: &'a Collection,
+    permissions: &Permissions,
+) -> Vec<Option<&'a Environment>> {
+    let protection = Protection::new(&collection.root);
+    let sends = |name: Option<&str>| {
+        matches!(permissions.rule(name).access, Access::Read | Access::Allow)
+            && name.is_none_or(|name| protection.is_protected(name).is_ok_and(|yes| !yes))
+    };
+    collection
+        .environments
+        .iter()
+        .map(Some)
+        .chain([None])
+        .filter(|environment| sends(environment.map(|e| e.name.as_str())))
+        .collect()
+}
+
+/// `path` with `/` between its parts.
+fn slashes(path: &Path) -> String {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A path an agent gave, without `./` and the like.
+fn tidy(path: &str) -> PathBuf {
+    Path::new(path.trim())
+        .components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .collect()
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The request at a path, or the only one with that name.
+fn find<'a>(
+    collection: &'a Collection,
+    asked: &str,
+) -> Result<(Vec<&'a Folder>, &'a RequestEntry), String> {
+    let path = tidy(asked);
+    let requests = collection.requests();
+    let named = |(_, entry): &&(Vec<&Folder>, &RequestEntry)| entry.request.name == asked.trim();
+    let at = requests
+        .iter()
+        .find(|(_, entry)| entry.path == path)
+        .or_else(|| {
+            let mut same = requests.iter().filter(named);
+            same.next().filter(|_| same.next().is_none())
+        });
+    match at {
+        Some(found) => Ok(found.clone()),
+        None => Err(
+            match collection
+                .problems
+                .iter()
+                .find(|problem| problem.path == path)
+            {
+                Some(problem) => format!("The request can't be read: {problem}"),
+                None => {
+                    format!("There is no request `{asked}`. list_requests gives their files.")
+                }
+            },
+        ),
+    }
+}
+
+fn folder_path(collection: &Collection, asked: &str) -> Result<PathBuf, String> {
+    let path = tidy(asked);
+    let known = collection
+        .requests()
+        .iter()
+        .any(|(folders, _)| folders.iter().any(|folder| folder.path == path));
+    if known || path.as_os_str().is_empty() {
+        Ok(path)
+    } else {
+        Err(format!("There is no folder `{asked}` with requests in it."))
+    }
+}
+
+/// Tells whether a request's file, or its tests, changed.
+fn version(path: &Path) -> Result<String, String> {
+    let mut hasher = DefaultHasher::new();
+    fs::read(path)
+        .map_err(|err| format!("{} can't be read: {err}", path.display()))?
+        .hash(&mut hasher);
+    if path.extension().is_some_and(|e| e == "butter") {
+        fs::read(path.with_extension("test.js"))
+            .ok()
+            .hash(&mut hasher);
+    }
+    Ok(format!("{:016x}", hasher.finish()))
+}
+
+/// The tests a request has, in a few words.
+fn checks_of(entry: &RequestEntry) -> String {
+    let request = &entry.request;
+    let mut parts = Vec::new();
+    let on = request.assertions.iter().filter(|a| a.enabled).count();
+    if on > 0 {
+        parts.push(count(on, "assertion", "assertions"));
+    }
+    if request.tests.is_some() {
+        parts.push("JavaScript tests".to_owned());
+    }
+    if request.python.tests.is_some() {
+        parts.push("Python tests".to_owned());
+    }
+    if parts.is_empty() {
+        "no tests".to_owned()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// What a request gets from its folders and collection.
+fn inherited(collection: &Collection, folders: &[&Folder]) -> Vec<String> {
+    let mut found = Vec::new();
+    let levels = std::iter::once(("the collection".to_owned(), &collection.defaults)).chain(
+        folders
+            .iter()
+            .map(|f| (format!("the folder {}", slashes(&f.path)), &f.defaults)),
+    );
+    for (place, defaults) in levels {
+        let mut what = Vec::new();
+        if defaults.headers.iter().any(|h| h.enabled) {
+            what.push("headers");
+        }
+        if !matches!(defaults.auth, Auth::None | Auth::Inherit) {
+            what.push("auth");
+        }
+        if defaults.script_pre_request.is_some() || defaults.script_post_response.is_some() {
+            what.push("scripts");
+        }
+        if defaults.tests.is_some() {
+            what.push("tests");
+        }
+        if !what.is_empty() {
+            found.push(format!("{} from {place}", what.join(" and ")));
+        }
+    }
+    found
+}
+
+/// Everything about a request but its tests, with what it hides hidden.
+fn describe(entry: &RequestEntry, hide: &Hide) -> String {
+    let request = &entry.request;
+    let mut out = format!(
+        "{}  \"{}\"\n{} {}\n",
+        slashes(&entry.path),
+        request.name,
+        request.method.map_or("GET", |m| m.as_str()),
+        request.url
+    );
+    let mut list = |title: &str, pairs: &[KeyValue]| {
+        if pairs.is_empty() {
+            return;
+        }
+        let _ = writeln!(out, "\n{title}:");
+        for pair in pairs {
+            let _ = write!(
+                out,
+                "  {}: {}",
+                pair.name,
+                hide.value_of(&pair.name, &pair.value)
+            );
+            if !pair.enabled {
+                out.push_str("  (switched off)");
+            }
+            let about = pair.about.as_text();
+            if !about.is_empty() {
+                let _ = write!(out, "  — {about}");
+            }
+            out.push('\n');
+        }
+    };
+    list("Query parameters", &request.query);
+    list("Path parameters", &request.path_params);
+    list("Headers", &request.headers);
+    list("Variables set before sending", &request.vars_pre_request);
+    list(
+        "Variables taken from the response",
+        &request.vars_post_response,
+    );
+    if let Some(auth) = describe_auth(&request.auth) {
+        let _ = writeln!(out, "\nAuth: {auth}");
+    }
+    if let Some((kind, text)) = describe_body(&request.body, hide) {
+        let _ = writeln!(out, "\nBody ({kind}):\n{}", cut(&text, BODY));
+    }
+    for (title, script) in [
+        ("Pre-request script", &request.script_pre_request),
+        ("Post-response script", &request.script_post_response),
+    ] {
+        if let Some(script) = script {
+            let _ = writeln!(out, "\n{title}:\n{}", script.trim_end());
+        }
+    }
+    if let Some(docs) = &request.docs {
+        let _ = writeln!(out, "\nDocs:\n{}", cut(docs.trim_end(), BODY));
+    }
+    hide.text(&out)
+}
+
+/// How a request signs in: which variables it uses, never a value written
+/// in the file.
+fn describe_auth(auth: &Auth) -> Option<String> {
+    let value = |text: &str| {
+        if text.is_empty() || text.contains("{{") {
+            text.to_owned()
+        } else {
+            HIDDEN.to_owned()
+        }
+    };
+    Some(match auth {
+        Auth::None => return None,
+        Auth::Inherit => "from the folder or collection".to_owned(),
+        Auth::Basic { username, password } => format!("basic, {username} with {}", value(password)),
+        Auth::Bearer { token } => format!("bearer {}", value(token)),
+        Auth::Digest { username, password } => {
+            format!("digest, {username} with {}", value(password))
+        }
+        Auth::Ntlm {
+            username, password, ..
+        } => format!("NTLM, {username} with {}", value(password)),
+        Auth::Wsse { username, password } => format!("WSSE, {username} with {}", value(password)),
+        Auth::ApiKey { key, value: v, .. } => format!("API key, {key}: {}", value(v)),
+        Auth::AwsV4 { .. } => "AWS signature".to_owned(),
+        Auth::OAuth2 { .. } => "OAuth 2.0, which Butter can't send yet".to_owned(),
+        Auth::Unknown { mode, .. } => format!("{mode}, which Butter can't send"),
+    })
+}
+
+fn describe_body(body: &Body, hide: &Hide) -> Option<(&'static str, String)> {
+    let line = |name: &str, value: &str, enabled: bool| {
+        format!(
+            "  {name}: {}{}",
+            hide.value_of(name, value),
+            if enabled { "" } else { "  (switched off)" }
+        )
+    };
+    Some(match body {
+        Body::None => return None,
+        Body::Json(text) => ("JSON", hide.body(text)),
+        Body::Text(text) => ("text", text.clone()),
+        Body::Xml(text) => ("XML", text.clone()),
+        Body::Sparql(text) => ("SPARQL", text.clone()),
+        Body::GraphQl { query, variables } => (
+            "GraphQL",
+            format!("{query}\n\nVariables:\n{}", hide.body(variables)),
+        ),
+        Body::Form(fields) => (
+            "form",
+            fields
+                .iter()
+                .map(|f| line(&f.name, &f.value, f.enabled))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Body::Multipart(parts) => (
+            "multipart form",
+            parts
+                .iter()
+                .map(|part| match &part.value {
+                    PartValue::Text(text) => line(&part.name, text, part.enabled),
+                    PartValue::Files(files) => {
+                        let files: Vec<String> = files.iter().map(|f| slashes(f)).collect();
+                        line(
+                            &part.name,
+                            &format!("file {}", files.join(", ")),
+                            part.enabled,
+                        )
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Body::File(files) => (
+            "file",
+            files
+                .iter()
+                .find(|f| f.enabled)
+                .map_or_default(|f| format!("  {}", slashes(&f.path))),
+        ),
+        Body::Unknown(kind) => ("unknown", kind.clone()),
+    })
+}
+
+// ----- What was sent -----
+
+fn hops(ran: &Ran) -> &[Hop] {
+    match &ran.result {
+        RanResult::Response(exchange) => &exchange.hops,
+        RanResult::NotSent(err) => &err.hops,
+        RanResult::Skipped | RanResult::NotPrepared(_) => &[],
+    }
+}
+
+/// Takes what must stay hidden from what was sent and came back.
+fn learn(hide: &mut Hide, ran: &Ran) {
+    for secret in &ran.secrets {
+        hide.secret(secret);
+    }
+    for hop in hops(ran) {
+        hide.learn_headers(&hop.request.headers);
+        hide.learn_headers(&hop.response.headers);
+        hide.learn_body(&hop.request.body);
+        hide.learn_body(&hop.response.body);
+    }
+}
+
+/// Lets go of what a long run needn't keep, and returns the start of a
+/// failed request's body.
+fn keep(ran: &mut Ran, hide: &Hide, single: bool) -> String {
+    let failed = ran.verdict() == Verdict::Failed;
+    let RanResult::Response(exchange) = &mut ran.result else {
+        return String::new();
+    };
+    let response = exchange.response();
+    let excerpt = if failed {
+        body(
+            &response.body,
+            response.header("content-type"),
+            FAILED_BODY,
+            hide,
+        )
+    } else {
+        String::new()
+    };
+    for hop in &mut exchange.hops {
+        hop.raw.request = Vec::new();
+        hop.raw.response = Vec::new();
+        if !single {
+            hop.request.body = Vec::new();
+            hop.response.body = Vec::new();
+        }
+    }
+    excerpt
+}
+
+/// Where a request really went, and what came of it.
+fn sent_to(ran: &Ran, pad: &str) -> String {
+    let mut out = String::new();
+    let hops = hops(ran);
+    for (i, hop) in hops.iter().enumerate() {
+        let label = if i == 0 { "sent to    " } else { "then to    " };
+        let _ = writeln!(
+            out,
+            "{pad}{label}  {} {}",
+            hop.request.method, hop.request.url
+        );
+        if i + 1 < hops.len() || matches!(ran.result, RanResult::NotSent(_)) {
+            let _ = writeln!(
+                out,
+                "{pad}answered     {} {}",
+                hop.response.status, hop.response.reason
+            );
+        }
+    }
+    match &ran.result {
+        RanResult::Response(exchange) => {
+            let response = exchange.response();
+            let _ = writeln!(
+                out,
+                "{pad}status       {}, {}",
+                format!("{} {}", response.status, response.reason).trim_end(),
+                format_duration(exchange.total_time())
+            );
+        }
+        RanResult::Skipped => {
+            let _ = writeln!(out, "{pad}Not sent: its pre-request script skipped it.");
+        }
+        RanResult::NotPrepared(why) => {
+            let _ = writeln!(out, "{pad}Not sent: {why}");
+        }
+        RanResult::NotSent(err) => out.push_str(&not_sent(ran, err, pad)),
+    }
+    out
+}
+
+fn not_sent(ran: &Ran, err: &SendError, pad: &str) -> String {
+    let target = ran
+        .request
+        .as_ref()
+        .map_or_default(|r| format!("{} {}", r.method, r.url));
+    let why = &err.message;
+    match (err.kind, err.hops.is_empty()) {
+        (ErrorKind::NotAllowed, true) => format!(
+            "{pad}Not sent ({target}): {why} Tell the user, and don't look for another way.\n"
+        ),
+        (ErrorKind::NotAllowed, false) => format!(
+            "{pad}That answer led somewhere else, which wasn't followed: {why} Tell the user, \
+             and don't look for another way.\n"
+        ),
+        // It may have arrived: a timeout doesn't say.
+        (_, _) => format!("{pad}No response from {target}: {why}\n"),
+    }
+}
+
+/// How many checks passed, when there are any.
+fn checks_line(ran: &Ran) -> Option<String> {
+    let report = &ran.report;
+    if !report.checked() {
+        return None;
+    }
+    let (passed, failed) = ran.assertion_counts();
+    Some(format!(
+        "{} passed, {} failed",
+        passed + report.passed(),
+        failed + report.failed()
+    ))
+}
+
+/// How each check went, with what scripts logged. Without `all`, only what
+/// went wrong.
+fn results(ran: &Ran, hide: &Hide, all: bool) -> String {
+    let report = &ran.report;
+    let mut out = String::new();
+    for assertion in &report.assertions {
+        if !assertion.passed {
+            let _ = writeln!(out, "  ✗ {}", cut(&assertion.label(), MESSAGE));
+            if hide.names(&assertion.target) {
+                let _ = writeln!(out, "    its value is {HIDDEN}");
+            } else if let Some(message) = &assertion.message {
+                let _ = writeln!(out, "    {}", cut(message, MESSAGE));
+            }
+        } else if all {
+            let _ = writeln!(out, "  ✓ {}", cut(&assertion.label(), MESSAGE));
+        }
+    }
+    for test in report.tests() {
+        match &test.failure {
+            Some(failure) => {
+                let _ = writeln!(
+                    out,
+                    "  ✗ {}\n    {}",
+                    cut(&test.name, MESSAGE),
+                    cut(&failure.message, MESSAGE)
+                );
+            }
+            None if all => {
+                let _ = writeln!(out, "  ✓ {}", cut(&test.name, MESSAGE));
+            }
+            None => {}
+        }
+    }
+    for (phase, error) in report.errors() {
+        let _ = write!(
+            out,
+            "  ✗ the {} script failed: {}",
+            phase_name(phase),
+            cut(&error.message, MESSAGE)
+        );
+        if let Some(at) = &error.location {
+            let _ = write!(out, " ({at})");
+        }
+        out.push('\n');
+    }
+    let logs = report.logs().count();
+    if all || !report.ok() {
+        for (_, log) in report.logs().take(LOGS) {
+            let _ = writeln!(out, "  log: {}", cut(&log.text, MESSAGE));
+        }
+        if logs > LOGS {
+            let _ = writeln!(out, "  … and {} more log lines", logs - LOGS);
+        }
+    }
+    for note in report.notes.iter().chain(&ran.warnings) {
+        let _ = writeln!(out, "  note: {}", cut(note, MESSAGE));
+    }
+    out
+}
+
+/// A run in numbers, then what failed.
+fn summary(sent: &Sent, asked: usize) -> String {
+    let totals = &sent.totals;
+    let mut out = format!(
+        "environment  {}\nrequests     {} of {asked} passed, {} failed",
+        sent.environment, totals.passed, totals.failed
+    );
+    for (n, what) in [
+        (totals.skipped, "skipped by a script"),
+        (totals.not_run, "not run"),
+    ] {
+        if n > 0 {
+            let _ = write!(out, ", {n} {what}");
+        }
+    }
+    let _ = writeln!(
+        out,
+        "\nchecks       {} passed, {} failed",
+        totals.assertions_passed + totals.tests_passed,
+        totals.assertions_failed + totals.tests_failed
+    );
+    match totals.stopped {
+        Some(Stopped::Cancelled) if sent.next.is_none() => out.push_str("It was cancelled.\n"),
+        Some(Stopped::Script) => out.push_str("A script stopped the run.\n"),
+        Some(Stopped::TooManySends) => {
+            out.push_str("Stopped: scripts kept choosing the next request.\n");
+        }
+        _ => {}
+    }
+    let failed: Vec<_> = sent
+        .ran
+        .iter()
+        .filter(|(ran, _)| matches!(ran.verdict(), Verdict::Failed | Verdict::Unreachable))
+        .collect();
+    for (ran, excerpt) in failed.iter().take(FAILURES) {
+        let _ = writeln!(out, "\nFailed: {}  \"{}\"", slashes(&ran.file), ran.name);
+        out.push_str(&sent_to(ran, "  "));
+        out.push_str(&results(ran, &sent.hide, false));
+        out.push_str(excerpt);
+    }
+    if failed.len() > FAILURES {
+        out.push_str("\nAlso failed:\n");
+        for (ran, _) in &failed[FAILURES..] {
+            let _ = writeln!(out, "  {}", slashes(&ran.file));
+        }
+    }
+    let unchecked: BTreeSet<String> = sent
+        .ran
+        .iter()
+        .filter(|(ran, _)| matches!(ran.result, RanResult::Response(_)) && !ran.report.checked())
+        .map(|(ran, _)| slashes(&ran.file))
+        .collect();
+    if !unchecked.is_empty() {
+        let shown: Vec<&str> = unchecked.iter().take(50).map(String::as_str).collect();
+        let _ = write!(
+            out,
+            "\n{} without any tests, so only the status counted: {}",
+            count(unchecked.len(), "request ran", "requests ran"),
+            shown.join(", ")
+        );
+        if unchecked.len() > shown.len() {
+            out.push_str(", …");
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A response's body under its heading, hidden values hidden before it is
+/// cut, so that none is left in part.
+fn body(bytes: &[u8], kind: Option<&str>, limit: usize, hide: &Hide) -> String {
+    if bytes.is_empty() {
+        return "\nbody: empty\n".to_owned();
+    }
+    let read = &bytes[..bytes.len().min(BODY_READ)];
+    let text = match std::str::from_utf8(read) {
+        Ok(text) => text,
+        // Cut inside a character.
+        Err(err) if err.error_len().is_none() && read.len() < bytes.len() => {
+            std::str::from_utf8(&read[..err.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => {
+            return format!(
+                "\nbody: {} bytes that aren't text ({})\n",
+                bytes.len(),
+                kind.unwrap_or("no content type")
+            );
+        }
+    };
+    let text = hide.body(text);
+    let length = text.chars().count();
+    if length <= limit && read.len() == bytes.len() {
+        return format!("\nbody\n{text}\n");
+    }
+    let shown: String = text.chars().take(limit).collect();
+    format!(
+        "\nbody (the first {limit} characters of {} bytes)\n{shown}\n",
+        bytes.len()
+    )
+}
+
+/// `text` cut to `limit` characters, saying so.
+fn cut(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((at, _)) => format!("{}… (cut)", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+// ----- Checking what is written -----
+
+/// The assertions to save: those wanted, with what the file says about each
+/// kept, and the ones the user switched off.
+fn merged(current: &[KeyValue], wanted: &[Assertion]) -> Result<Vec<KeyValue>, String> {
+    let mut left: Vec<&KeyValue> = current.iter().collect();
+    let mut out = Vec::with_capacity(wanted.len());
+    for assertion in wanted {
+        let (check, expect) = (assertion.check.trim(), assertion.expect.trim());
+        if check.contains(HIDDEN) || expect.contains(HIDDEN) {
+            return Err(hidden_written());
+        }
+        if [check, expect].iter().any(|t| t.contains(['\n', '\r'])) {
+            return Err(format!("Not saved: `{check}` has to fit on one line."));
+        }
+        assertions::check_written(check, expect)
+            .map_err(|why| format!("Not saved: `{check}: {expect}` won't work: {why}"))?;
+        let same = |pair: &&KeyValue| {
+            pair.name == check && assertions::split(&pair.value) == assertions::split(expect)
+        };
+        out.push(match left.iter().position(same) {
+            Some(at) => left.remove(at).clone(),
+            None => KeyValue::new(check, expect),
+        });
+    }
+    out.extend(left.into_iter().filter(|pair| !pair.enabled).cloned());
+    Ok(out)
+}
+
+fn hidden_written() -> String {
+    format!(
+        "Not saved: the tests hold \"{HIDDEN}\", which stands for a value you can't see. \
+         Use a variable in its place, or leave that part of the file as it is."
+    )
+}
+
+/// Refuses tests that couldn't run.
+fn check_script(request: &Path, tests: &str) -> Result<(), String> {
+    if tests.contains(HIDDEN) {
+        return Err(hidden_written());
+    }
+    if tests.trim().is_empty() {
+        return Ok(());
+    }
+    let script = Script {
+        source: tests.to_owned(),
+        file: request.with_extension("test.js"),
+        line: 1,
+    };
+    script::check_syntax(&script).map_err(|err| {
+        let at = err
+            .location
+            .map_or_default(|at| format!(" on line {}", at.line));
+        format!("Not saved: the tests can't be read{at}: {}", err.message)
+    })?;
+    let unsupported = script::unsupported(tests);
+    if unsupported.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Not saved: tests in Butter don't have {}. test_guide says what they have.",
+        unsupported.join(", ")
+    ))
+}
+
+#[cfg(test)]
+mod tests;

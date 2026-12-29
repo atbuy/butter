@@ -784,6 +784,42 @@ exec butter check-secrets --staged
 | 1    | something was found (listed)                                        |
 | 2    | DIR can't be read, or `--staged` was given outside a Git repository |
 
+## butter mcp
+
+Let AI agents use Butter, as far as you allow in the app.
+
+```sh
+butter mcp [OPTIONS]
+       butter mcp <COMMAND>
+```
+
+### `mcp --dir <DIR>`
+
+Look for collections in this folder. The default is `.`.
+
+### `mcp`: examples
+
+```sh
+butter mcp setup
+butter mcp setup claude-code
+butter mcp setup codex --remove
+```
+
+### `mcp`: what it does
+
+Without setup, this is the server an agent starts and talks to over standard input and output (the Model Context Protocol). You don't run it yourself. It uses the collection in the folder it is started in, or in one below it.
+
+### `mcp`: what agents may do
+
+Nothing until you turn AI agents on in the app's settings. Then, for each collection, its Agents settings say which environments they may send with, to which hosts, and what they may change. No command changes that.
+
+### `mcp`: exit codes
+
+| Code | Meaning                                                           |
+|------|-------------------------------------------------------------------|
+| 0    | the agent went away, or setup is done                             |
+| 2    | AI agents are turned off, or an agent's settings can't be changed |
+
 ## butter completions
 
 Print a shell completion script.

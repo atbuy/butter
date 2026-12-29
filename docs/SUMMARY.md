@@ -11,6 +11,7 @@
 
 - [Scripts and tests](scripts.md)
 - [Run tests in CI](ci.md)
+- [AI agents](agents.md)
 - [Git and secrets](git.md)
 - [Import, export and convert](import-export.md)
 - [Themes, shortcuts and history](customize.md)

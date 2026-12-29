@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::{bru_map, butter_map, oc_map};
 use crate::bru::{Block, Document};
 use crate::butter::TomlFile;
-use crate::model::{Method, Request};
+use crate::model::{KeyValue, Method, Request};
 
 /// Why a collection file couldn't be read or written.
 #[derive(Debug)]
@@ -391,6 +391,49 @@ impl RequestFile {
         self.save_examples()
     }
 
+    /// Writes these assertions and JavaScript tests, and nothing else: the
+    /// request's other scripts, Python ones included, and its settings aren't
+    /// touched. Call it on a file just opened.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a file can't be written, or when it wouldn't
+    /// read back as asked. Nothing is changed then.
+    pub fn save_checks(
+        &mut self,
+        assertions: &[KeyValue],
+        tests: Option<&str>,
+    ) -> Result<(), FileError> {
+        let tests = tests.filter(|t| !t.trim().is_empty());
+        let before = self.request();
+        let mut wanted = before.clone();
+        wanted.assertions = assertions.to_vec();
+        wanted.tests = tests.map(str::to_owned);
+        self.set_request(&wanted);
+        // Only the tests are written beside a `.butter` file.
+        let beside = self.scripts.take().is_some();
+        let text = self.text()?;
+        let read = super::read_request(&self.path, &text)?;
+        let tidy = |mut request: Request| {
+            if beside {
+                (request.script_pre_request, request.script_post_response) = (None, None);
+                (request.tests, request.python) = (None, crate::model::PythonScripts::default());
+            }
+            request.tests = request.tests.map(|t| t.trim().to_owned());
+            request
+        };
+        if tidy(read) != tidy(wanted) {
+            return Err(FileError::ReadOnly {
+                path: self.path.clone(),
+                reason: "it can't hold these tests as they are written".to_owned(),
+            });
+        }
+        if beside {
+            save_script(&self.path, "test.js", tests)?;
+        }
+        self.save()
+    }
+
     /// The `.bru` document. Only called on `.bru` files.
     fn bru_doc(&mut self) -> &mut Document {
         self.bru().expect("only called for .bru files")
@@ -438,30 +481,35 @@ fn yaml_block(doc: &crate::yaml::Document) -> &'static str {
 /// `<stem>.pre.js`, `<stem>.post.py` and so on: only those that differ from
 /// what is there. A blank script removes its file.
 fn save_scripts(path: &Path, scripts: &[Option<String>; 6]) -> Result<(), FileError> {
+    for (suffix, script) in SCRIPT_SUFFIXES.into_iter().zip(scripts) {
+        save_script(path, suffix, script.as_deref())?;
+    }
+    Ok(())
+}
+
+/// One of them, `<stem>.<suffix>`.
+fn save_script(path: &Path, suffix: &str, script: Option<&str>) -> Result<(), FileError> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let stem = path
         .file_stem()
         .map_or_default(|s| s.to_string_lossy().into_owned());
-    for (suffix, script) in SCRIPT_SUFFIXES.into_iter().zip(scripts) {
-        let file = dir.join(format!("{stem}.{suffix}"));
-        let io_error = |source| FileError::Io {
-            path: file.clone(),
-            source,
-        };
-        let wanted = script.as_deref().filter(|s| !s.trim().is_empty());
-        let current = match fs::read_to_string(&file) {
-            Ok(text) => Some(text),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-            Err(err) => return Err(io_error(err)),
-        };
-        match (wanted, current.as_deref()) {
-            (Some(text), Some(old)) if text == old => {}
-            (Some(text), _) => write_atomically(&file, text).map_err(io_error)?,
-            (None, Some(_)) => fs::remove_file(&file).map_err(io_error)?,
-            (None, None) => {}
-        }
+    let file = dir.join(format!("{stem}.{suffix}"));
+    let io_error = |source| FileError::Io {
+        path: file.clone(),
+        source,
+    };
+    let wanted = script.filter(|s| !s.trim().is_empty());
+    let current = match fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(io_error(err)),
+    };
+    match (wanted, current.as_deref()) {
+        (Some(text), Some(old)) if text == old => Ok(()),
+        (Some(text), _) => write_atomically(&file, text).map_err(io_error),
+        (None, Some(_)) => fs::remove_file(&file).map_err(io_error),
+        (None, None) => Ok(()),
     }
-    Ok(())
 }
 
 /// Writes `text` to a temporary file next to `path`, then renames it over

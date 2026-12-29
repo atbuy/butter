@@ -16,6 +16,9 @@
 //! Butter; a program that runs as the user can do without it.
 
 pub mod connect;
+mod hide;
+
+pub use hide::{DISTINCT, HIDDEN, Hide};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -118,6 +121,20 @@ impl Agents {
             .and_then(|()| secrets::write_private(file, text.as_bytes()))
             .map_err(|err| format!("{} can't be written: {err}", file.display()))?;
         Ok(agents)
+    }
+
+    /// Reads the file for an agent that is about to do something.
+    ///
+    /// # Errors
+    ///
+    /// Returns why agents may do nothing at all.
+    pub fn for_agent(file: &Path) -> Result<Self, Refusal> {
+        let agents = Self::load(file).map_err(Refusal::Unreadable)?;
+        if agents.enabled {
+            Ok(agents)
+        } else {
+            Err(Refusal::TurnedOff)
+        }
     }
 
     /// What agents may do in the collection at `root`.
@@ -413,6 +430,8 @@ pub enum Refusal {
     },
     Proxy(String),
     UncheckedCertificate,
+    /// Agents may not change the collection's files.
+    Files,
 }
 
 impl fmt::Display for Refusal {
@@ -463,6 +482,7 @@ impl fmt::Display for Refusal {
             Refusal::UncheckedCertificate => {
                 f.write_str("agents can't turn off the check of a server's certificate")
             }
+            Refusal::Files => write!(f, "agents may not change this collection's files. {CHANGE}"),
         }
     }
 }
@@ -505,10 +525,7 @@ impl Grant {
     /// The permissions as they are now, when sending is allowed at all, and
     /// the rule for this environment.
     fn permissions(&self) -> Result<(Permissions, Rule), Refusal> {
-        let agents = Agents::load(&self.file).map_err(Refusal::Unreadable)?;
-        if !agents.enabled {
-            return Err(Refusal::TurnedOff);
-        }
+        let agents = Agents::for_agent(&self.file)?;
         if let Some(name) = &self.environment
             && self
                 .protection

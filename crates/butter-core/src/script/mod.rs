@@ -399,6 +399,35 @@ pub fn run_with(
     }
 }
 
+/// Whether a JavaScript script can be read, without running it.
+///
+/// # Errors
+///
+/// Returns what is wrong and where, as running it would.
+pub fn check_syntax(script: &Script) -> Result<(), ScriptError> {
+    let input = Input {
+        phase: Phase::Tests,
+        request: ScriptRequest::new(&crate::model::Request::default()),
+        response: None,
+        variables: Variables::default(),
+        runtime: BTreeMap::new(),
+        info: Info::default(),
+    };
+    let limits = Limits::default();
+    let deadline = Instant::now() + limits.time;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let scripts = std::slice::from_ref(script);
+    let state = Rc::new(RefCell::new(State::new(&input, scripts, deadline, &cancel)));
+    let engine = Engine {
+        scripts,
+        state: &state,
+        limits,
+        deadline,
+        cancel: &cancel,
+    };
+    engine.in_context(|ctx| engine.function(ctx, script).map(|_| ()))
+}
+
 /// Every place a script uses a part of the script APIs Butter doesn't
 /// provide, such as `pm.sendRequest` or `require(…)`, once each.
 pub fn unsupported(source: &str) -> Vec<String> {
@@ -466,6 +495,13 @@ struct Engine<'a> {
 
 impl Engine<'_> {
     fn run(&self, input: &Input<'_>, request: &mut ScriptRequest) -> Result<(), ScriptError> {
+        self.in_context(|ctx| self.run_in(ctx, input, request))
+    }
+
+    fn in_context(
+        &self,
+        work: impl FnOnce(&Ctx<'_>) -> Result<(), ScriptError>,
+    ) -> Result<(), ScriptError> {
         let internal = |e: rquickjs::Error| ScriptError {
             kind: ErrorKind::Thrown,
             message: format!("the script engine couldn't start: {e}"),
@@ -480,7 +516,13 @@ impl Engine<'_> {
             cancel.load(Ordering::Relaxed) || Instant::now() >= deadline
         })));
         let context = Context::full(&runtime).map_err(internal)?;
-        context.with(|ctx| self.run_in(&ctx, input, request))
+        context.with(|ctx| work(&ctx))
+    }
+
+    /// A script as a function to call.
+    fn function<'js>(&self, ctx: &Ctx<'js>, script: &Script) -> Result<Function<'js>, ScriptError> {
+        let wrapped = format!("(async function () {{\n{}\n}})", script.source);
+        self.eval(ctx, &wrapped, &label(script))
     }
 
     fn run_in(
@@ -505,8 +547,7 @@ impl Engine<'_> {
             .map_err(|e| self.error(ctx, &e))?;
 
         for script in self.scripts {
-            let wrapped = format!("(async function () {{\n{}\n}})", script.source);
-            let function: Function = self.eval(ctx, &wrapped, &label(script))?;
+            let function = self.function(ctx, script)?;
             let promise: Promise = function
                 .call(())
                 .catch(ctx)

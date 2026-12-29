@@ -302,6 +302,32 @@ pub fn check(
     result
 }
 
+/// Whether an assertion can be checked at all, whatever the response.
+///
+/// # Errors
+///
+/// Returns what is wrong with its target, or its regular expression.
+pub fn check_written(target: &str, value: &str) -> Result<(), String> {
+    let response = Response {
+        version: String::new(),
+        status: 200,
+        reason: String::new(),
+        headers: Vec::new(),
+        body: b"{}".to_vec(),
+        encoded_size: 2,
+        decode_error: None,
+    };
+    evaluate(target.trim(), &response, Duration::ZERO)?;
+    let (operator, value) = split(value);
+    if operator.takes_value() && value.is_empty() {
+        return Err(format!("`{operator}` needs a value to compare with"));
+    }
+    if matches!(operator, Operator::Matches | Operator::NotMatches) && !value.contains("{{") {
+        compare(operator, Some(&Json::from("x")), value)?;
+    }
+    Ok(())
+}
+
 /// The value at `target`, or `None` when the response has nothing there.
 fn evaluate(target: &str, response: &Response, time: Duration) -> Result<Option<Json>, String> {
     let unsupported = || {
