@@ -1,0 +1,52 @@
+name: Release cache
+
+# Builds what the app depends on, for the release workflow to reuse. A tag
+# can't read the caches of other tags, only those of the main branch, so they
+# are made here.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - crates/*/Cargo.toml
+      - .github/workflows/release-cache.yml
+  # GitHub deletes a cache nobody read for a week, and each new version of
+  # Rust needs another. When neither happened, this only reads it.
+  schedule:
+    - cron: "23 4 * * 1,4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cache
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: App
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # The container, libraries, toolchain and `shared-key` have to match the
+    # `app` job in release.yml.
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install system libraries
+        run: >-
+          apt-get update && apt-get install -y --no-install-recommends
+          build-essential ca-certificates curl git zstd
+          pkg-config libdbus-1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+          libwayland-dev libfontconfig-dev libfreetype-dev
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-app
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: make build

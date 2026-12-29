@@ -82,8 +82,6 @@ jobs:
           target: binary
           build-args: BUTTER_VERSION=${{ env.VERSION }}
           outputs: type=local,dest=out
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: Package
         run: |
           file out/butter | grep -q static || { echo "::error::butter is not linked statically"; exit 1; }
@@ -115,11 +113,17 @@ jobs:
       - name: Install system libraries
         run: >-
           apt-get update && apt-get install -y --no-install-recommends
-          build-essential ca-certificates curl git
+          build-essential ca-certificates curl git zstd
           pkg-config libdbus-1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
           libwayland-dev libfontconfig-dev libfreetype-dev
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # Made on the main branch by release-cache.yml. Without it, this builds
+      # everything.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-app
+          save-if: false
       - run: make dist
       - name: Try the package
         run: |
@@ -157,14 +161,25 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: command
+          path: ${{ runner.temp }}
+      # From the archive, which keeps the file executable.
+      - name: Unpack the command
+        run: |
+          mkdir "$RUNNER_TEMP/build"
+          tar -xzf "$RUNNER_TEMP/butter-x86_64-linux.tar.gz" -C "$RUNNER_TEMP/build" \
+            --strip-components=1 butter-x86_64-linux/butter
       - uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          build-args: BUTTER_VERSION=${{ needs.version.outputs.version }}
+          # In place of the Dockerfile's `build` stage, so the image holds the
+          # released binary and nothing is compiled again.
+          build-contexts: build=${{ runner.temp }}/build
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
 
   release:
     name: Draft of the GitHub release
