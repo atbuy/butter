@@ -52,7 +52,15 @@ test('every release gets its place, a menu and a note', t => {
   assert.deepEqual(links('main/shortcuts.html'), ['shortcuts.html*', '../shortcuts.html', '../0.9.0/index.html']);
 
   assert.doesNotMatch(read('ci.html'), /class="version-note"|noindex/);
-  assert.match(read('0.9.0/ci.html'), /about Butter 0\.9\.0, an older release\. <a href="\.\.\/ci\.html">Go to 0\.10\.0/);
+  assert.match(read('0.9.0/ci.html'), /about Butter v0\.9\.0, an older release\. <a href="\.\.\/ci\.html">Go to v0\.10\.0/);
+  const names = name => [...read(name).matchAll(/<summary aria-label="Version ([^,]*), choose another">([^<]*)</g)].flatMap(match => match.slice(1));
+  assert.deepEqual(names('ci.html'), ['v0.10.0', 'v0.10.0']);
+  assert.deepEqual(names('main/ci.html'), ['main', 'main']);
+  // The yellow header's own colors reach the home page of every version.
+  for (const place of ['', '0.9.0/', 'main/']) {
+    assert.match(read(`${place}index.html`), /\.home \.versions summary \{[^}]*color: var\(--crust\)/);
+    assert.doesNotMatch(read(`${place}ci.html`), /\.home \.versions/);
+  }
   assert.match(read('main/ci.html'), /about the main branch/);
   for (const name of ['0.9.0/ci.html', 'main/ci.html']) assert.match(read(name), /name="robots" content="noindex"/);
   // What is shown with a shared link leads to the same version.

@@ -33,6 +33,16 @@ PICTURE = "images/social.png"
 PICTURE_TEXT = "Butter: smooth API work, from first request to CI. Below, the app with a request and its response."
 MENU, NOTE = "<!-- version menu -->", "<!-- version note -->"
 CHEVRON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
+# The home page's header is yellow in light and dark, but the list below it has
+# the page's own colors. Here rather than in home.css, so that it also reaches
+# releases that are already out.
+HOME_STYLE = """<style>
+.home .versions summary { border-color: rgb(26 23 16 / 45%); color: var(--crust); }
+.home .versions summary:hover, .home .versions[open] summary { border-color: var(--crust); background: rgb(26 23 16 / 9%); color: var(--crust); }
+.home .top .versions li a:hover { background: var(--raised); }
+.home .top .versions li a:focus-visible { outline-color: var(--link); }
+</style>
+"""
 
 
 def git(*args):
@@ -69,14 +79,18 @@ def address(source, version, page, places, pages):
     return os.path.join(os.path.relpath(places[version] or ".", source or "."), name).removeprefix("./")
 
 
+def label(version):
+    return escape(version if version == "main" else f"v{version}")
+
+
 def menu(version, page, places, pages, latest):
     items = []
     for other, place in places.items():
         current = ' aria-current="true"' if other == version else ""
         about = " <small>latest</small>" if other == latest else " <small>not released yet</small>" if other == "main" else ""
-        items.append(f'<li><a href="{address(places[version], other, page, places, pages)}"{current}>{escape(other)}{about}</a></li>')
+        items.append(f'<li><a href="{address(places[version], other, page, places, pages)}"{current}>{label(other)}{about}</a></li>')
     return (
-        f'<details class="versions"><summary aria-label="Version {escape(version)}, choose another">{escape(version)}{CHEVRON}</summary>'
+        f'<details class="versions"><summary aria-label="Version {label(version)}, choose another">{label(version)}{CHEVRON}</summary>'
         f'<ul>{"".join(items)}</ul></details>'
     )
 
@@ -87,10 +101,10 @@ def note(version, page, places, pages, latest):
     about = (
         "These pages are about the main branch and may describe things that aren't released yet."
         if version == "main"
-        else f"These pages are about Butter {escape(version)}, an older release."
+        else f"These pages are about Butter {label(version)}, an older release."
     )
     link = address(places[version], latest, page, places, pages)
-    return f'<p class="version-note">{about} <a href="{link}">Go to {escape(latest)}, the latest</a></p>'
+    return f'<p class="version-note">{about} <a href="{link}">Go to {label(latest)}, the latest</a></p>'
 
 
 def descriptions(home):
@@ -160,6 +174,8 @@ def main(target):
             if len(places) > 1:
                 where = (version, "index.html" if name == "404.html" else name, places, pages, latest)
                 text = text.replace(MENU, menu(*where)).replace(NOTE, note(*where))
+                if name == "index.html":
+                    text = text.replace("</head>", f"{HOME_STYLE}</head>", 1)
             if place:
                 # Search engines find the latest release.
                 text = text.replace("</head>", '<meta name="robots" content="noindex">\n</head>', 1)
