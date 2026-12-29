@@ -32,6 +32,7 @@ use crate::import::{Level, Report};
 use crate::local::{CLIENT_CERTIFICATE_SECRETS, LocalSettings, PROXY_PASSWORD, PROXY_SECRETS};
 use crate::model::{About, Auth, Body, Defaults, Environment, Example, KeyValue, Request};
 use crate::secrets::{LOCAL_DIR, SECRETS_FILE, SecretError, SecretStore};
+use crate::specification;
 
 /// Script files beside `.butter` files, by the field they fill.
 const JS_SCRIPTS: [&str; 3] = ["pre.js", "post.js", "test.js"];
@@ -42,6 +43,8 @@ const PY_SCRIPTS: [&str; 3] = ["pre.py", "post.py", "test.py"];
 /// they replace, and what doesn't carry over.
 #[derive(Debug)]
 pub struct Conversion {
+    /// The API descriptions named in the collection, by folder.
+    specifications: Vec<(PathBuf, PathBuf)>,
     pub from: Format,
     pub to: Format,
     /// The collection converted.
@@ -219,6 +222,7 @@ impl Collection {
             (Vec::new(), Vec::new())
         };
         Ok(Conversion {
+            specifications: specification::files(self),
             from: self.format,
             to,
             source: self.root.clone(),
@@ -954,10 +958,26 @@ impl Planner<'_> {
                 "auth",
             ],
             Kind::Folder | Kind::Settings => &[
-                "format", "name", "order", "headers", "auth", "vars", "captures", "docs",
+                "format",
+                "name",
+                "order",
+                "specification",
+                "headers",
+                "auth",
+                "vars",
+                "captures",
+                "docs",
             ],
             Kind::Collection => &[
-                "format", "name", "ignore", "headers", "auth", "vars", "captures", "docs",
+                "format",
+                "name",
+                "ignore",
+                "specification",
+                "headers",
+                "auth",
+                "vars",
+                "captures",
+                "docs",
             ],
             Kind::Environment => &["format", "vars", "secrets", "color"],
         };
@@ -1554,6 +1574,12 @@ impl Conversion {
             written.push(rel.clone());
         }
         done.written = written.len();
+        // The collection works without them.
+        if let Ok(converted) = Collection::open(&self.target) {
+            for (dir, file) in &self.specifications {
+                let _ = specification::remember(&converted, dir, file);
+            }
+        }
         if fresh {
             for (environment, name) in &self.secrets {
                 match from.get(environment, name) {

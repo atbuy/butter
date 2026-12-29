@@ -4,11 +4,11 @@ A test is worth having when it fails once the API breaks. Tests copied from a re
 
 ## Steps
 
-1. Find out what the API should do: its specification (often `openapi.yaml` in the repository), its code, or the user. Note the status, content type, required fields, their types and limits.
+1. Find out what the API should do: `get_specification`, the API's code, or the user. Note the status, content type, required fields, their types and limits.
 2. Read the request with `get_request`. Keep the checks that are still right.
 3. Send it with `send_request`, if you may, to see that it works at all.
-4. Compare the response with step 1. When they differ, tell the user what you expected and what came. Don't write a test that accepts the difference.
-5. Write the tests with `set_tests`, then run them with `run_tests`.
+4. Look at the answer's `specification` line, and compare the response with step 1 yourself: the check knows types and formats, not rules such as totals. When they differ, tell the user what you expected and what came. Don't write a test that accepts the difference.
+5. Write the tests with `set_tests`, then run them with `run_tests`. `list_untested` says what is left.
 6. Tell the user what is tested, what isn't, and what is unconfirmed.
 
 When a response is all you have, put this above the tests that rest on it, and tell the user:

@@ -10,6 +10,7 @@ use butter_core::collection::{Collection, Format, ImportSettings, Synced, file_s
 use butter_core::import::har::{self, Kind};
 use butter_core::import::{self, Import, ImportError, Level, Options, Report, Source};
 use butter_core::secrets::{self, SecretStore};
+use butter_core::specification;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -59,6 +60,8 @@ pub struct Loaded {
     /// Kinds chosen at first: those an API client usually wants.
     kinds: Vec<Kind>,
     preview: Result<Import, ImportError>,
+    /// The API description, when that is what is imported.
+    specification: Option<PathBuf>,
 }
 
 /// Reads `paths` and works out what each is: a collection file with its
@@ -97,6 +100,7 @@ pub fn load(paths: &[PathBuf]) -> Result<Loaded, String> {
             overview: None,
             kinds: Vec::new(),
             preview: Ok(preview),
+            specification: None,
         });
     }
     let (overview, kinds) = if source == Source::Har {
@@ -119,6 +123,7 @@ pub fn load(paths: &[PathBuf]) -> Result<Loaded, String> {
         kinds: kinds.clone(),
     };
     let preview = import::read(&text, &options);
+    let specification = matches!(source, Source::OpenApi { .. }).then(|| paths[0].clone());
     Ok(Loaded {
         file_names,
         text,
@@ -126,6 +131,7 @@ pub fn load(paths: &[PathBuf]) -> Result<Loaded, String> {
         overview,
         kinds,
         preview,
+        specification,
     })
 }
 
@@ -356,6 +362,7 @@ impl ImportForm {
         };
         let format = self.format;
         let store = self.store.clone();
+        let specification = self.loaded.specification.clone();
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -377,14 +384,22 @@ impl ImportForm {
                         } else {
                             ImportSettings::Folder
                         };
-                        collection
+                        let added = collection
                             .add_import(
                                 &dir.unwrap_or_default(),
                                 &imported,
                                 settings,
                                 store.as_ref(),
                             )
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| e.to_string())?;
+                        if let (Some(file), Some(home)) = (&specification, &added.home)
+                            // Read again: the import made its folders.
+                            && let Ok(collection) = Collection::open(&root)
+                        {
+                            // The requests are there all the same.
+                            let _ = specification::remember(&collection, home, file);
+                        }
+                        Ok::<_, String>(added)
                     }
                 })
                 .await;
@@ -1312,5 +1327,11 @@ mod tests {
         // The two environments, already there.
         assert_eq!(notes, 2);
         assert!(root.join("ping/ping.butter").is_file());
+        // Responses can be compared with it from now on.
+        let settings = std::fs::read_to_string(root.join("collection.butter")).unwrap();
+        assert!(
+            settings.contains("specification = \"../newer.yaml\"\n"),
+            "{settings}"
+        );
     }
 }

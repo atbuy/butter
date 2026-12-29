@@ -65,6 +65,11 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     })
                     .to_string(),
                 ),
+                "/orders" => (
+                    "200 OK",
+                    "",
+                    r#"{"id":"7","password":"hunter2-hunter2","total":3}"#.to_owned(),
+                ),
                 "/big" => ("200 OK", "", "x".repeat(50_000)),
                 _ => (
                     "200 OK",
@@ -695,4 +700,134 @@ fn every_example_in_the_guide_works() {
         }),
     )
     .unwrap();
+}
+
+const SPECIFICATION: &str = "openapi: 3.0.3
+info: {title: Shop, version: '1'}
+paths:
+  /orders:
+    get:
+      responses:
+        '200': {description: Orders, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        '404': {description: None}
+  /me:
+    get:
+      responses: {'200': {description: Me}}
+  /untouched:
+    delete:
+      responses: {'204': {description: Gone}}
+components:
+  schemas:
+    Order: {type: object, properties: {id: {type: integer}, total: {type: number}, password: {type: integer}}}
+    Other: {type: object}
+";
+
+#[test]
+fn responses_are_compared_with_the_specification() {
+    let shop = Shop::new();
+    shop.request("4-orders", "GET", "/orders", "");
+    let nothing = shop.call("get_specification", json!({})).unwrap_err();
+    has(&nothing, &["doesn't say which specification"]);
+    has(
+        &shop.call("list_requests", json!({})).unwrap(),
+        &["Specification: none is named"],
+    );
+    shop.write("../openapi.yaml", SPECIFICATION);
+    shop.write(
+        "collection.butter",
+        "format = 1\nname = \"Shop\"\nspecification = \"../openapi.yaml\"\n",
+    );
+    has(
+        &shop.call("list_requests", json!({})).unwrap(),
+        &["openapi.yaml (OpenAPI 3.0"],
+    );
+    has(
+        &shop.call("get_specification", json!({})).unwrap(),
+        &[
+            "GET /orders  4-orders.butter",
+            "DELETE /untouched  no request",
+        ],
+    );
+    let one = shop
+        .call("get_specification", json!({"request": "4-orders"}))
+        .unwrap();
+    has(&one, &["/orders:", "Order:", "integer"]);
+    lacks(&one, &["Other", "/me", HIDDEN]);
+    has(
+        &shop
+            .call("check_response", json!({"request": "4-orders"}))
+            .unwrap_err(),
+        &["send the request first"],
+    );
+
+    let answer = shop.send("4-orders", "local").unwrap();
+    has(
+        &answer,
+        &[
+            "specification  2 differences from GET /orders, response 200",
+            r#"res.body.id  expected a whole number, got "7""#,
+            &format!("res.body.password  expected a whole number, got {HIDDEN}"),
+        ],
+    );
+    lacks(&answer, &["hunter2"]);
+    let again = shop
+        .call("check_response", json!({"request": "4-orders"}))
+        .unwrap();
+    has(
+        &again,
+        &["environment    local", "2 differences", "res.body.id"],
+    );
+    lacks(&again, &["hunter2"]);
+    // It is information, not a failed test.
+    has(
+        &shop
+            .call(
+                "run_tests",
+                json!({"environment": "local", "path": "4-orders"}),
+            )
+            .unwrap(),
+        &["1 of 1 passed", "0 match, 1 differ"],
+    );
+    let answer = shop.send("3-key", "local").unwrap();
+    has(
+        &answer,
+        &["not compared", "no operation with its method and path"],
+    );
+
+    has(
+        &shop.call("list_untested", json!({})).unwrap(),
+        &[
+            "3 of 3 operations",
+            "GET /orders  no tests  in 4-orders.butter",
+            "DELETE /untouched  no request",
+        ],
+    );
+    shop.call(
+        "set_tests",
+        json!({
+            "request": "4-orders.butter",
+            "version": shop.version("4-orders.butter"),
+            "assertions": [{"check": "res.status", "expect": "eq 200"}],
+        }),
+    )
+    .unwrap();
+    has(
+        &shop.call("list_untested", json!({})).unwrap(),
+        &["GET /orders  not tested: 404  in"],
+    );
+}
+
+#[test]
+fn a_file_that_is_no_specification_is_not_shown() {
+    let shop = Shop::new();
+    shop.write("../notes.txt", "private words\n");
+    shop.write(
+        "collection.butter",
+        "format = 1\nname = \"Shop\"\nspecification = \"../notes.txt\"\n",
+    );
+    let why = shop.call("get_specification", json!({})).unwrap_err();
+    has(&why, &["isn't an API description"]);
+    lacks(&why, &["private"]);
+    let sent = shop.send("2-me", "local").unwrap();
+    has(&sent, &["warning:", "isn't an API description"]);
 }

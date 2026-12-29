@@ -91,7 +91,10 @@ impl Collection {
                 report.add(note.level, note.message.clone(), place);
             }
         }
-        let mut added = Added::default();
+        let mut added = Added {
+            home: Some(dir.to_path_buf()),
+            ..Added::default()
+        };
         for (target, items) in plan {
             match self.add_items(&target, &items) {
                 Ok(paths) => added.paths.extend(paths),

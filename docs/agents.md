@@ -64,14 +64,19 @@ Python scripts aren't sandboxed, so they never run for agents, even when you all
 | `list_environments` | Lists the environments the agent may use, with secrets by name    |
 | `send_request`      | Sends one request, and says where it really went                  |
 | `run_tests`         | Runs a folder or the whole collection                             |
+| `get_specification` | Shows what the specification says about one operation              |
+| `check_response`    | Compares the last response with the specification again            |
+| `list_untested`     | Lists operations and statuses no test covers                      |
 | `test_guide`        | Tells the agent how to write good tests                           |
 | `set_tests`         | Replaces a request's assertions or JavaScript tests               |
 
 Every answer to a send names the environment and the final address. Values that requests keep, such as the token of a login, last until the agent quits, for each environment apart. A run stops after about 25 seconds, before agents stop waiting, and the agent goes on from there.
 
+Most agents ask you before they use a tool that sends or writes. `codex exec` can't ask, so it refuses those tools until its settings for the server have `default_tools_approval_mode = "approve"`.
+
 ## Good tests
 
-A test written from a response only says that nothing changed, bugs included. Give the agent your API's specification, or point it to the code. Butter tells agents to report a difference between the two rather than write a test that accepts it, and to mark tests written only from a response as unconfirmed. They are still an agent's tests: read them before you commit.
+A test written from a response only says that nothing changed, bugs included. Give the agent your API's specification, or point it to the code. When the collection [names its specification](specification.md), every answer says how the response compares with it. Butter tells agents to report a difference between the two rather than write a test that accepts it, and, without a specification, to mark tests written from a response as unconfirmed. They are still an agent's tests: read them before you commit.
 
 ## What this doesn't protect against
 

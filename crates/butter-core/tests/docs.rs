@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use butter_core::butter::write;
 use butter_core::collection::{Collection, Node, RequestFile};
+use butter_core::specification::Specifications;
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 fn docs() -> PathBuf {
@@ -97,12 +98,13 @@ fn every_example_file_is_read_whole() {
         "collection-files.md",
         "variables.md",
         "assertions.md",
+        "specification.md",
     ] {
         for (heading, example) in blocks(page) {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path();
+            let root = &dir.path().join("shop");
             for folder in ["environments", "orders"] {
-                fs::create_dir(root.join(folder)).unwrap();
+                fs::create_dir_all(root.join(folder)).unwrap();
             }
             let put = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
             put("collection.butter", "format = 1\nname = \"Docs\"\n");
@@ -112,7 +114,8 @@ fn every_example_file_is_read_whole() {
             );
             let path = match (page, heading.as_str()) {
                 (_, "Examples") => "orders/a.examples.toml",
-                ("collection-files.md", "The collection") => "collection.butter",
+                ("collection-files.md", "The collection")
+                | ("specification.md", "Which file it is") => "collection.butter",
                 ("collection-files.md", "Folders") => "orders/folder.butter",
                 ("collection-files.md", "Environments") => "environments/staging.butter",
                 _ => "orders/a.butter",
@@ -145,6 +148,14 @@ fn every_example_file_is_read_whole() {
                             let document: DocumentMut = example.parse().unwrap();
                             document["ignore"].to_string()
                         });
+                    }
+                    // Written by an import, beside the name.
+                    if example.contains("specification = ") {
+                        fs::write(root.join("../openapi.yaml"), "openapi: 3.0.3\npaths: {}\n")
+                            .unwrap();
+                        let used = Specifications::of(&Collection::open(root).unwrap());
+                        assert_eq!(used.problems().count(), 0);
+                        text.push_str("specification = \"../openapi.yaml\"\n");
                     }
                     text
                 }

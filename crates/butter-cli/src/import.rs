@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use anstream::{print, println};
 use butter_core::collection::{Added, Collection, Format as FileKind, ImportSettings};
-use butter_core::import::{self, Import, Item, Level, Note, Options, Report};
+use butter_core::import::{self, Import, Item, Level, Note, Options, Report, Source};
 use butter_core::secrets;
+use butter_core::specification::{self, Remembered};
 use serde_json::{Value, json};
 
-use crate::report::usage_error;
+use crate::report::{usage_error, warning};
 use crate::style::{self, BOLD, DIM, FAIL, TITLE, WARN};
 use crate::{FileFormat, Format, ImportArgs, Outcome};
 
@@ -58,6 +59,8 @@ pub fn import(args: &ImportArgs) -> Outcome {
         }
     };
 
+    let remembered = remember(&destination, args, &imported, &written);
+
     let report = report_of(&imported, &written);
     if let Some(path) = &args.report
         && let Err(err) = std::fs::write(path, report.to_text())
@@ -70,8 +73,11 @@ pub fn import(args: &ImportArgs) -> Outcome {
     }
 
     match args.output {
-        Format::Pretty => print_pretty(args, &destination, &imported, &written),
-        Format::Json => print_json(args, &destination, &imported, &written),
+        Format::Pretty => {
+            print_pretty(args, &destination, &imported, &written);
+            print_remembered(remembered.as_ref());
+        }
+        Format::Json => print_json(args, &destination, &imported, &written, remembered.as_ref()),
     }
     if report.is_complete() {
         Outcome::Passed
@@ -427,7 +433,56 @@ fn write_note(out: &mut String, note: &Note, label: &str, width: usize) {
     }
 }
 
-fn print_json(args: &ImportArgs, destination: &Destination, imported: &Import, added: &Added) {
+/// Remembers the API description the requests come from. `None` when there
+/// is none to remember.
+fn remember(
+    destination: &Destination,
+    args: &ImportArgs,
+    imported: &Import,
+    added: &Added,
+) -> Option<Result<Remembered, String>> {
+    let [source] = args.sources.as_slice() else {
+        return None;
+    };
+    let home = added.home.as_ref()?;
+    if args.dry_run
+        || !matches!(imported.source, Source::OpenApi { .. })
+        || source == Path::new("-")
+    {
+        return None;
+    }
+    let root = match destination {
+        Destination::Existing { collection, .. } => &collection.root,
+        Destination::New { root, .. } => root,
+    };
+    // Read again: the import made its folders.
+    let collection = match Collection::open(root) {
+        Ok(collection) => collection,
+        Err(err) => return Some(Err(err.to_string())),
+    };
+    Some(specification::remember(&collection, home, source))
+}
+
+fn print_remembered(remembered: Option<&Result<Remembered, String>>) {
+    match remembered {
+        Some(Ok(Remembered::InCollection(path))) => {
+            println!("{DIM}Specification: {path}{DIM:#}");
+        }
+        Some(Ok(Remembered::OnThisComputer)) => {
+            println!("{DIM}The specification is remembered on this computer only.{DIM:#}");
+        }
+        Some(Err(why)) => warning(why),
+        None => {}
+    }
+}
+
+fn print_json(
+    args: &ImportArgs,
+    destination: &Destination,
+    imported: &Import,
+    added: &Added,
+    remembered: Option<&Result<Remembered, String>>,
+) {
     let (requests, folders) = imported.counts();
     let (into, collection, new) = match destination {
         Destination::Existing { collection, dir } => {
@@ -484,6 +539,10 @@ fn print_json(args: &ImportArgs, destination: &Destination, imported: &Import, a
             "examples": s.examples,
             "described": s.described,
         })),
+        "specification": remembered.and_then(|r| r.as_ref().ok()).map(|r| match r {
+            Remembered::InCollection(path) => path.clone(),
+            Remembered::OnThisComputer => args.sources[0].display().to_string(),
+        }),
         "complete": report.is_complete(),
         "notes": notes,
     });

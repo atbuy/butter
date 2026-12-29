@@ -10,6 +10,7 @@
 # Guides
 
 - [Scripts and tests](scripts.md)
+- [Check against the specification](specification.md)
 - [Run tests in CI](ci.md)
 - [AI agents](agents.md)
 - [Git and secrets](git.md)

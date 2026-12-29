@@ -30,6 +30,14 @@ Set a variable, overriding every other value (repeatable). NAME alone takes the 
 
 Set the variables in this file, one `NAME=VALUE` a line (repeatable).
 
+### `run --check-spec`
+
+Fail a request whose response isn't what the collection's specification says.
+
+### `run --spec <FILE>`
+
+Check responses against this OpenAPI or Swagger file instead.
+
 ### `run --yes`
 
 Send without asking, even with an environment that asks first.
@@ -226,6 +234,14 @@ Set a variable, overriding every other value (repeatable). NAME alone takes the 
 ### `test --env-file <FILE>`
 
 Set the variables in this file, one `NAME=VALUE` a line (repeatable).
+
+### `test --check-spec`
+
+Fail a request whose response isn't what the collection's specification says.
+
+### `test --spec <FILE>`
+
+Check responses against this OpenAPI or Swagger file instead.
 
 ### `test --yes`
 
@@ -783,6 +799,40 @@ exec butter check-secrets --staged
 | 0    | nothing found                                                       |
 | 1    | something was found (listed)                                        |
 | 2    | DIR can't be read, or `--staged` was given outside a Git repository |
+
+## butter spec
+
+Compare a collection with the API description it was made from.
+
+```sh
+butter spec [OPTIONS] <COMMAND>
+```
+
+### `spec`: examples
+
+```sh
+butter spec untested shop-api
+butter spec show shop-api
+butter spec show shop-api/orders/create-order.butter
+butter spec show shop-api --operation "POST /orders"
+butter test shop-api --check-spec
+```
+
+### `spec`: which specification
+
+The file an OpenAPI or Swagger import came from. It is the `specification` line of collection.butter, or of a folder.butter for the requests inside: a path relative to the collection. When the file is outside the repository, or the collection's files are `.bru` or OpenCollection ones, it is remembered on this machine only. `--spec` gives another one. Nothing is ever fetched.
+
+### `spec`: what counts as tested
+
+A documented status counts when an assertion on `res.status` names it with eq or in, or when a line of a test script that speaks of a status does.
+
+### `spec`: exit codes
+
+| Code | Meaning                                              |
+|------|------------------------------------------------------|
+| 0    | everything is tested, or the specification was shown |
+| 1    | something isn't tested (listed)                      |
+| 2    | there is no specification, or it can't be read       |
 
 ## butter mcp
 

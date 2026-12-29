@@ -1,0 +1,74 @@
+# Check against the specification
+
+When a collection comes from an OpenAPI or Swagger file, Butter can compare every response with what the file says, and list what your tests don't cover yet.
+
+<!-- demo: command -->
+
+```sh
+butter test shop-api --check-spec
+```
+
+## Which file it is
+
+[Importing](import-export.md#import) an API description remembers its file, in the app and from the command line. It is the `specification` line of `collection.butter`, relative to the collection:
+
+```toml
+format = 1
+name = "Shop API"
+specification = "../openapi.yaml"
+```
+
+An import into a folder of a collection puts the line in that folder's `folder.butter`, for the requests inside. For a collection you already have, add the line yourself or import the file again: requests that are there stay as they are.
+
+The line isn't written when others wouldn't have the file, because it is outside the Git repository, or when the collection's files are `.bru` or OpenCollection ones. Butter then remembers the file on your computer only.
+
+Butter reads OpenAPI 3.0 and 3.1, and Swagger 2.0. It never fetches a specification: save one from the web as a file first. What a `$ref` points to in another file isn't checked, and a note says so.
+
+## Comparing responses
+
+`--check-spec` works with `butter run` and `butter test`. `--spec FILE` compares with another file.
+
+```sh
+butter run shop-api/orders/list-orders.butter --env local --check-spec
+butter test shop-api --env ci --check-spec --reporter junit=junit.xml
+```
+
+A request is matched to its operation by method and path. These are compared:
+
+| Part         | What has to fit                                                                       |
+|--------------|---------------------------------------------------------------------------------------|
+| Status       | It is documented, by itself, as a range such as `4XX`, or as `default`                |
+| Content type | It is one of those documented for the status                                          |
+| Headers      | Required ones are there, and values fit their schemas                                 |
+| Body         | JSON fits its schema: types, required fields, allowed values, limits and formats      |
+
+Each difference is reported as a check that failed, with the field it is about:
+
+```output
+✗ res.body.items[0].price matches the specification
+  expected a number, got "12.50" (and 3 more like it)
+```
+
+A field marked `writeOnly`, such as a password, mustn't be in a response. Fields the schema doesn't mention are fine unless it says `additionalProperties: false`. A request the specification doesn't have gets a warning and still counts by its own tests.
+
+## What isn't tested
+
+```sh
+butter spec untested shop-api
+```
+
+This lists operations with no request, with requests but no tests, and documented statuses that no test names. A status counts when an assertion on `res.status` has it after `eq` or `in`, or when a line of a test script has both the word `status` and the number. `default` isn't counted.
+
+The command exits with 1 when something is missing, so a job can insist on full coverage. Give a folder to look at only that part.
+
+## Reading the specification
+
+```sh
+butter spec show shop-api
+butter spec show shop-api/orders/create-order.butter
+butter spec show shop-api --operation "POST /orders"
+```
+
+The first lists the operations and the request for each. The others print the part of the file about one operation, with every schema it uses.
+
+[AI agents](agents.md) have the same checks.

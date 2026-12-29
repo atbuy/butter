@@ -51,6 +51,18 @@ name = "Shop API"
 ignore = ["node_modules", ".git", "tools/fixtures"]
 ```
 
+### `specification`
+
+The OpenAPI or Swagger file the requests come from, relative to the collection. Importing one writes the line. Responses can be [compared with it](specification.md).
+
+```toml
+format = 1
+name = "Shop API"
+specification = "../openapi.yaml"
+```
+
+A folder can have its own, in `folder.butter`, for the requests inside. It is relative to the collection too.
+
 ## Folders
 
 `folder.butter` gives a folder a name of its own, a place among the others, and settings for the requests inside. A folder without the file works too.

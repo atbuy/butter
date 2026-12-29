@@ -12,6 +12,7 @@ mod mcp;
 mod reference;
 mod report;
 mod run;
+mod spec;
 mod style;
 mod test;
 
@@ -67,6 +68,10 @@ enum Command {
     /// Look for secrets in what a commit would take, or in a collection's files
     #[command(after_long_help = CHECK_SECRETS_EXAMPLES)]
     CheckSecrets(CheckSecretsArgs),
+
+    /// Compare a collection with the API description it was made from
+    #[command(after_long_help = SPEC_EXAMPLES)]
+    Spec(SpecArgs),
 
     /// Let AI agents use Butter, as far as you allow in the app
     #[command(after_long_help = MCP_EXAMPLES)]
@@ -138,6 +143,74 @@ struct CheckSecretsArgs {
     /// Output format
     #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
     output: Format,
+}
+
+const SPEC_EXAMPLES: &str = "\
+Examples:
+  butter spec untested shop-api
+  butter spec show shop-api
+  butter spec show shop-api/orders/create-order.butter
+  butter spec show shop-api --operation \"POST /orders\"
+  butter test shop-api --check-spec
+
+Which specification:
+  The file an OpenAPI or Swagger import came from. It is the `specification`
+  line of collection.butter, or of a folder.butter for the requests inside: a
+  path relative to the collection. When the file is outside the repository, or
+  the collection's files are .bru or OpenCollection ones, it is remembered on
+  this machine only. --spec gives another one. Nothing is ever fetched.
+
+What counts as tested:
+  A documented status counts when an assertion on res.status names it with eq
+  or in, or when a line of a test script that speaks of a status does.
+
+Exit codes:
+  0  everything is tested, or the specification was shown
+  1  something isn't tested (listed)
+  2  there is no specification, or it can't be read";
+
+#[derive(Debug, Args)]
+struct SpecArgs {
+    #[command(subcommand)]
+    command: SpecCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum SpecCommand {
+    /// List the operations and statuses no test covers
+    Untested(UntestedArgs),
+    /// List the operations, or show what the specification says about one
+    Show(ShowArgs),
+}
+
+#[derive(Debug, Args)]
+struct UntestedArgs {
+    /// The collection, or a folder of it
+    #[arg(value_name = "PATH", default_value = ".")]
+    path: PathBuf,
+
+    /// Use this specification rather than the collection's
+    #[arg(long, value_name = "FILE")]
+    spec: Option<PathBuf>,
+
+    /// Output format
+    #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
+    output: Format,
+}
+
+#[derive(Debug, Args)]
+struct ShowArgs {
+    /// The collection, a folder, or the request whose operation to show
+    #[arg(value_name = "PATH", default_value = ".")]
+    path: PathBuf,
+
+    /// The operation to show, such as \"POST /orders\", or its operationId
+    #[arg(long, value_name = "OPERATION")]
+    operation: Option<String>,
+
+    /// Use this specification rather than the collection's
+    #[arg(long, value_name = "FILE")]
+    spec: Option<PathBuf>,
 }
 
 const MCP_EXAMPLES: &str = "\
@@ -832,6 +905,15 @@ struct SendArgs {
     #[arg(long = "env-file", value_name = "FILE")]
     env_files: Vec<PathBuf>,
 
+    /// Fail a request whose response isn't what the collection's
+    /// specification says
+    #[arg(long)]
+    check_spec: bool,
+
+    /// Check responses against this OpenAPI or Swagger file instead
+    #[arg(long, value_name = "FILE")]
+    spec: Option<PathBuf>,
+
     /// Send without asking, even with an environment that asks first
     #[arg(long)]
     yes: bool,
@@ -1261,6 +1343,10 @@ fn main() -> ExitCode {
         Command::Convert(args) => convert::convert(&args),
         Command::Export(args) => export::export(&args),
         Command::CheckSecrets(args) => check_secrets::check(&args),
+        Command::Spec(args) => match &args.command {
+            SpecCommand::Untested(args) => spec::untested(args),
+            SpecCommand::Show(args) => spec::show(args),
+        },
         Command::Mcp(args) => match &args.command {
             Some(McpCommand::Setup(setup)) => mcp::setup::setup(setup),
             None => mcp::serve(&args.dir),

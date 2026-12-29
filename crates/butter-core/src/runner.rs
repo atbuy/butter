@@ -36,6 +36,7 @@ use crate::prepare::Reach;
 use crate::script::Limits;
 use crate::secrets::SecretStore;
 use crate::sending::{Iteration, Memory, NotReady, PythonAccess, Ready, Report, Scripts, Send};
+use crate::specification::Specifications;
 use crate::vars::Layer;
 
 /// One row of a data file: column names and values.
@@ -396,6 +397,9 @@ pub struct Runner<'a> {
     pub python: PythonAccess<'a>,
     /// What the requests and their scripts may use on this computer.
     pub reach: Reach,
+    /// What every response is compared with, when asked: a difference fails
+    /// the request.
+    pub specifications: Option<&'a Specifications>,
 }
 
 impl Runner<'_> {
@@ -766,6 +770,22 @@ impl Runner<'_> {
             &mut ran.report,
         );
         ran.warnings.extend(warnings);
+        if let Some(specifications) = self.specifications {
+            let sent = ran.request.as_ref().map(|r| r.url.as_str());
+            match specifications.check(place.entry, sent, exchange.response()) {
+                // A request without tests still counts by its status.
+                Ok(checked) if checked.matches() && !ran.report.checked() => {
+                    ran.warnings.extend(checked.notes);
+                }
+                Ok(checked) => {
+                    ran.report.assertions.extend(checked.assertions());
+                    ran.warnings.extend(checked.notes);
+                }
+                Err(why) => ran
+                    .warnings
+                    .push(format!("the response isn't checked: {why}")),
+            }
+        }
         ran.result = RanResult::Response(exchange);
         ran
     }

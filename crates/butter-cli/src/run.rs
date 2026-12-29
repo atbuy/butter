@@ -18,11 +18,12 @@ use butter_core::script::Limits;
 use butter_core::secrets::{self, MemoryStore, SecretStore};
 use butter_core::sending::{Memory, PythonAccess};
 use butter_core::snippet;
+use butter_core::specification::Specifications;
 use butter_core::vars::{Layer, Source, Variables};
 
 use crate::confirm;
 use crate::report::{self, Reporter};
-use crate::{Outcome, RunArgs, SendArgs};
+use crate::{Outcome, RunArgs, SendArgs, spec};
 
 pub use butter_core::runner::{Ran, RanResult};
 
@@ -71,6 +72,15 @@ impl Summary {
     }
 }
 
+/// What the scripts may use, and what responses are compared with.
+pub fn checks(
+    plan: &Plan,
+    args: &SendArgs,
+) -> Result<(PythonGate, Option<Specifications>), String> {
+    let python = PythonGate::new(plan, args)?;
+    Ok((python, spec::wanted(args, &plan.collection)?))
+}
+
 pub async fn run(args: RunArgs) -> Outcome {
     let started = Instant::now();
     let plan = match Plan::load(&args.path, &args.send) {
@@ -101,9 +111,8 @@ pub async fn run(args: RunArgs) -> Outcome {
         report::usage_error(&message);
         return Outcome::Usage;
     }
-    let options = send_options(&args.send);
-    let python = match PythonGate::new(&plan, &args.send) {
-        Ok(python) => python,
+    let (python, specifications) = match checks(&plan, &args.send) {
+        Ok(checks) => checks,
         Err(message) => {
             report::usage_error(&message);
             return Outcome::Usage;
@@ -146,12 +155,13 @@ pub async fn run(args: RunArgs) -> Outcome {
         secrets: secrets.as_ref(),
         overrides: Some(&plan.overrides),
         client: &client,
-        options: &options,
+        options: &send_options(&args.send),
         limits: Limits::default(),
         settings: &settings,
         cancel: &cancel,
         python: python.access(),
         reach: butter_core::prepare::Reach::Everything,
+        specifications: specifications.as_ref(),
     };
     let mut memory = Memory::new();
     let totals = runner

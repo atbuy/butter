@@ -44,6 +44,8 @@ not imported  OpenID Connect auth isn't supported: its settings are kept, but re
 
 Import a newer version of an API description into the same collection to add its new operations and keep your edits.
 
+Butter remembers which file an API description was, to [compare responses with it](specification.md).
+
 ### Examples
 
 Example responses come along. From an API description, each response of an operation becomes an example of its request. When the description gives no example body, Butter makes one from the schema and says so in the example's description. A newer version adds examples for responses that had none and leaves yours alone.

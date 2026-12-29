@@ -157,9 +157,8 @@ pub async fn test(args: TestArgs) -> Outcome {
     if let Err(message) = confirm::before_sending(&plan, &args.send, &items, settings.rounds()) {
         return usage(&message);
     }
-    let options = run::send_options(&args.send);
-    let python = match run::PythonGate::new(&plan, &args.send) {
-        Ok(python) => python,
+    let (python, specifications) = match run::checks(&plan, &args.send) {
+        Ok(checks) => checks,
         Err(message) => return usage(&message),
     };
 
@@ -193,12 +192,13 @@ pub async fn test(args: TestArgs) -> Outcome {
         secrets: secrets.as_ref(),
         overrides: Some(&plan.overrides),
         client: &client,
-        options: &options,
+        options: &run::send_options(&args.send),
         limits: Limits::default(),
         settings: &settings,
         cancel: &cancel,
         python: python.access(),
         reach: butter_core::prepare::Reach::Everything,
+        specifications: specifications.as_ref(),
     };
     let mut memory = Memory::new();
     let mut done = |ran: &Ran| {

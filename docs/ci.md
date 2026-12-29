@@ -112,6 +112,10 @@ butter test . --include 'orders/**' --exclude '**/*-admin.butter'
 
 Tags are set on the request's Docs tab in the app, or in its file: `tags = ["smoke"]` in a `.butter` file, or a `tags: [ smoke ]` list in the meta block of a `.bru` file.
 
+## Comparing with the specification
+
+`--check-spec` fails a request whose response isn't what the collection's OpenAPI file says, and `butter spec untested` lists what no test covers. See [Check against the specification](specification.md).
+
 ## Rounds and data files
 
 `--iterations 5` runs the requests five times. `--data rows.csv` runs them once for each row of a CSV file, whose first line names the columns, or of a JSON file holding a list of objects. A row's values fill `{{placeholders}}` and are there for scripts as iteration data. `--delay 200ms` waits between requests, and `--bail` stops at the first failure.

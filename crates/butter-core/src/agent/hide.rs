@@ -190,6 +190,16 @@ impl Hide {
     /// `text` with everything hidden: known values, those beside a hidden
     /// name, and what has the shape of a key or token.
     pub fn text(&self, text: &str) -> String {
+        self.all(text, true)
+    }
+
+    /// Like [`Self::text`], for the YAML of a specification: what is on the
+    /// lines below `password:` describes the field, and is no value of it.
+    pub fn outline(&self, text: &str) -> String {
+        self.all(text, false)
+    }
+
+    fn all(&self, text: &str, across_lines: bool) -> String {
         let mut text = self.mask(text, 1);
         if let Some(pairs) = &self.pairs {
             text = pairs
@@ -197,7 +207,11 @@ impl Hide {
                     let value = &found["value"];
                     let bare = value.trim_matches(['\\', '"', '\'']);
                     // A variable's name says nothing about its value.
-                    if bare.is_empty() || is_variable(bare) || value.contains(HIDDEN) {
+                    if bare.is_empty()
+                        || is_variable(bare)
+                        || value.contains(HIDDEN)
+                        || (!across_lines && found["name"].trim_start().contains('\n'))
+                    {
                         return found[0].to_owned();
                     }
                     let quote = value.find(bare).map_or("", |at| &value[..at]);
@@ -293,6 +307,21 @@ mod tests {
             assert!(shown.contains(HIDDEN), "{shown}");
             assert!(!shown.contains("s3cret"), "{shown}");
         }
+    }
+
+    #[test]
+    fn a_specification_keeps_what_describes_a_field() {
+        let mut hide = hide();
+        hide.secret("hunter2-hunter2");
+        let schema = "properties:\n  password:\n    type: string\n";
+        assert_eq!(hide.outline(schema), schema);
+        assert!(hide.text(schema).contains(HIDDEN));
+        let example = "example:\n  password: letmein\n  other: hunter2-hunter2\n";
+        let shown = hide.outline(example);
+        assert!(
+            !shown.contains("letmein") && !shown.contains("hunter2"),
+            "{shown}"
+        );
     }
 
     #[test]

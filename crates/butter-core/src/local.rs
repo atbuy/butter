@@ -61,6 +61,11 @@ pub struct LocalSettings {
     /// between folders.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     ignored_differences: BTreeMap<String, IgnoredFields>,
+    /// The API descriptions requests come from, by folder, empty for the
+    /// whole collection: those its files can't name (see
+    /// [`crate::specification`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    specifications: BTreeMap<String, String>,
     /// Keys of later versions, kept on save.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -252,6 +257,28 @@ impl TrustedCertificate {
 /// The key of the collection's Python, read by [`LocalSettings::python`].
 const PYTHON: &str = "python";
 
+/// Moves what is kept for `old`, and for what is inside it, to `new`.
+fn moved<T>(kept: &mut BTreeMap<String, T>, old: &Path, new: Option<&Path>) -> bool {
+    let keys: Vec<String> = kept
+        .keys()
+        .filter(|key| Path::new(key).starts_with(old))
+        .cloned()
+        .collect();
+    for key in &keys {
+        let value = kept.remove(key);
+        let rest = Path::new(key).strip_prefix(old).ok();
+        if let (Some(value), Some(rest), Some(new)) = (value, rest, new) {
+            let to = if rest.as_os_str().is_empty() {
+                slashes(new)
+            } else {
+                slashes(&new.join(rest))
+            };
+            kept.insert(to, value);
+        }
+    }
+    !keys.is_empty()
+}
+
 impl LocalSettings {
     /// The file the settings of the collection in `root` are kept in.
     pub fn path(root: &Path) -> PathBuf {
@@ -341,29 +368,25 @@ impl LocalSettings {
         }
     }
 
+    /// The API description of the requests in `dir`, kept for this computer.
+    pub fn specification(&self, dir: &Path) -> Option<&str> {
+        self.specifications.get(&slashes(dir)).map(String::as_str)
+    }
+
+    pub fn set_specification(&mut self, dir: &Path, file: Option<&str>) {
+        let key = slashes(dir);
+        match file {
+            Some(file) => self.specifications.insert(key, file.to_owned()),
+            None => self.specifications.remove(&key),
+        };
+    }
+
     /// After the request or folder at `old` was moved to `new`: what is kept
     /// for it follows. With no `new` it was deleted, and what was kept goes
     /// too. Tells whether anything changed.
     pub fn request_moved(&mut self, old: &Path, new: Option<&Path>) -> bool {
-        let moved: Vec<String> = self
-            .ignored_differences
-            .keys()
-            .filter(|key| Path::new(key).starts_with(old))
-            .cloned()
-            .collect();
-        for key in &moved {
-            let fields = self.ignored_differences.remove(key);
-            let rest = Path::new(key).strip_prefix(old).ok();
-            if let (Some(fields), Some(rest), Some(new)) = (fields, rest, new) {
-                let to = if rest.as_os_str().is_empty() {
-                    slashes(new)
-                } else {
-                    slashes(&new.join(rest))
-                };
-                self.ignored_differences.insert(to, fields);
-            }
-        }
-        !moved.is_empty()
+        let differences = moved(&mut self.ignored_differences, old, new);
+        moved(&mut self.specifications, old, new) || differences
     }
 
     /// Whether sending with this environment asks first.

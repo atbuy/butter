@@ -429,6 +429,7 @@ fn run_on_this_thread(
         cancel,
         python: job.python.access(),
         reach: Reach::Everything,
+        specifications: None,
     };
     let mut memory = job.memory.clone();
     let started = std::time::SystemTime::now();

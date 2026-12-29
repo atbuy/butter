@@ -29,6 +29,10 @@ pub struct Added {
     /// Set when the import updated what an earlier import of the same API
     /// description made: only new operations were added.
     pub sync: Option<Synced>,
+    /// The folder that holds what came from it, relative to the root and
+    /// empty for the whole collection; `None` when that is no folder of its
+    /// own.
+    pub home: Option<PathBuf>,
 }
 
 /// How an update from a newer API description went.
@@ -147,6 +151,11 @@ impl Collection {
         let mut added = Added {
             paths: paths.clone(),
             examples_left_out: self.misfits(&items),
+            home: match settings {
+                ImportSettings::Collection => Some(PathBuf::new()),
+                ImportSettings::Folder if wrap => paths.first().cloned(),
+                ImportSettings::Folder => None,
+            },
             ..Added::default()
         };
         for environment in &import.environments {

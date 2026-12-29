@@ -15,13 +15,14 @@ use std::time::{Duration, Instant};
 use butter_core::agent::{Access, Agents, FileChanges, Grant, HIDDEN, Hide, Permissions, Refusal};
 use butter_core::assertions;
 use butter_core::collection::{Collection, Folder, Format, RequestEntry, RequestFile};
-use butter_core::http::{Client, ErrorKind, Hop, Options, SendError, format_duration};
+use butter_core::http::{Client, ErrorKind, Hop, Options, Response, SendError, format_duration};
 use butter_core::model::{Auth, Body, Environment, KeyValue, PartValue};
 use butter_core::protect::Protection;
 use butter_core::runner::{self, Event, Ran, RanResult, Runner, Settings, Stopped, Verdict};
 use butter_core::script::{self, Limits, Script};
 use butter_core::secrets::{self, MemoryStore, SecretStore};
 use butter_core::sending::{Memory, PythonAccess};
+use butter_core::specification::{Checked, Specifications};
 use butter_core::vars;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -41,6 +42,10 @@ const BODY: usize = 20_000;
 const FAILED_BODY: usize = 1_500;
 /// The most of a body looked at, in bytes.
 const BODY_READ: usize = 2 * 1024 * 1024;
+/// The most differences from the specification shown with an answer.
+const DIFFERENCES: usize = 20;
+/// How many requests' last responses are kept.
+const KEPT: usize = 50;
 /// The most of one message shown, in characters.
 const MESSAGE: usize = 600;
 /// The most lines of a script's log shown.
@@ -76,6 +81,8 @@ pub struct Butter {
     /// What scripts set, for each collection and environment apart: a token
     /// from one environment never goes to another.
     memories: Mutex<Memories>,
+    /// The last response to each request, to compare again.
+    last: Mutex<HashMap<PathBuf, Last>>,
     /// Values hidden in earlier answers, which later ones may repeat.
     seen: Mutex<BTreeSet<String>>,
 }
@@ -119,6 +126,36 @@ struct RunTests {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct GetSpecification {
+    collection: Option<String>,
+    request: Option<String>,
+    operation: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckResponse {
+    collection: Option<String>,
+    request: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListUntested {
+    collection: Option<String>,
+    folder: Option<String>,
+}
+
+/// The last response to a request.
+struct Last {
+    environment: String,
+    url: String,
+    response: Response,
+    hide: Hide,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetTests {
     collection: Option<String>,
     request: String,
@@ -150,6 +187,7 @@ impl Butter {
             dir,
             run_for: RUN_FOR,
             memories: Mutex::default(),
+            last: Mutex::default(),
             seen: Mutex::default(),
         }
     }
@@ -163,6 +201,9 @@ impl Butter {
             "list_environments" => self.list_environments(&agents, &read(arguments)?),
             "send_request" => self.send_request(&agents, &read(arguments)?, call),
             "run_tests" => self.run_tests(&agents, &read(arguments)?, call),
+            "get_specification" => self.get_specification(&agents, &read(arguments)?),
+            "check_response" => self.check_response(&read(arguments)?),
+            "list_untested" => self.list_untested(&agents, &read(arguments)?),
             "test_guide" => Ok(tools::TEST_GUIDE.to_owned()),
             "set_tests" => self.set_tests(&agents, &read(arguments)?),
             _ => Err(format!("There is no tool named `{name}`.")),
@@ -282,6 +323,7 @@ impl Butter {
         for problem in &collection.problems {
             let _ = writeln!(out, "Can't be read: {problem}");
         }
+        out.push_str(&specified(&collection));
         Ok(hide.text(out.trim_end()))
     }
 
@@ -391,6 +433,96 @@ impl Butter {
         Ok(format!("{}\n\n{files}", out.trim_end()))
     }
 
+    // ----- The specification -----
+
+    fn get_specification(&self, agents: &Agents, asked: &GetSpecification) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        let hide = self.hide(&agents.permissions(&collection.root).hidden);
+        let specifications = known(&collection)?;
+        let excerpt = match (&asked.request, &asked.operation) {
+            (Some(_), Some(_)) => {
+                return Err("Give `request` or `operation`, not both.".to_owned());
+            }
+            (Some(request), None) => {
+                let entry = find(&collection, request)?.1;
+                let (specification, operation) =
+                    specifications.operation_of(entry, None).ok_or_else(|| {
+                        format!(
+                            "The specification has no operation for {} {}. Call get_specification \
+                             without arguments to see those it has.",
+                            entry.request.method.map_or("GET", |m| m.as_str()),
+                            entry.request.url
+                        )
+                    })?;
+                specification.excerpt(&operation)
+            }
+            (None, Some(name)) => specifications
+                .all()
+                .find_map(|(_, s)| Some(s.excerpt(&s.operation(name)?)))
+                .ok_or_else(|| format!("The specification has no operation `{name}`."))?,
+            (None, None) => operations(&collection, &specifications),
+        };
+        Ok(cut(hide.outline(&excerpt).trim_end(), BODY))
+    }
+
+    fn check_response(&self, asked: &CheckResponse) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        let (_, entry) = find(&collection, &asked.request)?;
+        let specifications = known(&collection)?;
+        let last = lock(&self.last);
+        let last = last.get(&collection.root.join(&entry.path)).ok_or(
+            "There is no response to check: send the request first, with send_request or run_tests.",
+        )?;
+        let checked = specifications
+            .check(entry, Some(&last.url), &last.response)
+            .map_err(|why| format!("It can't be checked: {why}."))?;
+        let out = format!(
+            "environment    {}\nsent to        {}\nstatus         {} {}\n{}",
+            last.environment,
+            last.url,
+            last.response.status,
+            last.response.reason,
+            compared(&checked, &last.hide, usize::MAX)
+        );
+        Ok(last.hide.text(out.trim_end()))
+    }
+
+    fn list_untested(&self, agents: &Agents, asked: &ListUntested) -> Answer {
+        let collection = self.collection(asked.collection.as_deref())?;
+        let hide = self.hide(&agents.permissions(&collection.root).hidden);
+        let start = match &asked.folder {
+            Some(folder) => folder_path(&collection, folder)?,
+            None => PathBuf::new(),
+        };
+        let coverage = known(&collection)?.untested(&collection, &start);
+        let left = coverage.untested.len();
+        if left == 0 {
+            return Ok(format!(
+                "Tests cover {} and the statuses documented for each.",
+                count(coverage.operations, "operation", "operations")
+            ));
+        }
+        let mut out = format!(
+            "{left} of {} not fully tested\n\n",
+            count(coverage.operations, "operation", "operations")
+        );
+        for untested in coverage.untested.iter().take(LISTED) {
+            let requests: Vec<String> = untested.requests.iter().map(|p| slashes(p)).collect();
+            let _ = writeln!(
+                out,
+                "{}  {}{}{}",
+                untested.operation,
+                untested.missing,
+                if requests.is_empty() { "" } else { "  in " },
+                requests.join(", ")
+            );
+        }
+        if left > LISTED {
+            let _ = writeln!(out, "… and {} more.", left - LISTED);
+        }
+        Ok(hide.text(out.trim_end()))
+    }
+
     // ----- Sending -----
 
     fn send_request(&self, agents: &Agents, asked: &SendRequest, call: &Call) -> Answer {
@@ -422,6 +554,9 @@ impl Butter {
             None => {}
         }
         out.push_str(&results(ran, hide, true));
+        for (_, checked) in &sent.compared {
+            out.push_str(&compared(checked, hide, DIFFERENCES));
+        }
         for warning in &sent.warnings {
             let _ = writeln!(out, "warning: {warning}");
         }
@@ -518,16 +653,12 @@ impl Butter {
         let permissions = agents.permissions(root);
         let choices = || choices(collection, &permissions);
         let environment = environment.map(str::trim).filter(|name| !name.is_empty());
-        let environment = match environment {
-            None => None,
-            Some(name) => Some(
-                collection
-                    .environments
-                    .iter()
-                    .find(|e| e.name.to_lowercase() == name.to_lowercase())
-                    .ok_or_else(|| format!("There is no environment `{name}`.{}", choices()))?,
-            ),
+        let known = |name: &str| {
+            let mut all = collection.environments.iter();
+            all.find(|e| e.name.to_lowercase() == name.to_lowercase())
+                .ok_or_else(|| format!("There is no environment `{name}`.{}", choices()))
         };
+        let environment = environment.map(known).transpose()?;
         let name = environment.map(|e| e.name.as_str());
         let protection = Protection::new(root);
         let refuse = |why: Refusal| format!("Not sent: {}{}", refused(&why), choices());
@@ -565,6 +696,7 @@ impl Butter {
             cancel: &call.cancel,
             python: PythonAccess::Refused,
             reach,
+            specifications: None,
         };
         let names: Vec<String> = runner
             .requests()
@@ -575,10 +707,14 @@ impl Butter {
             environment: name.unwrap_or("none").to_owned(),
             hide,
             ran: Vec::new(),
+            compared: Vec::new(),
             warnings,
             totals: runner::Totals::default(),
             next: None,
         };
+        let specifications = Specifications::of(collection);
+        sent.warnings
+            .extend(specifications.problems().map(str::to_owned));
         let started = Instant::now();
         let mut next = None;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -590,6 +726,7 @@ impl Butter {
             Event::Warning(warning) => sent.warnings.push(warning),
             Event::Done(mut ran) => {
                 learn(&mut sent.hide, &ran);
+                self.compare(collection, &specifications, &ran, &mut sent);
                 #[allow(clippy::cast_precision_loss, reason = "counts of requests")]
                 (call.progress)((sent.ran.len() + 1) as f64, names.len() as f64);
                 if started.elapsed() >= self.run_for {
@@ -621,6 +758,46 @@ impl Butter {
         let mut hide = Hide::new(names.iter().map(String::as_str));
         hide.values_again(lock(&self.seen).iter().cloned());
         hide
+    }
+
+    /// Compares a response with the specification, and keeps it to compare
+    /// again.
+    fn compare(
+        &self,
+        collection: &Collection,
+        specifications: &Specifications,
+        ran: &Ran,
+        sent: &mut Sent,
+    ) {
+        let RanResult::Response(exchange) = &ran.result else {
+            return;
+        };
+        let response = exchange.response();
+        let url = ran.request.as_ref().map_or_default(|r| r.url.clone());
+        if let Some(checked) = compare(collection, specifications, &ran.file, &url, response) {
+            sent.compared.push((ran.file.clone(), checked));
+        }
+        self.keep_last(collection.root.join(&ran.file), sent, url, response);
+    }
+
+    fn keep_last(&self, request: PathBuf, sent: &Sent, url: String, response: &Response) {
+        let mut last = lock(&self.last);
+        if response.body.len() > BODY_READ {
+            last.remove(&request);
+            return;
+        }
+        if last.len() >= KEPT && !last.contains_key(&request) {
+            last.clear();
+        }
+        last.insert(
+            request,
+            Last {
+                environment: sent.environment.clone(),
+                url,
+                response: response.clone(),
+                hide: sent.hide.clone(),
+            },
+        );
     }
 
     /// Hides also the secrets a run with `environment` could use.
@@ -729,12 +906,145 @@ fn choices(collection: &Collection, permissions: &Permissions) -> String {
     }
 }
 
+/// The specifications of a collection that has any, all of them readable.
+fn known(collection: &Collection) -> Result<Specifications, String> {
+    let specifications = Specifications::of(collection);
+    if let Some(why) = specifications.problems().next() {
+        return Err(format!("It can't be used: {why}."));
+    }
+    if specifications.is_empty() {
+        return Err(
+            "This collection doesn't say which specification it comes from. Look for an OpenAPI \
+             file, and suggest that the user imports it into the collection, or adds its path as a \
+             `specification` line to collection.butter."
+                .to_owned(),
+        );
+    }
+    Ok(specifications)
+}
+
+/// A line about the collection's specifications.
+fn specified(collection: &Collection) -> String {
+    let specifications = Specifications::of(collection);
+    let mut out = String::new();
+    for (dir, specification) in specifications.all() {
+        let _ = write!(
+            out,
+            "\nSpecification{}: {} ({})",
+            if dir.as_os_str().is_empty() {
+                String::new()
+            } else {
+                format!(" of {}/", slashes(dir))
+            },
+            specification.file().display(),
+            specification.source()
+        );
+    }
+    for why in specifications.problems() {
+        let _ = write!(out, "\nNote: {why}.");
+    }
+    if specifications.is_empty() {
+        out.push_str("\nSpecification: none is named, so responses aren't compared with one");
+    }
+    out
+}
+
+/// Every operation, with the request for it.
+fn operations(collection: &Collection, specifications: &Specifications) -> String {
+    let requests = collection.requests();
+    let mut out = String::new();
+    for (_, specification) in specifications.all() {
+        for operation in specification.operations() {
+            let request = requests.iter().find(|(_, entry)| {
+                specifications
+                    .operation_of(entry, None)
+                    .is_some_and(|(s, o)| {
+                        std::ptr::eq(s, specification) && o.name() == operation.name()
+                    })
+            });
+            let _ = writeln!(
+                out,
+                "{}  {}  {}",
+                operation.name(),
+                request.map_or("no request".to_owned(), |(_, e)| slashes(&e.path)),
+                operation.summary.unwrap_or_default()
+            );
+        }
+    }
+    out
+}
+
+/// `None` when the request has no specification that can be read.
+fn compare(
+    collection: &Collection,
+    specifications: &Specifications,
+    request: &Path,
+    url: &str,
+    response: &Response,
+) -> Option<Checked> {
+    specifications.at(request)?.ok()?;
+    let requests = collection.requests();
+    let (_, entry) = requests.iter().find(|(_, entry)| entry.path == request)?;
+    Some(
+        specifications
+            .check(entry, Some(url), response)
+            .unwrap_or_else(|why| Checked {
+                notes: vec![why],
+                ..Checked::default()
+            }),
+    )
+}
+
+/// How a response compares with the specification, hiding the values of
+/// hidden fields.
+fn compared(checked: &Checked, hide: &Hide, most: usize) -> String {
+    let mut out = String::new();
+    let what = match &checked.response {
+        Some(response) => format!("{}, response {response}", checked.operation),
+        None => checked.operation.clone(),
+    };
+    let left = checked.problems.len();
+    if checked.operation.is_empty() {
+        out.push_str("specification  not compared\n");
+    } else if left == 0 {
+        let _ = writeln!(out, "specification  matches {what}");
+    } else {
+        let _ = writeln!(
+            out,
+            "specification  {} from {what}. Tell the user; don't change a test to accept this.",
+            count(left, "difference", "differences")
+        );
+    }
+    for problem in checked.problems.iter().take(most) {
+        let mut problem = problem.clone();
+        if problem.found.is_some() && hide.names(&problem.place) {
+            problem.found = Some(HIDDEN.to_owned());
+        }
+        // No colon: `password: …` reads as a value to hide.
+        let text = format!("{}  {}", problem.place, problem.text());
+        let _ = writeln!(out, "  ✗ {}", cut(&text, MESSAGE));
+    }
+    if left > most {
+        let _ = writeln!(
+            out,
+            "  … and {} more. check_response lists them all.",
+            left - most
+        );
+    }
+    for note in &checked.notes {
+        let _ = writeln!(out, "  note: {}", cut(note, MESSAGE));
+    }
+    out
+}
+
 /// What a run did.
 struct Sent {
     environment: String,
     hide: Hide,
     /// Each request, with the start of its response's body when it failed.
     ran: Vec<(Ran, String)>,
+    /// How responses compare with the specification, by request.
+    compared: Vec<(PathBuf, Checked)>,
     warnings: Vec<String>,
     totals: runner::Totals,
     /// The place of the request to go on from, when time ran out.
@@ -1273,6 +1583,30 @@ fn summary(sent: &Sent, asked: usize) -> String {
         for (ran, _) in &failed[FAILURES..] {
             let _ = writeln!(out, "  {}", slashes(&ran.file));
         }
+    }
+    let differ: Vec<_> = sent
+        .compared
+        .iter()
+        .filter(|(_, checked)| !checked.matches())
+        .collect();
+    if !sent.compared.is_empty() {
+        let same = sent
+            .compared
+            .iter()
+            .filter(|(_, c)| c.matches() && !c.operation.is_empty())
+            .count();
+        let _ = writeln!(
+            out,
+            "\nCompared with the specification: {same} match, {} differ",
+            differ.len()
+        );
+    }
+    for (file, checked) in differ.iter().take(FAILURES) {
+        let _ = writeln!(out, "\n{}", slashes(file));
+        out.push_str(&compared(checked, &sent.hide, 5));
+    }
+    if differ.len() > FAILURES {
+        let _ = writeln!(out, "… and {} more", differ.len() - FAILURES);
     }
     let unchecked: BTreeSet<String> = sent
         .ran

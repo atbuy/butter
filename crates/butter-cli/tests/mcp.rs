@@ -242,6 +242,9 @@ fn an_agent_sends_a_request_with_a_secret_it_never_sees() {
             "list_environments",
             "send_request",
             "run_tests",
+            "get_specification",
+            "check_response",
+            "list_untested",
             "test_guide",
             "set_tests"
         ]

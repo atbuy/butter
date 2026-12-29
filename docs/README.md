@@ -8,6 +8,7 @@
 ## Guides
 
 - [Scripts and tests](scripts.md): check responses without code, write scripts in JavaScript or Python, and run a whole collection
+- [Check against the specification](specification.md): compare responses with your OpenAPI file, and see what no test covers
 - [Run tests in CI](ci.md): get the `butter` command, pass it secrets and publish reports
 - [AI agents](agents.md): let Claude Code, opencode or Codex send requests and write tests, as far as you allow
 - [Git and secrets](git.md): review and commit changes, resolve conflicts, and keep secrets out of files
