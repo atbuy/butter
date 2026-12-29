@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use butter_core::model::Method;
 use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use gpui_component::Root;
 
@@ -718,7 +719,7 @@ fn a_client_certificate_can_be_added_from_the_failure(cx: &mut TestAppContext) {
 
 /// The accessibility tree of the last frame, after screen reader support was
 /// switched on.
-fn a11y_tree(cx: &mut VisualTestContext) -> serde_json::Value {
+pub fn a11y_tree(cx: &mut VisualTestContext) -> serde_json::Value {
     cx.simulate_accessibility_activation();
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
@@ -763,7 +764,7 @@ fn holds_named(tree: &serde_json::Value, node: &serde_json::Value, wanted: &str)
 }
 
 /// Controls a screen reader would have no name for.
-fn unnamed(screen: &str, tree: &serde_json::Value) -> Vec<String> {
+pub fn unnamed(screen: &str, tree: &serde_json::Value) -> Vec<String> {
     const NAMED: [&str; 17] = [
         "Button",
         "CheckBox",
@@ -1870,4 +1871,81 @@ fn the_sidebar_is_dragged_wider_and_stays_so(cx: &mut TestAppContext) {
     }
     cx.run_until_parked();
     assert_eq!(width(cx), crate::layout::SIDEBAR);
+}
+
+/// Protects `local` with the password `butter`.
+fn protect_local(w: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    session(w, cx).update(cx, |s, cx| {
+        s.protection()
+            .protect(
+                "local",
+                "butter",
+                &["password".to_owned()],
+                &s.open_places()(),
+            )
+            .unwrap();
+        s.protection_changed(cx);
+    });
+    cx.run_until_parked();
+}
+
+fn has_dialog(cx: &mut VisualTestContext) -> bool {
+    cx.update(gpui_component::WindowExt::has_active_dialog)
+}
+
+#[gpui::test]
+fn a_protected_environment_is_unlocked_before_sending(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply("{}")));
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    protect_local(&w, cx);
+
+    // health is a GET: once unlocked, it is sent straight away.
+    cx.simulate_keystrokes("end enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    assert!(has_dialog(cx));
+    cx.simulate_input("margarine");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(has_dialog(cx));
+    assert_eq!(received(&server), Vec::<String>::new());
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input("butter");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!has_dialog(cx));
+    for _ in 0..200 {
+        if !received(&server).is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    assert_eq!(received(&server), ["GET /health HTTP/1.1"]);
+
+    let session = session(&w, cx);
+    let asks = |method, cx: &mut VisualTestContext| {
+        session.read_with(cx, |s, _| s.asks_to_send("local", [Some(method)]))
+    };
+    assert!(!asks(Method::Get, cx));
+    assert!(asks(Method::Post, cx));
+    assert!(asks(Method::Delete, cx));
+}
+
+#[gpui::test]
+fn sending_together_unlocks_first_and_escape_sends_nothing(cx: &mut TestAppContext) {
+    let server = serve(|_| Some(json_reply("{}")));
+    let f = fixture(cx);
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    protect_local(&w, cx);
+    cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
+    cx.run_until_parked();
+    assert!(has_dialog(cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!has_dialog(cx));
+    assert_eq!(received(&server), Vec::<String>::new());
+    assert!(session(&w, cx).read_with(cx, |s, _| s.is_locked("local")));
 }

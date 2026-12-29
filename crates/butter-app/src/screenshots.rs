@@ -1189,6 +1189,158 @@ fn environment_colors() {
     }
 }
 
+/// Renders the Environments dialog's contents around a protected environment
+/// and the dialogs about its password, and the header while it is unlocked,
+/// in dark and light.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+#[allow(clippy::too_many_lines, reason = "one screen after another")]
+fn protected_environments() {
+    use butter_core::secrets::SecretStore;
+
+    let home = tempfile::tempdir().unwrap();
+    crate::paths::use_test_home(&home.path().join("home"));
+    let root = home.path().join("shop");
+    crate::sidebar::ui_tests::copy_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../butter-core/tests/fixtures/collections/shop-butter"),
+        &root,
+    );
+    std::fs::write(
+        root.join("environments/Production.butter"),
+        "color = \"#CE4F3B\"\nvars = [\n  { name = \"baseUrl\", value = \"https://api.shop.example\" },\n  \
+         { name = \"apiKey\", value = \"sk_live_9f2c81d4\" },\n  { name = \"username\", value = \"ada\" },\n]\nsecrets = [\"password\"]\n",
+    )
+    .unwrap();
+    let collection = Arc::new(butter_core::collection::Collection::open(&root).unwrap());
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::assets::load_fonts(cx).unwrap();
+        crate::theme::init(cx).unwrap();
+        crate::actions::init(cx);
+        crate::vim_mode::init(false, cx);
+    });
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let shoot = |cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, name: String| {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, _| window.refresh())
+                .unwrap();
+            cx.advance_clock(std::time::Duration::from_millis(300));
+        }
+        cx.run_until_parked();
+        let path = dir.join(name);
+        cx.capture_screenshot(window).unwrap().save(&path).unwrap();
+        println!("{}", path.display());
+    };
+    let store = || -> Arc<dyn SecretStore> {
+        let store = butter_core::secrets::MemoryStore::new();
+        store.set("Production", "password", "hunter2").unwrap();
+        Arc::new(store)
+    };
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for what in ["protect", "locked", "unlock", "compare", "change"] {
+            let mut parts = None;
+            let window = cx
+                .open_window(size(px(960.0), px(560.0)), |window, cx| {
+                    crate::theme::apply(appearance, window, cx);
+                    let session = cx.new(|_| {
+                        crate::session::Session::new(Arc::clone(&collection), Some("Production"))
+                    });
+                    let view = cx.new(|cx| {
+                        let session = session.clone();
+                        crate::env_editor::EnvEditor::new(session, None, Some(store()), window, cx)
+                    });
+                    parts = Some((view.clone(), session));
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                })
+                .unwrap();
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            let (editor, session) = parts.unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                if what == "protect" {
+                    editor.update(cx, |e, cx| e.protect("Production", window, cx));
+                    return;
+                }
+                session.update(cx, |s, cx| {
+                    let names = ["password".to_owned()];
+                    let protection = s.protection();
+                    protection
+                        .protect("Production", "butter", &names, &s.open_places()())
+                        .unwrap();
+                    s.protection_changed(cx);
+                });
+                match what {
+                    "unlock" => crate::protect_dialog::unlock(
+                        &session,
+                        "Production".into(),
+                        window,
+                        cx,
+                        |_, _| {},
+                    ),
+                    "change" => crate::protect_dialog::change_password(
+                        &session,
+                        "Production".into(),
+                        window,
+                        cx,
+                    ),
+                    "compare" => editor.update(cx, |e, cx| e.show_comparison(window, cx)),
+                    _ => {}
+                }
+            })
+            .unwrap();
+            shoot(&mut cx, window.into(), format!("protect-{what}-{name}.png"));
+            session.read_with(&cx, |s, _| s.protection().forget("Production").unwrap());
+        }
+
+        let mut workspace = None;
+        let window = cx
+            .open_window(size(px(1100.0), px(420.0)), |window, cx| {
+                let mut settings = crate::settings::Settings::default();
+                settings.appearance = appearance;
+                let view = cx.new(|cx| {
+                    crate::workspace::Workspace::new(settings, None, Some(root.clone()), window, cx)
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_component::Root::new(view, window, cx))
+            })
+            .unwrap();
+        cx.simulate_window_scale_factor_change(window.into(), 2.0);
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            let session = workspace.unwrap().read(cx).session().unwrap();
+            session.update(cx, |s, cx| {
+                let protection = s.protection();
+                for name in ["Production", "Staging"] {
+                    protection.protect(name, "butter", &[], &[]).unwrap();
+                }
+                protection
+                    .unlock("Production", "butter", crate::session::UNLOCKED_FOR)
+                    .unwrap();
+                s.protection_changed(cx);
+                s.set_environment(Some("Production"), cx);
+            });
+            window.dispatch_action(Box::new(crate::actions::ChooseEnvironment), cx);
+        })
+        .unwrap();
+        shoot(&mut cx, window.into(), format!("protect-header-{name}.png"));
+        butter_core::protect::Protection::in_folder(&root, &root.join(".butter/protected"))
+            .forget("Production")
+            .unwrap();
+        butter_core::protect::Protection::in_folder(&root, &root.join(".butter/protected"))
+            .forget("Staging")
+            .unwrap();
+    }
+}
+
 /// Renders the window with its collections menu open, and with the pointer
 /// over a folder, in dark and light.
 #[test]

@@ -542,6 +542,13 @@ Secrets in CI:
   --env-file FILE, a .env file of NAME=VALUE lines. These values win over every other and are hidden in all output
   when the environment marks the variable secret.
 
+Protected environments:
+  The secrets of an environment protected with a password in Butter's app
+  can't be used here: give them all with --env-var or --env-file, or
+  nothing is sent. Butter then asks before sending anything but GET, HEAD
+  and OPTIONS requests. The protection is on this machine only, so CI isn't
+  affected.
+
 Asking before sending:
   An environment set in Butter's app to confirm before sending asks here
   too, once for the whole run. With no terminal to ask in, nothing is sent
@@ -608,6 +615,13 @@ Scripts and tests:
   picks the Python: butter (an environment Butter makes for scripts, the
   default), project (the collection's .venv), system, pyenv[:VERSION],
   conda:ENV or a path.
+
+Protected environments:
+  The secrets of an environment protected with a password in Butter's app
+  can't be used here: give them all with --env-var or --env-file, or
+  nothing is sent. Butter then asks before sending anything but GET, HEAD
+  and OPTIONS requests. The protection is on this machine only, so CI isn't
+  affected.
 
 Asking before sending:
   An environment set in Butter's app to confirm before sending asks here

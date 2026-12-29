@@ -188,6 +188,11 @@ impl Method {
         Method::Trace,
     ];
 
+    /// Whether it only reads: `GET`, `HEAD` or `OPTIONS`.
+    pub fn is_safe(self) -> bool {
+        matches!(self, Self::Get | Self::Head | Self::Options)
+    }
+
     /// The method as sent on the wire, such as `GET`.
     pub fn as_str(self) -> &'static str {
         match self {

@@ -649,9 +649,20 @@ impl RequestView {
             return;
         }
         let session = self.session.read(cx);
+        if let Some(environment) = session.environment().filter(|e| session.is_locked(e)) {
+            let environment = environment.to_owned();
+            let this = cx.entity().downgrade();
+            crate::protect_dialog::unlock(&self.session, environment, window, cx, {
+                move |window, cx| {
+                    this.update(cx, |this, cx| this.request_send(window, cx))
+                        .ok();
+                }
+            });
+            return;
+        }
         let Some(environment) = session
             .environment()
-            .filter(|e| session.confirms(e))
+            .filter(|e| session.asks_to_send(e, [self.draft.method]))
             .map(str::to_owned)
         else {
             self.send(cx);

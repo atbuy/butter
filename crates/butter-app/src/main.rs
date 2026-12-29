@@ -42,6 +42,7 @@ mod motion;
 mod new_collection;
 mod palette;
 mod paths;
+mod protect_dialog;
 mod proxy_view;
 mod python_prompt;
 mod python_view;

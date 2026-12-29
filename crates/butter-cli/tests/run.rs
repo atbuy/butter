@@ -484,3 +484,126 @@ fn settings_that_cant_be_read_count_as_asking() {
     assert!(err.contains("--yes"), "{err}");
     assert!(!reached());
 }
+
+/// Protects the environment of a [`collection`] whose only secret,
+/// `apiToken`, is `s3cret`. Commands find it with [`butter_at`].
+fn protect(dir: &Path, home: &Path) {
+    let store = butter_core::secrets::MemoryStore::new();
+    butter_core::secrets::SecretStore::set(&store, "local", "apiToken", "s3cret").unwrap();
+    butter_core::protect::Protection::in_folder(dir, &home.join("butter/protected"))
+        .protect(
+            "local",
+            "a password",
+            &["apiToken".to_owned()],
+            &[Box::new(store)],
+        )
+        .unwrap();
+}
+
+/// As [`butter`], with its data folder under `home`.
+fn butter_at(home: &Path, dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_butter"))
+        .current_dir(dir)
+        .args(args)
+        .env("XDG_DATA_HOME", home)
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("CI")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_protected_environment_is_refused_before_anything_is_sent() {
+    let (base, reached) = silent_server();
+    let dir = collection(&base);
+    let home = tempfile::tempdir().unwrap();
+    protect(dir.path(), home.path());
+    for args in [
+        &["run", ".", "-e", "local", "--timeout", "2s"][..],
+        &[
+            "run",
+            "3-echo.bru",
+            "-e",
+            "local",
+            "--yes",
+            "--timeout",
+            "2s",
+        ],
+        &["test", ".", "-e", "LOCAL", "--yes", "--timeout", "2s"],
+        &[
+            "run",
+            "3-echo.bru",
+            "-e",
+            "local",
+            "--print",
+            "curl",
+            "--show-secrets",
+        ],
+    ] {
+        let output = butter_at(home.path(), dir.path(), args);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {err}");
+        assert_eq!(stdout(&output), "", "{args:?}");
+        assert!(err.contains("`local` is protected"), "{args:?}: {err}");
+        assert!(err.contains("(missing: apiToken)"), "{args:?}: {err}");
+        assert!(!err.contains("s3cret"), "{args:?}: {err}");
+    }
+    assert!(!reached());
+}
+
+#[test]
+fn a_protected_environment_runs_with_its_secrets_given() {
+    let base = server();
+    let dir = collection(&base);
+    let home = tempfile::tempdir().unwrap();
+    protect(dir.path(), home.path());
+    let run = |file: &str, more: &[&str]| {
+        let mut args = vec![
+            "run",
+            file,
+            "-e",
+            "local",
+            "--env-var",
+            "apiToken=mine",
+            "--body",
+        ];
+        args.extend(more);
+        butter_at(home.path(), dir.path(), &args)
+    };
+    // Reading doesn't ask.
+    let output = run("3-echo.bru", &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // Anything else does.
+    let output = run("1-login.bru", &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--yes"), "{}", stderr(&output));
+    let output = run("1-login.bru", &["--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
+fn an_export_leaves_out_protected_secrets() {
+    let dir = collection("http://localhost:1");
+    let home = tempfile::tempdir().unwrap();
+    protect(dir.path(), home.path());
+    let out = dir.path().join("out.json");
+    let output = butter_at(
+        home.path(),
+        dir.path(),
+        &[
+            "export",
+            ".",
+            "--to",
+            "collection",
+            "--include-secrets",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    let text = fs::read_to_string(&out).unwrap_or_default();
+    assert!(text.contains("Who am I"), "{}", stderr(&output));
+    let all = format!("{}{}{text}", stdout(&output), stderr(&output));
+    assert!(!all.contains("s3cret"), "{all}");
+    assert!(all.contains("local is protected"), "{all}");
+}

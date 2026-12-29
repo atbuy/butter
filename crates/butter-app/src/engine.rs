@@ -28,6 +28,7 @@ use butter_core::http::{Client, Exchange, Options, SendError};
 use butter_core::local::LocalSettings;
 use butter_core::model::Request;
 use butter_core::prepare::Context;
+use butter_core::protect::Protection;
 use butter_core::runner::{self, Event, Ran, RanResult, Runner, Totals};
 use butter_core::script::{Limits, Phase};
 use butter_core::secrets::{self, MemoryStore, SecretStore};
@@ -53,6 +54,8 @@ pub struct Job {
     pub local: LocalSettings,
     /// The secret store, when not the collection's (in tests).
     pub secrets: Option<std::sync::Arc<dyn SecretStore>>,
+    /// The protected environments, with those unlocked when it was sent.
+    pub protection: Protection,
     /// Set to stop the request's scripts.
     pub cancel: Arc<AtomicBool>,
     /// Whether the Python scripts run.
@@ -310,6 +313,8 @@ pub struct RunJob {
     pub local: LocalSettings,
     /// The secret store, when not the collection's (in tests).
     pub secrets: Option<Arc<dyn SecretStore>>,
+    /// The protected environments, with those unlocked when it started.
+    pub protection: Protection,
     pub settings: runner::Settings,
     /// The data file's name, when one is used.
     pub data_file: Option<String>,
@@ -398,12 +403,7 @@ fn run_on_this_thread(
         .environment
         .as_deref()
         .and_then(|name| collection.environment(name));
-    let open_store = || -> Box<dyn SecretStore> {
-        match &job.secrets {
-            Some(store) => Box::new(Arc::clone(store)),
-            None => secrets::open(&collection.root),
-        }
-    };
+    let open_store = || open_store(collection, job.secrets.as_ref(), &job.protection);
     let store: Box<dyn SecretStore> = match environment {
         Some(env) if job.secrets.is_some() || env.variables.iter().any(|v| v.secret) => {
             open_store()
@@ -555,12 +555,9 @@ fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
         .prepared
         .needs_environment(&job.collection, environment);
     warnings.extend(report.notes.iter().cloned());
-    let (client, problems) =
-        job.local
-            .configure(&job.collection.root, client(), || match &job.secrets {
-                Some(store) => Box::new(Arc::clone(store)),
-                None => secrets::open(&job.collection.root),
-            });
+    let (client, problems) = job.local.configure(&job.collection.root, client(), || {
+        open_store(&job.collection, job.secrets.as_ref(), &job.protection)
+    });
     warnings.extend(problems);
     let mut secrets = ready.prepared.secrets.clone();
     secrets.extend(client.proxies().secrets());
@@ -580,6 +577,19 @@ fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
     }))
 }
 
+/// The collection's secrets, or those in `fixed`, with the ones of protected
+/// environments available only as far as `protection` has them unlocked.
+fn open_store(
+    collection: &Collection,
+    fixed: Option<&Arc<dyn SecretStore>>,
+    protection: &Protection,
+) -> Box<dyn SecretStore> {
+    match fixed {
+        Some(store) => protection.guard(Box::new(Arc::clone(store))),
+        None => secrets::open_with(&collection.root, protection),
+    }
+}
+
 /// Calls `f` with the job as a send, and the memory it changes.
 fn with_send<T>(job: &mut Job, f: impl FnOnce(&sending::Send<'_>, &mut Memory) -> T) -> T {
     let collection = Arc::clone(&job.collection);
@@ -588,10 +598,9 @@ fn with_send<T>(job: &mut Job, f: impl FnOnce(&sending::Send<'_>, &mut Memory) -
         .as_deref()
         .and_then(|name| collection.environment(name));
     let store: Box<dyn SecretStore> = match environment {
-        Some(_) if job.secrets.is_some() => Box::new(std::sync::Arc::clone(
-            job.secrets.as_ref().expect("checked"),
-        )),
-        Some(env) if env.variables.iter().any(|v| v.secret) => secrets::open(&collection.root),
+        Some(env) if job.secrets.is_some() || env.variables.iter().any(|v| v.secret) => {
+            open_store(&collection, job.secrets.as_ref(), &job.protection)
+        }
         _ => Box::new(MemoryStore::new()),
     };
     let folders = collection.folders_of(&job.path);
@@ -635,11 +644,11 @@ pub fn write_code(job: &Job, options: snippet::Options) -> Result<String, String
         .as_deref()
         .and_then(|name| collection.environment(name));
     let store: Box<dyn SecretStore> = match environment {
-        Some(_) if options.show_secrets && job.secrets.is_some() => Box::new(
-            std::sync::Arc::clone(job.secrets.as_ref().expect("checked")),
-        ),
-        Some(env) if options.show_secrets && env.variables.iter().any(|v| v.secret) => {
-            secrets::open(&collection.root)
+        Some(env)
+            if options.show_secrets
+                && (job.secrets.is_some() || env.variables.iter().any(|v| v.secret)) =>
+        {
+            open_store(collection, job.secrets.as_ref(), &job.protection)
         }
         _ => Box::new(MemoryStore::new()),
     };
@@ -784,6 +793,10 @@ mod tests {
                 memory: Memory::new(),
                 local: LocalSettings::default(),
                 secrets: None,
+                protection: Protection::in_folder(
+                    &self.collection.root,
+                    &self.collection.root.join(".butter/protected"),
+                ),
                 cancel: Arc::default(),
                 python: PythonRun::Undecided,
             }

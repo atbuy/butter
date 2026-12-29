@@ -36,6 +36,7 @@ pub mod json_format;
 pub mod local;
 pub mod model;
 pub mod prepare;
+pub mod protect;
 pub mod python;
 pub mod runner;
 pub mod script;

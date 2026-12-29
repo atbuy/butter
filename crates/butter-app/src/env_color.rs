@@ -94,6 +94,17 @@ pub fn marker(color: Option<Hsla>, cx: &App) -> Icon {
     Icon::empty().path(path).text_color(color)
 }
 
+/// The lock shown for a protected environment: open while it is unlocked.
+pub fn protection(session: &crate::session::Session, environment: &str) -> Option<Icon> {
+    session.is_protected(environment).then(|| {
+        Icon::empty().path(if session.is_locked(environment) {
+            "icons/lock.svg"
+        } else {
+            "icons/lock-open.svg"
+        })
+    })
+}
+
 /// The fill and border of the header's button while an environment with
 /// `color` is chosen.
 pub fn tint(color: Hsla, cx: &App) -> (Hsla, Hsla) {

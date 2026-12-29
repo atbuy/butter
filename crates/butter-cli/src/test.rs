@@ -140,7 +140,8 @@ pub async fn test(args: TestArgs) -> Outcome {
         Ok(reporters) => reporters,
         Err(message) => return usage(&message),
     };
-    let plan = match Plan::load(&args.path, &args.send) {
+    let allowed = |plan| confirm::refuse_protected(&plan).map(|()| plan);
+    let plan = match Plan::load(&args.path, &args.send).and_then(allowed) {
         Ok(plan) => plan,
         Err(message) => return usage(&message),
     };

@@ -6,12 +6,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use butter_core::collection::Collection;
 use butter_core::history::{Record, RunSummary, Store, Summary};
 use butter_core::http::ServerCertificate;
 use butter_core::local::LocalSettings;
-use butter_core::model::Request;
+use butter_core::model::{Method, Request};
+use butter_core::protect::Protection;
 use butter_core::python;
 use butter_core::secrets::SecretStore;
 use butter_core::sending::{Memory, Report};
@@ -23,7 +25,16 @@ use crate::response_text::Format;
 pub enum SessionEvent {
     /// Another environment was chosen, or none.
     EnvironmentChosen,
+    /// An environment was protected, unlocked, locked or stopped being
+    /// protected.
+    ProtectionChanged,
 }
+
+/// How long an environment stays unlocked.
+pub const UNLOCKED_FOR: Duration = Duration::from_mins(15);
+
+/// How often the time left is looked at while an environment is unlocked.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
 
 /// A finished send, to be written to the history.
 struct ToKeep {
@@ -84,6 +95,13 @@ pub struct Session {
     /// The secret store, when tests give their own; otherwise the
     /// collection's is opened where needed.
     secrets: Option<Arc<dyn SecretStore>>,
+    /// The protected environments, and those unlocked.
+    protection: Protection,
+    /// The names of the protected environments; `None` when they can't be
+    /// read, and then all count as protected.
+    protected: Option<Vec<String>>,
+    /// Locks the unlocked environments when their time is up.
+    locking: Task<()>,
     /// Whether the collection's Python scripts run on this machine: `None`
     /// until the user answers.
     python_answer: Option<bool>,
@@ -95,6 +113,11 @@ pub struct Session {
 /// Opens a collection's secret store, off the UI thread: the keyring may
 /// take a moment to answer.
 pub type OpenSecrets = Box<dyn FnOnce() -> Arc<dyn SecretStore> + Send>;
+
+/// Opens every place the collection's secrets may be in, the one in use
+/// first, without what protects them. Only for protecting an environment and
+/// for undoing it.
+pub type OpenPlaces = Box<dyn FnOnce() -> Vec<Box<dyn SecretStore>> + Send>;
 
 impl EventEmitter<SessionEvent> for Session {}
 
@@ -110,7 +133,11 @@ impl Session {
                 (LocalSettings::default(), Some(err))
             }
         };
+        let protection = protection_of(&collection.root);
         Self {
+            protected: names(&protection),
+            protection,
+            locking: Task::ready(()),
             environment,
             memory: Memory::new(),
             captured: BTreeMap::new(),
@@ -135,7 +162,6 @@ impl Session {
     }
 
     /// Keeps secrets in `store` instead of the collection's.
-    #[cfg(test)]
     pub fn use_secret_store(&mut self, store: Arc<dyn SecretStore>) {
         self.secrets = Some(store);
     }
@@ -144,7 +170,110 @@ impl Session {
     pub fn open_secrets(&self) -> OpenSecrets {
         let fixed = self.secrets.clone();
         let root = self.collection.root.clone();
-        Box::new(move || fixed.unwrap_or_else(|| Arc::from(butter_core::secrets::open(&root))))
+        let protection = self.protection.clone();
+        Box::new(move || {
+            Arc::from(match fixed {
+                Some(store) => protection.guard(Box::new(store)),
+                None => butter_core::secrets::open_with(&root, &protection),
+            })
+        })
+    }
+
+    /// What opens the places the collection's secrets are kept in.
+    pub fn open_places(&self) -> OpenPlaces {
+        let fixed = self.secrets.clone();
+        let root = self.collection.root.clone();
+        Box::new(move || match fixed {
+            Some(store) => vec![Box::new(store) as Box<dyn SecretStore>],
+            None => butter_core::secrets::places(&root),
+        })
+    }
+
+    // ----- Protected environments -----
+
+    pub fn protection(&self) -> &Protection {
+        &self.protection
+    }
+
+    /// Whether the secrets of `environment` need a password.
+    pub fn is_protected(&self, environment: &str) -> bool {
+        self.protected.as_ref().is_none_or(|names| {
+            names
+                .iter()
+                .any(|n| n.to_lowercase() == environment.to_lowercase())
+        })
+    }
+
+    /// Whether the password of `environment` is needed before it is used.
+    pub fn is_locked(&self, environment: &str) -> bool {
+        self.is_protected(environment) && self.protection.unlocked_for(environment).is_none()
+    }
+
+    /// The whole minutes until `environment` locks again, from 1; `None`
+    /// when it isn't unlocked.
+    pub fn minutes_left(&self, environment: &str) -> Option<u64> {
+        if !self.is_protected(environment) {
+            return None;
+        }
+        let left = self.protection.unlocked_for(environment)?;
+        Some(left.as_secs().div_ceil(60).max(1))
+    }
+
+    /// Whether sending requests with these methods and `environment` asks
+    /// first: a protected one asks unless all of them only read.
+    pub fn asks_to_send(
+        &self,
+        environment: &str,
+        methods: impl IntoIterator<Item = Option<Method>>,
+    ) -> bool {
+        if self.is_protected(environment) {
+            return !methods.into_iter().all(|m| m.is_none_or(Method::is_safe));
+        }
+        self.confirms(environment)
+    }
+
+    pub fn lock(&mut self, environment: &str, cx: &mut Context<Self>) {
+        self.protection.lock(environment);
+        self.protection_changed(cx);
+    }
+
+    /// Reads which environments are protected again, and keeps watch over
+    /// the unlocked ones.
+    pub fn protection_changed(&mut self, cx: &mut Context<Self>) {
+        self.protected = names(&self.protection);
+        cx.emit(SessionEvent::ProtectionChanged);
+        cx.notify();
+        let mut unlocked = self.count_unlocked();
+        if unlocked == 0 {
+            self.locking = Task::ready(());
+            return;
+        }
+        self.locking = cx.spawn(async move |this, cx| {
+            while unlocked > 0 {
+                cx.background_executor().timer(LOOK_EVERY).await;
+                let now = this.update(cx, |this, cx| {
+                    let now = this.count_unlocked();
+                    if now != unlocked {
+                        cx.emit(SessionEvent::ProtectionChanged);
+                    }
+                    // The time left is shown.
+                    cx.notify();
+                    now
+                });
+                let Ok(now) = now else {
+                    return;
+                };
+                unlocked = now;
+            }
+        });
+    }
+
+    fn count_unlocked(&self) -> usize {
+        self.protected
+            .iter()
+            .flatten()
+            .filter(|name| self.protection.unlocked_for(name).is_some())
+            .count()
     }
 
     /// Keeps sent requests in `store`, and reads the ones kept before.
@@ -364,7 +493,7 @@ impl Session {
                 log::warn!("can't save the collection's local settings: {err}");
             }
         }
-        cx.notify();
+        self.protection_changed(cx);
     }
 
     /// An environment was deleted: it no longer asks before sending, so one
@@ -376,7 +505,7 @@ impl Session {
                 log::warn!("can't save the collection's local settings: {err}");
             }
         }
-        cx.notify();
+        self.protection_changed(cx);
     }
 
     /// A request or folder was renamed, moved, or deleted when there is no
@@ -468,6 +597,7 @@ impl Session {
             memory: self.memory.clone(),
             local: self.local.clone(),
             secrets: self.secrets.clone(),
+            protection: self.protection.for_a_run(),
             cancel: Arc::default(),
             python: self.python_run(),
         }
@@ -490,6 +620,7 @@ impl Session {
             memory: self.memory.clone(),
             local: self.local.clone(),
             secrets: self.secrets.clone(),
+            protection: self.protection.for_a_run(),
             settings,
             data_file,
             history: self.history.clone().filter(|_| self.recording),
@@ -646,6 +777,23 @@ impl Session {
             .save(&self.collection.root)
             .map_err(|err| format!("Couldn't save the setting: {err}"))
     }
+}
+
+fn protection_of(root: &Path) -> Protection {
+    // Tests never reach the user's own data.
+    if cfg!(test) {
+        Protection::in_folder(root, &root.join(".butter/protected"))
+    } else {
+        Protection::new(root)
+    }
+}
+
+/// The protected environments, or `None` when they can't be read.
+fn names(protection: &Protection) -> Option<Vec<String>> {
+    protection
+        .names()
+        .inspect_err(|err| log::warn!("can't tell which environments are protected: {err}"))
+        .ok()
 }
 
 /// The answer kept on this machine about running the Python scripts of the

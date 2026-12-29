@@ -8,11 +8,12 @@
 //! environment's secret values along. So does choosing its colour.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use butter_core::collection::{Collection, EnvironmentFile};
 use butter_core::model::{Environment, KeyValue, Variable};
-use butter_core::secrets::{self, SecretStore};
+use butter_core::secrets::{self, SecretError, SecretStore};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -30,8 +31,9 @@ use gpui_component::{
 
 use crate::actions::{self, CloseDialog, Quit, SaveRequest};
 use crate::env_color::{self, ColorPicked, ColorPicker};
-use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
-use crate::session::Session;
+use crate::kv_table::{KvTable, KvTableEvent, Options, Shape, looks_secret};
+use crate::protect_dialog::{self, Protect};
+use crate::session::{Session, SessionEvent};
 use crate::theme;
 use crate::ui::{self, Inactive as _};
 
@@ -42,14 +44,18 @@ const WIDTH: f32 = 960.0;
 /// One environment: as saved, and as edited.
 #[derive(Clone)]
 struct Draft {
+    /// The environment is protected and locked: the secrets it had are
+    /// blank in both, and shown as dots.
+    locked: bool,
     /// As on disk, with secret values from the store.
     saved: Environment,
     edited: Environment,
 }
 
 impl Draft {
-    fn new(environment: Environment) -> Self {
+    fn new(environment: Environment, locked: bool) -> Self {
         Self {
+            locked,
             saved: environment.clone(),
             edited: environment,
         }
@@ -61,6 +67,53 @@ impl Draft {
 
     fn is_dirty(&self) -> bool {
         self.saved.variables != self.edited.variables
+    }
+
+    /// The draft with `saved` as it is on disk now, for an environment that
+    /// is or was locked. Secrets that weren't edited follow it, so locking
+    /// hides them and unlocking brings them back.
+    fn follow(&self, saved: Environment, locked: bool) -> Self {
+        let value = |env: &Environment, name: &str| {
+            let found = env.variables.iter().find(|v| v.secret && v.name == name);
+            found.map_or_default(|v| v.value.clone())
+        };
+        let mut edited = Environment {
+            color: saved.color.clone(),
+            ..self.edited.clone()
+        };
+        for var in edited.variables.iter_mut().filter(|v| v.secret) {
+            if var.value == value(&self.saved, &var.name) {
+                var.value = value(&saved, &var.name);
+            }
+        }
+        Self {
+            locked,
+            saved,
+            edited,
+        }
+    }
+
+    /// The draft without the secrets that are stored already.
+    fn lock(&self) -> Self {
+        let mut saved = self.saved.clone();
+        for var in saved.variables.iter_mut().filter(|v| v.secret) {
+            var.value.clear();
+        }
+        self.follow(saved, true)
+    }
+
+    /// Whether saving changes a secret, which a locked environment can't.
+    fn changes_secrets(&self) -> bool {
+        let names = |env: &Environment| -> BTreeSet<String> {
+            let secrets = env.variables.iter().filter(|v| v.secret);
+            secrets.map(|v| v.name.clone()).collect()
+        };
+        names(&self.saved) != names(&self.edited)
+            || self
+                .edited
+                .variables
+                .iter()
+                .any(|v| v.secret && !v.value.is_empty())
     }
 
     fn secret_names(&self) -> Vec<String> {
@@ -139,6 +192,9 @@ impl EnvEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        if let Some(store) = store {
+            session.update(cx, |s, _| s.use_secret_store(store));
+        }
         let collection = Arc::clone(session.read(cx).collection());
         let selected = selected.or_else(|| session.read(cx).environment().map(str::to_owned));
         let table = cx.new(|cx| {
@@ -152,6 +208,11 @@ impl EnvEditor {
         });
         let picker = cx.new(|cx| ColorPicker::new(window, cx));
         let subscriptions = vec![
+            cx.subscribe_in(&session, window, |this, _, event, window, cx| {
+                if matches!(event, SessionEvent::ProtectionChanged) {
+                    this.protection_changed(window, cx);
+                }
+            }),
             cx.subscribe(&picker, |this, _, picked: &ColorPicked, cx| {
                 this.pick_color(picked, cx);
             }),
@@ -170,7 +231,7 @@ impl EnvEditor {
         let mut this = Self {
             session,
             collection,
-            store,
+            store: None,
             drafts: Vec::new(),
             loading: true,
             shown: selected.map(Shown::Environment),
@@ -205,6 +266,11 @@ impl EnvEditor {
     }
 
     #[cfg(test)]
+    pub fn show_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Shown::Compare, window, cx);
+    }
+
+    #[cfg(test)]
     pub fn is_loading(&self) -> bool {
         self.loading
     }
@@ -229,16 +295,27 @@ impl EnvEditor {
         let generation = self.generation;
         let collection = Arc::clone(&self.collection);
         let store = self.store.clone();
+        let session = self.session.read(cx);
+        let open = session.open_secrets();
+        let locked: BTreeSet<String> = collection
+            .environments
+            .iter()
+            .filter(|env| session.is_locked(&env.name))
+            .map(|env| env.name.clone())
+            .collect();
+        let still = locked.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (store, loaded) = cx
                 .background_spawn(async move {
-                    let store: Arc<dyn SecretStore> =
-                        store.unwrap_or_else(|| Arc::from(secrets::open(&collection.root)));
+                    let store = store.unwrap_or_else(open);
                     let mut problems = Vec::new();
                     let loaded: Vec<Environment> = collection
                         .environments
                         .iter()
                         .map(|env| {
+                            if locked.contains(&env.name) {
+                                return env.clone();
+                            }
                             let (env, unreadable) = secrets::with_values(env, store.as_ref());
                             for u in unreadable {
                                 problems.push(format!(
@@ -255,7 +332,9 @@ impl EnvEditor {
             this.update_in(cx, |this, window, cx| {
                 if this.generation == generation {
                     this.store = Some(store);
-                    this.loaded(loaded.0, loaded.1, window, cx);
+                    this.loaded(loaded.0, &still, loaded.1, window, cx);
+                    // Locked or unlocked while it was being read.
+                    this.protection_changed(window, cx);
                 }
             })
             .ok();
@@ -266,6 +345,7 @@ impl EnvEditor {
     fn loaded(
         &mut self,
         loaded: Vec<Environment>,
+        locked: &BTreeSet<String>,
         problems: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -284,12 +364,20 @@ impl EnvEditor {
                     .iter()
                     .find(|d| d.name() == env.name && d.is_dirty())
                 {
+                    let locked = locked.contains(&env.name);
+                    if locked || old.locked {
+                        return old.follow(env, locked);
+                    }
                     // The colour is never a draft, so the file's is taken.
                     let edited = Environment {
                         color: env.color.clone(),
                         ..old.edited.clone()
                     };
-                    Draft { saved: env, edited }
+                    Draft {
+                        locked,
+                        saved: env,
+                        edited,
+                    }
                 } else {
                     {
                         // Files list secrets after the plain variables; keep
@@ -304,7 +392,8 @@ impl EnvEditor {
                             };
                             env.variables.sort_by_key(order);
                         }
-                        Draft::new(env)
+                        let locked = locked.contains(&env.name);
+                        Draft::new(env, locked)
                     }
                 }
             })
@@ -367,12 +456,163 @@ impl EnvEditor {
 
     /// Puts the shown environment's variables in the table.
     fn show_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (pairs, flags) = match self.shown_draft() {
-            Some(draft) => rows(&draft.edited),
-            None => (Vec::new(), Vec::new()),
+        let ((pairs, flags), locked) = match self.shown_draft() {
+            Some(draft) => (rows(&draft.edited), draft.locked),
+            None => Default::default(),
         };
-        self.table
-            .update(cx, |table, cx| table.set_rows(&pairs, &flags, window, cx));
+        self.table.update(cx, |table, cx| {
+            table.set_rows(&pairs, &flags, window, cx);
+            table.set_locked(locked, window, cx);
+        });
+    }
+
+    // ----- Protection -----
+
+    /// Hides the secrets of the environments that are locked now, and reads
+    /// those of the ones that aren't any more.
+    fn protection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut hidden = false;
+        for ix in 0..self.drafts.len() {
+            let name = self.drafts[ix].name().to_owned();
+            let locked = self.session.read(cx).is_locked(&name);
+            if locked && !self.drafts[ix].locked {
+                self.drafts[ix] = self.drafts[ix].lock();
+                hidden = true;
+            } else if !locked && self.drafts[ix].locked {
+                self.read_unlocked(name, window, cx, |_, _, _| {});
+            }
+        }
+        if hidden {
+            self.show_table(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the secrets of an environment that was unlocked, off the UI
+    /// thread, and calls `then` once they are shown.
+    fn read_unlocked(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(ix) = self.position(&name) else {
+            return;
+        };
+        let saved = self.drafts[ix].saved.clone();
+        let open = self.session.read(cx).open_secrets();
+        cx.spawn_in(window, async move |this, cx| {
+            let (env, unreadable) = cx
+                .background_spawn(async move { secrets::with_values(&saved, open().as_ref()) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let locked = this.session.read(cx).is_locked(&name);
+                if let Some(ix) = this.position(&name)
+                    && this.drafts[ix].locked
+                    && !locked
+                {
+                    this.drafts[ix] = this.drafts[ix].follow(env, false);
+                    if let Some(u) = unreadable.first() {
+                        this.error =
+                            Some(format!("Couldn't read {} in {name}: {}", u.name, u.error).into());
+                    }
+                    this.show_table(window, cx);
+                    cx.notify();
+                }
+                then(this, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn protect(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.position(name).map(|ix| &self.drafts[ix]) else {
+            return;
+        };
+        let suspects = draft
+            .edited
+            .variables
+            .iter()
+            .filter(|v| !v.secret && looks_secret(&v.name, &v.value))
+            .map(|v| v.name.clone())
+            .collect();
+        let this = cx.entity().downgrade();
+        let (editor, protects) = (this.clone(), this.clone());
+        let (marked, saved, protected) = (name.to_owned(), name.to_owned(), name.to_owned());
+        let what = Protect {
+            environment: name.to_owned(),
+            suspects,
+            mark: Rc::new(move |variable, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.mark_secret(&marked, variable, window, cx);
+                })
+                .ok();
+            }),
+            save: Box::new(move |cx| {
+                editor
+                    .update(cx, |this, _| this.save_to_protect(&saved))
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| Box::new(|| Ok(Vec::new())))
+            }),
+            done: Box::new(move |window, cx| {
+                protects
+                    .update(cx, |this, cx| this.saved_to_protect(&protected, window, cx))
+                    .ok();
+            }),
+        };
+        protect_dialog::protect(&self.session, what, window, cx);
+    }
+
+    fn mark_secret(
+        &mut self,
+        environment: &str,
+        variable: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.position(environment) else {
+            return;
+        };
+        for var in &mut self.drafts[ix].edited.variables {
+            if var.name == variable {
+                var.secret = true;
+            }
+        }
+        self.show_table(window, cx);
+        cx.notify();
+    }
+
+    /// What saves an environment as edited, which takes any secret out of
+    /// its file, and gives the names of its secrets.
+    fn save_to_protect(&self, name: &str) -> Option<protect_dialog::SaveNames> {
+        let draft = &self.drafts[self.position(name)?];
+        let (store, writes) = (self.store.clone()?, draft.clone());
+        let path = self
+            .collection
+            .root
+            .join(self.collection.environment_file(name));
+        Some(Box::new(move || {
+            save_one(&path, &writes, store.as_ref())?;
+            Ok(writes.secret_names())
+        }))
+    }
+
+    /// The environment was protected, and its edits saved with it.
+    fn saved_to_protect(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.position(name) {
+            self.drafts[ix] = Draft::new(self.drafts[ix].edited.clone(), true).lock();
+            self.show_table(window, cx);
+        }
+        self.session
+            .update(cx, |s, _| s.forget_environment_values(name));
+        cx.notify();
+    }
+
+    fn unlock(&self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        protect_dialog::unlock(&self.session, name, window, cx, |_, _| {});
     }
 
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
@@ -488,6 +728,21 @@ impl EnvEditor {
         let Some(store) = self.store.clone() else {
             return;
         };
+        if let Some(locked) = dirty.iter().find(|d| d.locked && d.changes_secrets()) {
+            let name = locked.name().to_owned();
+            let this = cx.entity().downgrade();
+            protect_dialog::unlock(&self.session, name.clone(), window, cx, {
+                move |window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.read_unlocked(name, window, cx, |this, window, cx| {
+                            this.save(window, cx, then);
+                        });
+                    })
+                    .ok();
+                }
+            });
+            return;
+        }
         if dirty.is_empty() {
             then(true, window, cx);
             return;
@@ -524,6 +779,11 @@ impl EnvEditor {
                                 .update(cx, |s, _| s.forget_environment_values(draft.name()));
                             if let Some(ix) = this.position(draft.name()) {
                                 this.drafts[ix].saved = draft.edited;
+                                if this.drafts[ix].locked {
+                                    // It was locked while being saved.
+                                    this.drafts[ix] = this.drafts[ix].lock();
+                                    this.show_table(window, cx);
+                                }
                             }
                         }
                         Err(err) => {
@@ -665,6 +925,7 @@ impl EnvEditor {
         }
         let collection = Arc::clone(&self.collection);
         let store = self.store.clone();
+        let protection = self.session.read(cx).protection().clone();
         let secret_names = renaming
             .as_deref()
             .and_then(|old| self.position(old))
@@ -681,13 +942,18 @@ impl EnvEditor {
                             let new = collection
                                 .rename_environment(old, &name)
                                 .map_err(|e| e.to_string())?;
-                            if let Some(store) = store {
-                                let names = secret_names.iter().map(String::as_str);
-                                secrets::move_environment(store.as_ref(), old, &new, names)
-                                    .map_err(|e| {
-                                        format!("Renamed, but its secrets stayed behind: {e}")
-                                    })?;
-                            }
+                            let names = secret_names.iter().map(String::as_str);
+                            let moved = match (protection.is_protected(old), store) {
+                                (Err(err), _) => Err(err),
+                                (Ok(true), _) => protection.rename(old, &new),
+                                (Ok(false), Some(store)) => {
+                                    secrets::move_environment(store.as_ref(), old, &new, names)
+                                }
+                                (Ok(false), None) => Ok(()),
+                            };
+                            moved.map_err(|e| {
+                                format!("Renamed, but its secrets stayed behind: {e}")
+                            })?;
                             Ok(new)
                         }
                     }
@@ -710,19 +976,20 @@ impl EnvEditor {
     /// An environment was made (`old` is `None`) or renamed.
     fn named(&mut self, old: Option<&str>, new: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.name_field = None;
-        match old.and_then(|old| self.position(old)) {
-            Some(ix) => {
-                new.clone_into(&mut self.drafts[ix].saved.name);
-                new.clone_into(&mut self.drafts[ix].edited.name);
-                let old = old.unwrap_or_default().to_owned();
-                self.session
-                    .update(cx, |s, cx| s.environment_renamed(&old, new, cx));
-            }
-            None => self.drafts.push(Draft::new(Environment {
+        if let Some(ix) = old.and_then(|old| self.position(old)) {
+            new.clone_into(&mut self.drafts[ix].saved.name);
+            new.clone_into(&mut self.drafts[ix].edited.name);
+            let old = old.unwrap_or_default().to_owned();
+            self.session
+                .update(cx, |s, cx| s.environment_renamed(&old, new, cx));
+        } else {
+            let locked = self.session.read(cx).is_locked(new);
+            let made = Environment {
                 name: new.to_owned(),
                 color: None,
                 variables: Vec::new(),
-            })),
+            };
+            self.drafts.push(Draft::new(made, locked));
         }
         self.shown = Some(Shown::Environment(new.to_owned()));
         self.show_table(window, cx);
@@ -737,6 +1004,7 @@ impl EnvEditor {
         let source = self.drafts[ix].clone();
         let collection = Arc::clone(&self.collection);
         let store = self.store.clone();
+        let protection = self.session.read(cx).protection().clone();
         cx.spawn_in(window, async move |this, cx| {
             let from = source.saved.clone();
             let result = cx
@@ -744,23 +1012,33 @@ impl EnvEditor {
                     let copy = collection
                         .duplicate_environment(&from.name)
                         .map_err(|e| e.to_string())?;
-                    if let Some(store) = store {
-                        let names = from.variables.iter().filter(|v| v.secret);
-                        let names = names.map(|v| v.name.as_str());
-                        secrets::copy_environment(store.as_ref(), &from.name, &copy, names)
-                            .map_err(|e| format!("Copied, but not its secrets: {e}"))?;
-                    }
+                    let names = from.variables.iter().filter(|v| v.secret);
+                    let names = names.map(|v| v.name.as_str());
+                    let copied = match (protection.is_protected(&from.name), store) {
+                        (Err(err), _) => Err(err),
+                        // The copy has the same password.
+                        (Ok(true), _) => protection.copy(&from.name, &copy),
+                        (Ok(false), Some(store)) => {
+                            secrets::copy_environment(store.as_ref(), &from.name, &copy, names)
+                        }
+                        (Ok(false), None) => Ok(()),
+                    };
+                    copied.map_err(|e| format!("Copied, but not its secrets: {e}"))?;
                     Ok::<_, String>(copy)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(copy) => {
-                        this.drafts.push(Draft::new(Environment {
-                            name: copy.clone(),
-                            color: source.saved.color.clone(),
-                            variables: source.saved.variables.clone(),
-                        }));
+                        this.session.update(cx, Session::protection_changed);
+                        this.drafts.push(Draft::new(
+                            Environment {
+                                name: copy.clone(),
+                                color: source.saved.color.clone(),
+                                variables: source.saved.variables.clone(),
+                            },
+                            source.locked,
+                        ));
                         this.shown = Some(Shown::Environment(copy));
                         this.show_table(window, cx);
                     }
@@ -800,6 +1078,7 @@ impl EnvEditor {
         let names = self.drafts[ix].secret_names();
         let collection = Arc::clone(&self.collection);
         let store = self.store.clone();
+        let protection = self.session.read(cx).protection().clone();
         let name = name.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let deleted = name.clone();
@@ -808,13 +1087,16 @@ impl EnvEditor {
                     collection
                         .delete_environment(&deleted)
                         .map_err(|e| e.to_string())?;
-                    if let Some(store) = store {
-                        let names = names.iter().map(String::as_str);
-                        secrets::delete_environment(store.as_ref(), &deleted, names).map_err(
-                            |e| format!("Deleted, but its secrets are still stored: {e}"),
-                        )?;
-                    }
-                    Ok::<_, String>(())
+                    let names = names.iter().map(String::as_str);
+                    let removed = match (protection.is_protected(&deleted), store) {
+                        (Err(err), _) => Err(err),
+                        (Ok(true), _) => protection.forget(&deleted),
+                        (Ok(false), Some(store)) => {
+                            secrets::delete_environment(store.as_ref(), &deleted, names)
+                        }
+                        (Ok(false), None) => Ok(()),
+                    };
+                    removed.map_err(|e| format!("Deleted, but its secrets are still stored: {e}"))
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
@@ -993,6 +1275,13 @@ impl EnvEditor {
             .when(draft.is_dirty(), |d| {
                 d.child(div().size(px(7.0)).rounded_full().bg(colors.accent_text))
             })
+            .children(
+                env_color::protection(self.session.read(cx), &name).map(|icon| {
+                    icon.size(px(12.0))
+                        .flex_none()
+                        .text_color(colors.text_secondary)
+                }),
+            )
             .child(
                 div()
                     .text_size(px(11.5))
@@ -1002,10 +1291,13 @@ impl EnvEditor {
         let this = cx.entity().downgrade();
         let (rename, copy, delete) = (name.clone(), name.clone(), name.clone());
         let (t1, t2, t3) = (this.clone(), this.clone(), this);
-        let variables = match count {
+        let mut variables = match count {
             1 => "1 variable".to_owned(),
             n => format!("{n} variables"),
         };
+        if self.session.read(cx).is_protected(&name) {
+            variables.push_str(", protected");
+        }
         nav_row(("environment", ix), selected, cx, label)
             .role(gpui::Role::Tab)
             .aria_label(name.clone())
@@ -1115,7 +1407,10 @@ impl EnvEditor {
         let colors = theme::colors(cx);
         let name = draft.name().to_owned();
         let file = self.collection.environment_file(&name);
-        let confirms = self.session.read(cx).confirms(&name);
+        let session = self.session.read(cx);
+        let confirms = session.confirms(&name);
+        let protected = session.is_protected(&name);
+        let confirming = name.clone();
         h_flex()
             .h(px(52.0))
             .flex_none()
@@ -1142,15 +1437,87 @@ impl EnvEditor {
                     .text_color(colors.text_secondary)
                     .child(file.to_string_lossy().into_owned()),
             )
-            .child(
-                ui::switch("confirm-before-sending")
+            .map(|d| {
+                if protected {
+                    // It always does, for anything that isn't only reading.
+                    return d.child(
+                        div()
+                            .flex_none()
+                            .text_color(colors.text_secondary)
+                            .child("Confirm before sending"),
+                    );
+                }
+                d.child(
+                    ui::switch("confirm-before-sending")
+                        .small()
+                        .checked(confirms)
+                        .label("Confirm before sending")
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            this.set_confirm(&confirming, *checked, cx);
+                        })),
+                )
+            })
+            .child(if protected {
+                self.render_protected(name, draft.locked, cx)
+                    .into_any_element()
+            } else {
+                ui::button("protect")
+                    .debug_selector(|| "protect".to_owned())
                     .small()
-                    .checked(confirms)
-                    .label("Confirm before sending")
-                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                        this.set_confirm(&name, *checked, cx);
-                    })),
+                    .label("Protect…")
+                    .inactive(self.saving || self.store.is_none())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.protect(&name, window, cx);
+                    }))
+                    .into_any_element()
+            })
+    }
+
+    /// The button with what can be done to a protected environment.
+    fn render_protected(
+        &self,
+        name: String,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let session = self.session.clone();
+        ui::button("protected")
+            .debug_selector(|| "protected".to_owned())
+            .small()
+            .when_some(
+                env_color::protection(session.read(cx), &name),
+                ui::Button::icon,
             )
+            .label("Protected")
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let (s1, s2, s3) = (session.clone(), session.clone(), session.clone());
+                let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
+                let first = if locked {
+                    PopupMenuItem::new("Unlock…")
+                } else {
+                    PopupMenuItem::new("Lock now")
+                };
+                menu.accessibility_label("Protection")
+                    .item(first.on_click(move |_, window, cx| {
+                        if locked {
+                            protect_dialog::unlock(&s1, n1.clone(), window, cx, |_, _| {});
+                        } else {
+                            s1.update(cx, |s, cx| s.lock(&n1, cx));
+                        }
+                    }))
+                    .item(
+                        PopupMenuItem::new("Change password…").on_click(move |_, window, cx| {
+                            protect_dialog::change_password(&s2, n2.clone(), window, cx);
+                        }),
+                    )
+                    .separator()
+                    .item(PopupMenuItem::new("Remove protection…").danger().on_click(
+                        move |_, window, cx| {
+                            protect_dialog::unprotect(&s3, n3.clone(), window, cx);
+                        },
+                    ))
+            })
     }
 
     fn render_compare(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1206,6 +1573,9 @@ impl EnvEditor {
                     let cell = column(div());
                     match var {
                         None => cell.text_color(theme.danger).child("missing"),
+                        Some(v) if v.secret && draft.locked => {
+                            cell.text_color(colors.text_secondary).child("••••••••")
+                        }
                         Some(v) if v.secret && v.value.is_empty() => cell
                             .text_color(colors.text_secondary)
                             .italic()
@@ -1284,7 +1654,27 @@ impl EnvEditor {
                         .min_h_0()
                         .overflow_y_scroll()
                         .p_4()
-                        .child(self.table.clone()),
+                        .child(self.table.clone())
+                        .when(
+                            draft.locked && draft.edited.variables.iter().any(|v| v.secret),
+                            |d| {
+                                let name = draft.name().to_owned();
+                                d.child(
+                                    h_flex().mt_3().child(
+                                        ui::button("unlock")
+                                            .debug_selector(|| "unlock".to_owned())
+                                            .small()
+                                            .icon(Icon::empty().path("icons/lock.svg"))
+                                            .label("Unlock…")
+                                            .on_click(cx.listener(
+                                                move |this, _: &ClickEvent, window, cx| {
+                                                    this.unlock(name.clone(), window, cx);
+                                                },
+                                            )),
+                                    ),
+                                )
+                            },
+                        ),
                 )
                 .into_any_element(),
             _ => self.render_empty(cx).into_any_element(),
@@ -1374,11 +1764,23 @@ fn rows(environment: &Environment) -> (Vec<KeyValue>, Vec<bool>) {
 }
 
 /// Writes one environment's file, then its secret values.
-fn save_one(path: &std::path::Path, draft: &Draft, store: &dyn SecretStore) -> Result<(), String> {
-    let mut file = EnvironmentFile::open(path).map_err(|e| e.to_string())?;
+fn save_one(
+    path: &std::path::Path,
+    draft: &Draft,
+    store: &dyn SecretStore,
+) -> Result<(), SecretError> {
+    let io = |source: butter_core::collection::FileError| SecretError::Io {
+        path: path.to_path_buf(),
+        source: std::io::Error::other(source.to_string()),
+    };
+    let mut file = EnvironmentFile::open(path).map_err(io)?;
     file.set_environment(&draft.edited);
-    file.save().map_err(|e| e.to_string())?;
-    secrets::save_values(store, &draft.saved, &draft.edited).map_err(|e| e.to_string())
+    file.save().map_err(io)?;
+    if draft.locked {
+        // Its secrets are as they were: see `Draft::changes_secrets`.
+        return Ok(());
+    }
+    secrets::save_values(store, &draft.saved, &draft.edited)
 }
 
 fn capitalized(message: &str) -> String {

@@ -80,6 +80,12 @@ pub async fn run(args: RunArgs) -> Outcome {
             return Outcome::Usage;
         }
     };
+    if (args.print.is_none() || args.show_secrets)
+        && let Err(message) = confirm::refuse_protected(&plan)
+    {
+        report::usage_error(&message);
+        return Outcome::Usage;
+    }
     if let Some(language) = args.print {
         return print_code(&plan, &args, language);
     }

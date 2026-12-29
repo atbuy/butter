@@ -425,17 +425,27 @@ impl RunnerView {
             return;
         }
         let session = self.session.read(cx);
+        if let Some(environment) = session.environment().filter(|e| session.is_locked(e)) {
+            let environment = environment.to_owned();
+            let this = cx.entity().downgrade();
+            crate::protect_dialog::unlock(&self.session, environment, window, cx, {
+                move |window, cx| {
+                    this.update(cx, |this, cx| this.request_run(only.clone(), window, cx))
+                        .ok();
+                }
+            });
+            return;
+        }
+        let sent = runner::requests(session.collection(), &self.start, settings.only.as_deref());
         let Some(environment) = session
             .environment()
-            .filter(|e| session.confirms(e))
+            .filter(|e| session.asks_to_send(e, sent.iter().map(|(_, entry)| entry.request.method)))
             .map(str::to_owned)
         else {
             self.start_run(settings, cx);
             return;
         };
-        let count = runner::requests(session.collection(), &self.start, settings.only.as_deref())
-            .len()
-            * settings.rounds();
+        let count = sent.len() * settings.rounds();
         let what = if count == 1 {
             "1 request".to_owned()
         } else {

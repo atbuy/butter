@@ -12,6 +12,8 @@
 //! - [`MemoryStore`]: values held in memory, for tests and one-off runs.
 //!
 //! [`open`] picks the keyring when it is available and the file otherwise.
+//! The secrets of a protected environment are kept apart from all of these:
+//! see [`crate::protect`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -28,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::model::Environment;
+use crate::protect::Protection;
 
 /// Butter's folder of per-machine files inside a collection.
 pub const LOCAL_DIR: &str = ".butter";
@@ -59,6 +62,22 @@ pub enum SecretError {
         path: PathBuf,
         reason: String,
     },
+    /// The environment is protected, and not unlocked here (see
+    /// [`crate::protect`]).
+    Locked {
+        environment: String,
+    },
+    WrongPassword,
+    NotProtected {
+        environment: String,
+    },
+    /// The environment is protected now, but its secrets couldn't be removed
+    /// from where they were.
+    LeftBehind {
+        environment: String,
+        place: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for SecretError {
@@ -86,6 +105,22 @@ impl fmt::Display for SecretError {
                     path.display()
                 )
             }
+            SecretError::Locked { environment } => write!(
+                f,
+                "{environment} is protected, so its secrets are only for sending requests in the app, once unlocked"
+            ),
+            SecretError::WrongPassword => write!(f, "the password is wrong"),
+            SecretError::NotProtected { environment } => {
+                write!(f, "{environment} isn't protected")
+            }
+            SecretError::LeftBehind {
+                environment,
+                place,
+                reason,
+            } => write!(
+                f,
+                "{environment} is protected, but its secrets are still in {place} too: {reason}"
+            ),
         }
     }
 }
@@ -98,7 +133,11 @@ impl std::error::Error for SecretError {
             SecretError::Format { source, .. } => Some(source),
             SecretError::Unsupported { .. }
             | SecretError::Decrypt { .. }
-            | SecretError::Key { .. } => None,
+            | SecretError::Key { .. }
+            | SecretError::Locked { .. }
+            | SecretError::WrongPassword
+            | SecretError::NotProtected { .. }
+            | SecretError::LeftBehind { .. } => None,
         }
     }
 }
@@ -151,14 +190,30 @@ impl<T: SecretStore + ?Sized> SecretStore for std::sync::Arc<T> {
 }
 
 /// Opens the store for a collection: the OS keyring if one is running,
-/// otherwise the collection's `.butter/secrets.json`.
+/// otherwise the collection's `.butter/secrets.json`. The secrets of
+/// protected environments are refused (see [`crate::protect`]).
 pub fn open(collection_root: &Path) -> Box<dyn SecretStore> {
+    open_with(collection_root, &Protection::new(collection_root))
+}
+
+/// As [`open`], with the environments unlocked in `protection` available.
+pub fn open_with(collection_root: &Path, protection: &Protection) -> Box<dyn SecretStore> {
+    protection.guard(places(collection_root).swap_remove(0))
+}
+
+/// Everywhere a collection's secrets may be, without what protects them: the
+/// store in use first, then a secrets file from before there was a keyring.
+pub fn places(collection_root: &Path) -> Vec<Box<dyn SecretStore>> {
     let keyring = KeyringStore::new(collection_root);
-    if keyring.is_available() {
-        Box::new(keyring)
-    } else {
-        Box::new(FileStore::new(collection_root))
+    let file = FileStore::new(collection_root);
+    if !keyring.is_available() {
+        return vec![Box::new(file)];
     }
+    let mut places: Vec<Box<dyn SecretStore>> = vec![Box::new(keyring)];
+    if file.path().exists() {
+        places.push(Box::new(file));
+    }
+    places
 }
 
 /// Secrets in the OS keyring, under the service name `butter`.
@@ -406,12 +461,17 @@ struct Envelope {
 
 /// `$XDG_DATA_HOME/butter/secrets.key`, or `~/.local/share/butter/secrets.key`.
 fn default_key_path() -> Option<PathBuf> {
+    Some(data_dir()?.join(KEY_FILE))
+}
+
+/// `$XDG_DATA_HOME/butter`, or `~/.local/share/butter`.
+pub(crate) fn data_dir() -> Option<PathBuf> {
     let non_empty = |name| std::env::var_os(name).filter(|v| !v.is_empty());
     let data = non_empty("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| non_empty("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
-    Some(data.join("butter").join(KEY_FILE))
+    Some(data.join("butter"))
 }
 
 /// Creates a new random key, readable only by its owner. If another process
@@ -450,7 +510,7 @@ fn create_key(path: &Path) -> io::Result<Key<XChaCha20Poly1305>> {
     }
 }
 
-fn create_private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -722,7 +782,7 @@ pub(crate) fn ensure_ignored(dir: &Path) -> io::Result<()> {
 }
 
 /// Writes a file only its owner can read, replacing it in one step.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let tmp = dir.join(format!(".{SECRETS_FILE}.{}.tmp", std::process::id()));
     let result = (|| {

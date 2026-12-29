@@ -475,3 +475,283 @@ fn a_color_picked_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
             .contains("color = \"#CE4F3B\"")
     );
 }
+
+// ----- Protected environments -----
+
+impl Fixture {
+    /// Types into the fields of the dialog open on top, from its first, and
+    /// presses Enter.
+    fn answer(texts: &[&str], cx: &mut VisualTestContext) {
+        for (ix, text) in texts.iter().enumerate() {
+            if ix > 0 {
+                cx.simulate_keystrokes("tab");
+            }
+            cx.simulate_keystrokes("ctrl-a backspace");
+            cx.simulate_input(text);
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+
+    /// Protects Staging with the password `butter`.
+    fn protect(&self, cx: &mut VisualTestContext) {
+        click("protect", cx);
+        Self::answer(&["butter", "butter"], cx);
+        assert!(!dialog(cx));
+        assert!(cx.read_entity(&self.session, |s, _| s.is_locked("Staging")));
+    }
+
+    /// The secret `name` as the table has it, and whether it is locked.
+    fn shown_secret(&self, name: &str, cx: &mut VisualTestContext) -> (String, bool) {
+        let table = cx.read_entity(&self.editor, |e, _| e.table());
+        cx.read_entity(&table, |t, _| {
+            let pair = t.pairs().iter().find(|p| p.name == name).unwrap();
+            (pair.value.clone(), t.is_locked())
+        })
+    }
+
+    /// The secret `name` of `env`, as sending reads it.
+    fn secret(&self, env: &str, name: &str, cx: &mut VisualTestContext) -> Option<String> {
+        let open = cx.read_entity(&self.session, |s, _| s.open_secrets());
+        open().get(env, name).ok().flatten()
+    }
+}
+
+fn dialog(cx: &mut VisualTestContext) -> bool {
+    cx.update(gpui_component::WindowExt::has_active_dialog)
+}
+
+fn toasts(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|_, cx| {
+        crate::toast::shown(cx)
+            .iter()
+            .map(|t| t.title().to_owned())
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn protecting_takes_the_secrets_away_and_unlocking_shows_them(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    click("protect", cx);
+    assert!(dialog(cx));
+    // Nothing typed, then two that differ, leave it open.
+    Fixture::answer(&[""], cx);
+    assert!(dialog(cx));
+    Fixture::answer(&["butter", "margarine"], cx);
+    assert!(dialog(cx));
+    assert_eq!(
+        f.value("Staging", "password").as_deref(),
+        Some("pw-staging")
+    );
+    cx.simulate_keystrokes("escape escape");
+    cx.run_until_parked();
+    assert!(!dialog(cx));
+
+    f.protect(cx);
+    assert_eq!(toasts(cx), ["Staging is protected"]);
+    assert_eq!(f.value("Staging", "password"), None);
+    assert_eq!(f.secret("Staging", "password", cx), None);
+    assert_eq!(f.shown_secret("password", cx), (String::new(), true));
+    assert!(!f.dirty(cx));
+
+    click("unlock", cx);
+    Fixture::answer(&["margarine"], cx);
+    assert!(dialog(cx));
+    Fixture::answer(&["butter"], cx);
+    assert!(!dialog(cx));
+    assert_eq!(
+        f.shown_secret("password", cx),
+        ("pw-staging".to_owned(), false)
+    );
+    assert!(!f.dirty(cx));
+
+    // A change while unlocked stays protected.
+    f.type_in(3, true, "!", cx);
+    f.save(cx);
+    assert!(!f.dirty(cx));
+    assert_eq!(f.value("Staging", "password"), None);
+    assert_eq!(
+        f.secret("Staging", "password", cx).as_deref(),
+        Some("pw-staging!")
+    );
+}
+
+#[gpui::test]
+fn it_locks_again_after_fifteen_minutes(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.protect(cx);
+    click("unlock", cx);
+    Fixture::answer(&["butter"], cx);
+    assert_eq!(
+        cx.read_entity(&f.session, |s, _| s.minutes_left("Staging")),
+        Some(15)
+    );
+    // The protection keeps real time; the session only looks at it.
+    cx.read_entity(&f.session, |s, _| s.protection().lock("Staging"));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(f.shown_secret("password", cx), (String::new(), true));
+}
+
+#[gpui::test]
+fn plain_variables_are_saved_while_locked(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.protect(cx);
+    f.type_in(1, true, "-ops", cx);
+    assert!(f.dirty(cx));
+    f.save(cx);
+    assert!(!dialog(cx));
+    assert!(!f.dirty(cx));
+    assert!(f.read("environments/Staging.butter").contains("ada-ops"));
+    click("unlock", cx);
+    Fixture::answer(&["butter"], cx);
+    assert_eq!(f.shown_secret("password", cx).0, "pw-staging");
+}
+
+#[gpui::test]
+fn a_secret_edited_before_it_locked_is_saved_with_the_password(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.protect(cx);
+    click("unlock", cx);
+    Fixture::answer(&["butter"], cx);
+    f.type_in(3, true, "!", cx);
+    f.session.update(cx, |s, cx| s.lock("Staging", cx));
+    cx.run_until_parked();
+    assert!(f.dirty(cx));
+    f.save(cx);
+    assert!(dialog(cx));
+    Fixture::answer(&["butter"], cx);
+    assert!(!dialog(cx));
+    assert!(!f.dirty(cx));
+    assert_eq!(
+        f.secret("Staging", "password", cx).as_deref(),
+        Some("pw-staging!")
+    );
+}
+
+#[gpui::test]
+fn a_plain_variable_that_looks_secret_is_marked_first(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let blank = {
+        let table = cx.read_entity(&f.editor, |e, _| e.table());
+        cx.read_entity(&table, |t, _| t.row_count()) - 1
+    };
+    f.type_in(blank, false, "apiKey", cx);
+    f.type_in(blank, true, "sk_live_9f2c81d4", cx);
+    click("protect", cx);
+    cx.simulate_input("butter");
+    click("mark-secret", cx);
+    assert!(cx.debug_bounds("mark-secret").is_none());
+    // What was typed is still there, and the next field is ready.
+    cx.simulate_input("butter");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!dialog(cx));
+    assert!(cx.read_entity(&f.session, |s, _| s.is_locked("Staging")));
+    assert!(!f.dirty(cx));
+    let file = f.read("environments/Staging.butter");
+    assert!(
+        file.contains("apiKey") && !file.contains("sk_live"),
+        "{file}"
+    );
+    assert_eq!(f.value("Staging", "apiKey"), None);
+    click("unlock", cx);
+    Fixture::answer(&["butter"], cx);
+    assert_eq!(
+        f.secret("Staging", "apiKey", cx).as_deref(),
+        Some("sk_live_9f2c81d4")
+    );
+}
+
+#[gpui::test]
+fn the_password_changes_and_the_protection_goes(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.protect(cx);
+    cx.update(|window, cx| {
+        super::protect_dialog::change_password(&f.session, "Staging".into(), window, cx);
+    });
+    cx.run_until_parked();
+    Fixture::answer(&["butter", "ghee", "ghee"], cx);
+    assert!(!dialog(cx));
+    let unprotect = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            super::protect_dialog::unprotect(&f.session, "Staging".into(), window, cx);
+        });
+        cx.run_until_parked();
+    };
+    unprotect(cx);
+    Fixture::answer(&["butter"], cx);
+    assert!(dialog(cx));
+    Fixture::answer(&["ghee"], cx);
+    assert!(!dialog(cx));
+    assert_eq!(
+        f.value("Staging", "password").as_deref(),
+        Some("pw-staging")
+    );
+    assert_eq!(f.shown_secret("password", cx).0, "pw-staging");
+    assert_eq!(
+        toasts(cx),
+        [
+            "Staging is protected",
+            "Password changed",
+            "Protection removed"
+        ]
+    );
+}
+
+#[gpui::test]
+fn renaming_copying_and_deleting_keep_the_protection(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.protect(cx);
+    f.editor.update_in(cx, |e, window, cx| {
+        e.start_rename("Staging", window, cx);
+    });
+    cx.run_until_parked();
+    enter_name("Live", cx);
+    assert_eq!(cx.read_entity(&f.editor, |e, _| e.name_error()), None);
+    let protected = |cx: &mut VisualTestContext| {
+        cx.read_entity(&f.session, |s, _| s.protection().names().unwrap())
+    };
+    assert_eq!(protected(cx), ["Live"]);
+    f.editor
+        .update_in(cx, |e, window, cx| e.duplicate("Live", window, cx));
+    cx.run_until_parked();
+    assert_eq!(protected(cx).len(), 2);
+    assert_eq!(f.shown_secret("password", cx), (String::new(), true));
+    f.editor
+        .update_in(cx, |e, window, cx| e.delete("Live", window, cx));
+    cx.run_until_parked();
+    let left = protected(cx);
+    assert_eq!(left.len(), 1);
+    // The copy has the same password and secrets.
+    cx.update(|window, cx| {
+        super::protect_dialog::unlock(&f.session, left[0].clone(), window, cx, |_, _| {});
+    });
+    cx.run_until_parked();
+    Fixture::answer(&["butter"], cx);
+    assert_eq!(
+        f.secret(&left[0], "password", cx).as_deref(),
+        Some("pw-staging")
+    );
+}
+
+#[gpui::test]
+fn the_protection_has_names_for_screen_readers(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    click("protect", cx);
+    let missing = crate::workspace::ui_tests::unnamed(
+        "protecting",
+        &crate::workspace::ui_tests::a11y_tree(cx),
+    );
+    assert_eq!(missing, Vec::<String>::new());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    f.protect(cx);
+    let missing = crate::workspace::ui_tests::unnamed(
+        "protected",
+        &crate::workspace::ui_tests::a11y_tree(cx),
+    );
+    assert_eq!(missing, Vec::<String>::new());
+}

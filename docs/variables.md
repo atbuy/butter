@@ -52,11 +52,26 @@ vars = [
 
 For an environment you don't want to send to by accident, such as production, turn on **Confirm before sending** in the environment editor (`Ctrl+Shift+E`). The app then asks before it sends a request with that environment, and so do `butter run` and `butter test`, once for the whole run:
 
-```text
+```output
 Send POST https://staging.shop.example/orders with Staging? [y/N]
 ```
 
 With no terminal to ask in, such as in a script, the commands send nothing and exit with code 2. Pass `--yes` to send without being asked. The setting is kept on your machine and isn't committed, so it doesn't affect CI or your teammates.
+
+## Protecting an environment with a password
+
+Secrets are kept in your keyring, which any program you run can read. For an environment where that isn't enough, such as production, choose **Protect…** in the environment editor (`Ctrl+Shift+E`) and give a password. Its secrets are then encrypted with the password and removed from the keyring. The password isn't stored anywhere.
+
+- **In the app,** you type the password when you send a request with the environment or want to see its secrets. It locks again after 15 minutes, when you quit Butter, or when you choose **Lock now**. A request that only reads (`GET`, `HEAD` or `OPTIONS`) is sent straight away, and the app asks before it sends any other.
+- **On the command line,** `butter run` and `butter test` can't use the secrets and send nothing, even while the environment is unlocked in the app. Give every secret yourself, with `--env-var` or `--env-file`, to run them. They too ask before sending anything that doesn't only read, unless you pass `--yes`.
+- **In CI** and for your teammates nothing changes: the protection is kept on your machine and isn't committed.
+
+Only variables marked as secret are protected. The rest are in the environment's file for anyone to read, so mark every token and password as secret. A copy of a secret somewhere else, such as in a `.env` file, your shell's variables or the Git history, isn't protected either.
+
+> [!WARNING]
+> Nobody can recover a forgotten password. Delete the environment, make it again and enter its secrets again.
+
+To change the password or stop protecting the environment, use the **Protected** menu in the environment editor. Both need the password. A protected environment stays protected when you rename it, and a duplicate has the same password.
 
 ## Names
 

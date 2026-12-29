@@ -37,6 +37,8 @@ There is no keyring in CI, so secret values come from the job:
 
 These values win over the environment's, the folders' and the requests'. When the environment marks a variable as secret, its value is hidden in the terminal and in every report.
 
+An environment that you [protect with a password](variables.md#protecting-an-environment-with-a-password) is protected on your machine only, so jobs run as before.
+
 ## Python scripts
 
 > [!WARNING]

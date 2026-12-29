@@ -521,3 +521,30 @@ fn several_at_once_are_listed_in_the_runs_order(cx: &mut TestAppContext) {
     let kept = cx.read_entity(&past, |v, cx| v.at_once.read(cx).value().to_string());
     assert_eq!(kept, "3");
 }
+
+#[gpui::test]
+fn a_protected_environment_is_unlocked_then_asks_about_changes(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.session.update(cx, |s, cx| {
+        s.protection().protect("local", "butter", &[], &[]).unwrap();
+        s.protection_changed(cx);
+    });
+    let dialog =
+        |cx: &mut VisualTestContext| cx.update(gpui_component::WindowExt::has_active_dialog);
+    let view = f.runner("shop", cx);
+    view.update_in(cx, RunnerView::request_start);
+    cx.run_until_parked();
+    assert!(dialog(cx));
+    cx.simulate_input("butter");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    // Buy is a POST, so the run is asked about too.
+    assert!(dialog(cx));
+    assert!(!cx.read_entity(&view, |v, _| v.is_running()));
+    assert_eq!(f.paths(), Vec::<String>::new());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!dialog(cx));
+    Fixture::wait(&view, cx);
+    assert_eq!(f.paths().len(), 3);
+}

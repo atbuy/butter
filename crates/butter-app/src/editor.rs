@@ -795,7 +795,23 @@ impl Editor {
                 environments.push(name);
             }
         }
-        if !environments.iter().any(|name| session.confirms(name)) {
+        if let Some(locked) = environments.iter().find(|name| session.is_locked(name)) {
+            let locked = (*locked).to_owned();
+            crate::protect_dialog::unlock(&self.session, locked, window, cx, {
+                move |window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.request_send_together(group.clone(), tab.clone(), window, cx);
+                    })
+                    .ok();
+                }
+            });
+            return;
+        }
+        let asks = |(target, request): &(Target, Request)| {
+            let environment = target.environment.name(session);
+            environment.is_some_and(|name| session.asks_to_send(name, [request.method]))
+        };
+        if !requests.iter().any(asks) {
             self.send_together(&group, tab.as_ref(), window, cx);
             return;
         }

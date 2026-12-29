@@ -6,6 +6,7 @@ use std::io::{BufRead, IsTerminal as _, Write};
 use butter_core::collection::{Folder, RequestEntry};
 use butter_core::local::LocalSettings;
 use butter_core::model::Method;
+use butter_core::protect::Protection;
 use butter_core::secrets::MemoryStore;
 use butter_core::vars::Variables;
 
@@ -40,7 +41,49 @@ fn ask_with(question: &str, input: &mut impl BufRead, output: &mut impl Write) -
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// Asks once for the whole run when its environment wants it. `items` are
+/// Refuses a protected environment whose secrets weren't all given on the
+/// command line: only the app can unlock them.
+///
+/// # Errors
+///
+/// Says which are missing, or why it isn't known what is protected.
+pub fn refuse_protected(plan: &Plan) -> Result<(), String> {
+    let Some(environment) = plan.environment() else {
+        return Ok(());
+    };
+    let name = printable(&environment.name);
+    let protected = Protection::new(&plan.collection.root)
+        .is_protected(&environment.name)
+        .map_err(|err| format!("Butter can't tell whether `{name}` is protected: {err}"))?;
+    let missing: Vec<String> = environment
+        .variables
+        .iter()
+        .filter(|v| v.enabled && v.secret && plan.overrides.get(&v.name).is_none())
+        .map(|v| printable(&v.name))
+        .collect();
+    if !protected || missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "`{name}` is protected, so its secrets can only be used in the app: to use it here, \
+         give them with --env-var or --env-file (missing: {})",
+        missing.join(", ")
+    ))
+}
+
+/// Whether the environment is protected and a request does more than read.
+fn changes_protected(plan: &Plan, name: &str, items: &[(Vec<&Folder>, &RequestEntry)]) -> bool {
+    let reads = |(_, entry): &(Vec<&Folder>, &RequestEntry)| {
+        entry.request.method.is_none_or(Method::is_safe)
+    };
+    !items.iter().all(reads)
+        && Protection::new(&plan.collection.root)
+            .is_protected(name)
+            .unwrap_or(true)
+}
+
+/// Asks once for the whole run when its environment wants it, or is
+/// protected and a request does more than read. `items` are
 /// the requests it sends, `rounds` how many times.
 ///
 /// # Errors
@@ -60,7 +103,12 @@ pub fn before_sending(
     }
     let name = printable(&environment.name);
     let why = match LocalSettings::load(&plan.collection.root) {
-        Ok(local) if !local.confirms(&environment.name) => return Ok(()),
+        Ok(local)
+            if !local.confirms(&environment.name)
+                && !changes_protected(plan, &environment.name, items) =>
+        {
+            return Ok(());
+        }
         Ok(_) => format!("the environment `{name}` asks before sending"),
         // Why it can't be read is already a warning by now.
         Err(_) => format!("Butter can't tell whether the environment `{name}` asks before sending"),

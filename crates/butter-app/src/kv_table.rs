@@ -31,7 +31,7 @@ use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h
 
 use crate::headers;
 use crate::theme;
-use crate::ui;
+use crate::ui::{self, Inactive as _};
 use crate::var_input::{Suggestion, VarInput};
 use crate::var_scope::VarScope;
 
@@ -140,6 +140,7 @@ struct Row {
     _subscriptions: [Subscription; 2],
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "independent switches")]
 pub struct KvTable {
     id: SharedString,
     /// Shown above the table, beside the bulk-edit switch.
@@ -162,6 +163,8 @@ pub struct KvTable {
     vars: Option<Entity<VarScope>>,
     headers: bool,
     secrets: bool,
+    /// The secrets can't be seen or changed: their environment is locked.
+    locked: bool,
     operators: bool,
     descriptions: Descriptions,
 }
@@ -191,6 +194,7 @@ impl KvTable {
             vars: options.vars,
             headers: options.headers,
             secrets: options.secrets,
+            locked: false,
             operators: options.operators,
             descriptions: options.descriptions,
         };
@@ -232,7 +236,30 @@ impl KvTable {
             }
         }
         self.secret = flags;
+        self.set_locked(self.locked, window, cx);
+    }
+
+    /// Locks the secret rows, which show dots and can't be changed, or
+    /// unlocks them.
+    pub fn set_locked(&mut self, locked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let unlocking = self.locked && !locked;
+        self.locked = locked;
+        let fixed = self.shape == Shape::FixedNames;
+        for row in &self.rows {
+            row.name_cell.update(cx, |cell, _| {
+                cell.set_readonly(fixed || (locked && row.secret));
+            });
+            if unlocking && row.secret {
+                // One shown before stays hidden now.
+                Self::show_secret(row, true, window, cx);
+            }
+        }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn is_locked(&self) -> bool {
+        self.locked
     }
 
     /// Hides or shows a row's value for whether it is secret.
@@ -644,7 +671,8 @@ impl KvTable {
         let border = cx.theme().border;
         let blank = ix >= self.pairs.len();
         let describes = self.describes();
-        let free = self.shape == Shape::Free;
+        let locked = self.locked && row.secret;
+        let free = self.shape == Shape::Free && !locked;
         let group: SharedString = format!("{}-row-{ix}", self.id).into();
         let name = self
             .pairs
@@ -673,6 +701,7 @@ impl KvTable {
                             ui::checkbox((self.id.clone(), ix))
                                 .accessibility_label(format!("Use {name}"))
                                 .checked(row.enabled)
+                                .inactive(locked)
                                 .on_click(cx.listener(move |this, _: &bool, _, cx| {
                                     this.toggle(ix, cx);
                                 })),
@@ -704,8 +733,19 @@ impl KvTable {
                     .flex_1()
                     .min_w_0()
                     .when(!row.enabled, |d| d.opacity(0.55))
-                    .when(!self.operators || row.operator.takes_value(), |d| {
-                        d.child(row.value_cell.clone())
+                    .map(|d| {
+                        if locked {
+                            d.child(
+                                div()
+                                    .px(px(9.0))
+                                    .text_color(theme::colors(cx).text_secondary)
+                                    .child("••••••••"),
+                            )
+                        } else if !self.operators || row.operator.takes_value() {
+                            d.child(row.value_cell.clone())
+                        } else {
+                            d
+                        }
                     }),
             )
             .when(describes, |d| {
@@ -879,7 +919,15 @@ impl KvTable {
                 let id = self.id.clone();
                 move || format!("{id}-secret-{ix}")
             })
-            .when(!blank, |d| {
+            .when(!blank && self.locked, |d| {
+                d.child(
+                    gpui_component::Icon::empty()
+                        .path(icon)
+                        .size(px(14.0))
+                        .text_color(color),
+                )
+            })
+            .when(!blank && !self.locked, |d| {
                 d.child(
                     ui::button((SharedString::from(format!("{}-secret", self.id)), ix))
                         .ghost()

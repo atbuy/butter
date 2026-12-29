@@ -1325,7 +1325,9 @@ impl Workspace {
         event: &SessionEvent,
         cx: &mut Context<Self>,
     ) {
-        let SessionEvent::EnvironmentChosen = event;
+        if !matches!(event, SessionEvent::EnvironmentChosen) {
+            return;
+        }
         let session = session.read(cx);
         self.recent
             .set_environment(&session.collection().root, session.environment());
@@ -1404,6 +1406,22 @@ impl Workspace {
             fill_variables: choices.fill_variables,
             show_secrets: choices.fill_variables && choices.secrets_once,
         };
+        let session = open.session.read(cx);
+        if options.show_secrets
+            && let Some(environment) = session.environment().filter(|e| session.is_locked(e))
+        {
+            let environment = environment.to_owned();
+            let this = cx.entity().downgrade();
+            crate::protect_dialog::unlock(&open.session.clone(), environment, window, cx, {
+                move |window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.copy_as(language, Some(path), window, cx);
+                    })
+                    .ok();
+                }
+            });
+            return;
+        }
         if choices.secrets_once {
             // Secrets are asked for one copy at a time.
             cx.update_global::<crate::copy_code::CopyChoices, _>(|c, _| c.secrets_once = false);
@@ -2383,7 +2401,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod ui_tests;
+pub mod ui_tests;
 
 /// "Exported with 2 warnings", for `what` done with `count` warnings.
 fn warnings_title(what: &str, count: usize) -> String {

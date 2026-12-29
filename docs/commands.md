@@ -150,6 +150,10 @@ JavaScript scripts run around each request, in a sandbox with no file, network o
 
 Scripts are the `<name>.pre.js`, `.post.js` and `.test.js` files beside a `.butter` file (`collection.*` and `folder.*` for those), or the script and tests blocks of a `.bru` file. Console output is shown under the request. Values scripts and post-response variables set carry over to the next requests of the run; an environment value set with `{ persist: true }` is saved to the environment's file. Scripts can also stop the run or choose the request that runs next. Python scripts, the `.pre.py`, `.post.py` and `.test.py` files beside a `.butter` file, run after the JavaScript ones of the same place, with the same API and the same 10 seconds, but not sandboxed: they run only once allowed. Butter asks at a terminal and keeps the answer for the collection; `--allow-python` runs them without asking. `--python` (or `BUTTER_PYTHON`) picks the Python: butter (an environment Butter makes for scripts, the default), project (the collection's `.venv`), system, `pyenv[:VERSION]`, `conda:ENV` or a path.
 
+### `run`: protected environments
+
+The secrets of an environment protected with a password in Butter's app can't be used here: give them all with `--env-var` or `--env-file`, or nothing is sent. Butter then asks before sending anything but GET, HEAD and OPTIONS requests. The protection is on this machine only, so CI isn't affected.
+
 ### `run`: asking before sending
 
 An environment set in Butter's app to confirm before sending asks here too, once for the whole run. With no terminal to ask in, nothing is sent unless `--yes` is given. `--print` never asks, as it sends nothing.
@@ -368,6 +372,10 @@ Secret values are hidden in every report.
 ### `test`: secrets in CI
 
 There is no keyring in CI, so give secret values with `--env-var` NAME, which sets the variable NAME to the value of the environment variable of the same name and keeps it out of the command line, or with `--env-file` FILE, a `.env` file of `NAME=VALUE` lines. These values win over every other and are hidden in all output when the environment marks the variable secret.
+
+### `test`: protected environments
+
+The secrets of an environment protected with a password in Butter's app can't be used here: give them all with `--env-var` or `--env-file`, or nothing is sent. Butter then asks before sending anything but GET, HEAD and OPTIONS requests. The protection is on this machine only, so CI isn't affected.
 
 ### `test`: asking before sending
 
