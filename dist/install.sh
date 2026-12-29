@@ -49,7 +49,9 @@ trap 'exit 1' HUP INT TERM
 for file in $files; do
     mode=644
     case $file in bin/*) mode=755 ;; esac
-    install -Dm"$mode" "$file" "$prefix/$file.new"
+    # Not `install -D`, which doesn't always say why it can't make a folder.
+    (umask 022 && mkdir -p "$prefix/$(dirname "$file")")
+    install -m"$mode" "$file" "$prefix/$file.new"
 done
 desktop=share/applications/$app_id.desktop
 sed "s|@BINDIR@|$prefix/bin|g" "$desktop" >"$prefix/$desktop.new"
