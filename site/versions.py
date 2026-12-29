@@ -158,6 +158,8 @@ def main(target):
         place = places[version]
         build(version, f"{SITE_URL}{place}/" if place else SITE_URL, target / place)
     shutil.copytree(REPO / "target/site", target / places["main"], dirs_exist_ok=True)
+    # One for every version, as it always installs the latest release.
+    shutil.copy(REPO / "site/install.sh", target / "install.sh")
 
     pages = {version: {file.name for file in (target / place).glob("*.html")} for version, place in places.items()}
     for version, place in places.items():

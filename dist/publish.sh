@@ -6,6 +6,7 @@
 # The release workflow makes the draft. This downloads it, checks that the
 # workflow built its files from that tag, signs their hashes with your key and
 # publishes the release. It needs the GitHub CLI, signed in (`gh auth login`).
+# A release that is out without a signature is only signed.
 #
 # The key is ~/.ssh/butter_release, or the one BUTTER_SIGNING_KEY names. To make
 # it, once, with a password of its own:
@@ -38,8 +39,10 @@ for tool in gh ssh-keygen sha256sum; do
 done
 [ -f "$key" ] || fail "there is no key at $key: see the start of this script"
 
-draft=$(gh release view "$tag" --json isDraft --jq .isDraft) || fail "there is no release $tag yet: wait for the workflow"
-[ "$draft" = true ] || fail "$tag is already published"
+state=$(gh release view "$tag" --json isDraft,assets \
+    --jq 'if .isDraft then "draft" elif any(.assets[]; .name == "SHA256SUMS.sig") then "signed" else "unsigned" end') ||
+    fail "there is no release $tag yet: wait for the workflow"
+[ "$state" != signed ] || fail "$tag is already signed and published"
 
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
@@ -63,6 +66,7 @@ ssh-keygen -Y verify -f "$signers" -I butter -n "butter-$tag" -s SHA256SUMS.sig 
     fail "$key isn't one of the keys in dist/allowed_signers"
 
 gh release upload "$tag" SHA256SUMS.sig --clobber
+[ "$state" = draft ] || exit 0
 case $tag in
 *-*) gh release edit "$tag" --draft=false --prerelease=true --latest=false ;;
 *) gh release edit "$tag" --draft=false --prerelease=false --latest=true ;;

@@ -45,6 +45,8 @@ test('every release gets its place, a menu and a note', t => {
   run('site/tests/links.py', 'target/versions');
 
   const read = name => fs.readFileSync(path.join(repo, 'target/versions', name), 'utf8');
+  // One install script, at the address every guide gives.
+  assert.equal(read('install.sh'), fs.readFileSync(path.join(root, 'site/install.sh'), 'utf8'));
   const links = name => [...read(name).match(/<details class="versions">.*?<\/details>/s)[0].matchAll(/href="([^"]*)"( aria-current)?/g)].map(match => match[1] + (match[2] ? '*' : ''));
   assert.deepEqual(links('ci.html'), ['main/ci.html', 'ci.html*', '0.9.0/ci.html']);
   assert.deepEqual(links('0.9.0/ci.html'), ['../main/ci.html', '../ci.html', 'ci.html*']);

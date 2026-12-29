@@ -1,20 +1,36 @@
 # Installing Butter
 
-Butter runs on Linux. Download a release for x86-64, or build it from source.
+Butter runs on Linux. Install a release for x86-64, or build it from source.
+
+## Install
+
+```sh
+curl -sSfL https://atbuy.github.io/butter/install.sh | bash
+```
+
+This installs the latest release into `~/.local`, or updates Butter where it already is. For every user:
+
+```sh
+curl -sSfL https://atbuy.github.io/butter/install.sh | sudo PREFIX=/usr/local bash
+```
+
+The [script](https://atbuy.github.io/butter/install.sh) checks the release's signature and hash before it unpacks anything, which needs `ssh-keygen` from OpenSSH. It leaves a build of your own alone when that is newer than the release.
+
+This has the desktop app and the `butter` command, for systems with <abbr title="The C library most Linux programs use. ldd --version shows yours.">glibc</abbr> 2.35 or newer, such as Ubuntu 22.04, Debian 12 and Fedora 36. If a library is missing, the script names it and installs nothing. The app also needs a Vulkan or OpenGL driver, which desktops usually have. On Debian and Ubuntu, the libraries are:
+
+```sh
+sudo apt-get install libdbus-1-3 libxcb1 libxkbcommon0 libxkbcommon-x11-0
+```
 
 ## Download
+
+To install by hand, download the release and run the script inside:
 
 ```sh
 curl -sSfL https://github.com/atbuy/butter/releases/latest/download/butter-app-x86_64-linux.tar.gz | tar -xz
 cd butter-app-x86_64-linux
 ./install.sh                            # into ~/.local
 sudo PREFIX=/usr/local ./install.sh     # or for every user
-```
-
-This has the desktop app and the `butter` command, for systems with <abbr title="The C library most Linux programs use. ldd --version shows yours.">glibc</abbr> 2.35 or newer, such as Ubuntu 22.04, Debian 12 and Fedora 36. If a library is missing, `install.sh` names it and installs nothing. The app also needs a Vulkan or OpenGL driver, which desktops usually have. On Debian and Ubuntu, the libraries are:
-
-```sh
-sudo apt-get install libdbus-1-3 libxcb1 libxkbcommon0 libxkbcommon-x11-0
 ```
 
 ### Check the download
@@ -63,7 +79,7 @@ Butter looks for updates only when you run this command. It then asks GitHub, th
 - **From a package manager.** Update Butter there. `butter update` leaves those copies alone.
 - **Built from source.** Your build can be newer than the latest release, and is then left as it is.
 
-Version 0.2.1 and older don't have this command. [Download](#download) the new release and install it over them.
+Version 0.2.1 and older don't have this command. Run the [install script](#install) once, which updates them too.
 
 ## Build from source
 
@@ -103,4 +119,8 @@ Each release also has `butter` alone, as one static file that needs no desktop. 
 
 ## Uninstall
 
-Run `./install.sh --uninstall` from the download, or `make uninstall` from the source, with the same `PREFIX` as the install. Your collections and settings are left alone.
+```sh
+curl -sSfL https://atbuy.github.io/butter/install.sh | bash -s -- --uninstall
+```
+
+Your collections and settings are left alone. If Butter was installed for every user, put `sudo PREFIX=/usr/local` before `bash`. `./install.sh --uninstall` from a download and `make uninstall` from the source do the same, with the `PREFIX` of the install.

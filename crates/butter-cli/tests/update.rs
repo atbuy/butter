@@ -7,9 +7,10 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
+const INSTALL: &str = include_str!("../../../site/install.sh");
 const APP: &str = "butter-app-x86_64-linux";
 const COMMAND: &str = "butter-x86_64-linux";
 const OLD_APP: &str = "#!/bin/sh\necho the old app\n";
@@ -29,6 +30,14 @@ fn sh(dir: &Path, script: &str) {
         .output()
         .unwrap();
     assert!(output.status.success(), "{script}\n{}", err(&output));
+}
+
+/// The key in `dist/allowed_signers`.
+fn own_key() -> &'static str {
+    include_str!("../../../dist/allowed_signers")
+        .lines()
+        .find(|line| line.starts_with("butter "))
+        .unwrap()
 }
 
 fn write_program(path: &Path, text: &str) {
@@ -166,6 +175,41 @@ impl Setup {
             command.env_remove(proxy);
         }
         command
+    }
+
+    /// Pipes `site/install.sh` into `shell`, as the guide says to, with the
+    /// stand-in's address and key.
+    fn install(&self, shell: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let key = fs::read_to_string(self.dir.path().join("key.signers")).unwrap();
+        let script = INSTALL
+            .replace(
+                "releases=https://github.com/atbuy/butter/releases",
+                &format!("releases={}/releases", self.server),
+            )
+            .replace(own_key(), key.trim());
+        self.pipe(&script, shell, args, env)
+    }
+
+    fn pipe(&self, script: &str, shell: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut command = Command::new(shell);
+        command
+            .args(args)
+            .env("HOME", self.dir.path().join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env_remove("PREFIX")
+            .env_remove("SUDO_USER")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for proxy in ["http_proxy", "all_proxy", "ALL_PROXY"] {
+            command.env_remove(proxy);
+        }
+        let mut child = command.envs(env.iter().copied()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        // It may have stopped before the end of the script.
+        let _ = input.write_all(script.as_bytes());
+        drop(input);
+        child.wait_with_output().unwrap()
     }
 
     fn page(&self, version: &str) -> String {
@@ -493,7 +537,7 @@ fn a_release_is_signed_and_published() {
         "#!/bin/sh
 echo \"$*\" >> \"$FILES/../calls\"
 case \"$1 $2\" in
-'release view') echo \"${DRAFT:-true}\" ;;
+'release view') echo \"${STATE:-draft}\" ;;
 'release download') cp \"$FILES\"/*.tar.gz \"$FILES\"/SHA256SUMS \"$5\" ;;
 'release upload') cp \"$4\" \"$FILES\" ;;
 'attestation verify') [ -z \"${FOREIGN:-}\" ] ;;
@@ -519,8 +563,8 @@ esac\n",
     for (signers, extra, why) in [
         (
             "key.signers",
-            &[("DRAFT", "false")][..],
-            "v0.3.0 is already published",
+            &[("STATE", "signed")][..],
+            "v0.3.0 is already signed and published",
         ),
         (
             "key.signers",
@@ -542,6 +586,14 @@ esac\n",
         );
     }
 
+    // A release from before there were signatures is only signed.
+    let (output, calls) = publish("key.signers", &[("STATE", "unsigned")]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        calls.ends_with("release upload v0.3.0 SHA256SUMS.sig --clobber\n"),
+        "{calls}"
+    );
+
     let (output, calls) = publish("key.signers", &[]);
     assert!(output.status.success(), "{output:?}");
     assert!(
@@ -554,4 +606,163 @@ esac\n",
     setup.set("0.3.0", "SHA256SUMS.sig", signature);
     let output = setup.butter("0.2.1", &["update"]);
     assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn the_script_installs_butter() {
+    // The script on the site trusts the keys Butter does.
+    let keys: Vec<&str> = include_str!("../../../dist/allowed_signers")
+        .lines()
+        .filter(|line| line.starts_with("butter "))
+        .collect();
+    assert!(INSTALL.contains(&format!("signers='{}'", keys.join("\n"))));
+
+    let setup = Setup::new();
+    let none = setup.install("bash", &[], &[]);
+    assert_eq!(err(&none), "error: there is no release yet\n");
+    setup.publish("0.3.0", "0.3.0");
+    for shell in ["bash", "sh"] {
+        let output = setup.install(shell, &[], &[]);
+        assert!(output.status.success(), "{output:?}");
+        let local = setup.dir.path().join("home/.local");
+        let place = local.display();
+        let says = out(&output);
+        assert!(
+            says.starts_with(&format!(
+                "Installing Butter 0.3.0 into {place}.\nInstalled Butter into {place}."
+            )),
+            "{says}"
+        );
+        assert!(
+            says.contains(&format!("Add {place}/bin to your PATH")),
+            "{says}"
+        );
+        assert_eq!(err(&output), "");
+        assert_eq!(names_in(&local.join("bin")), ["butter", "butter-app"]);
+
+        let again = setup.install(shell, &[], &[]);
+        assert!(again.status.success(), "{again:?}");
+        assert_eq!(
+            out(&again),
+            format!("Butter 0.3.0, the latest version, is already installed in {place}.\n")
+        );
+        let output = setup.install(shell, &["-s", "--", "--uninstall"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(out(&output).contains("Removed Butter from"), "{output:?}");
+        assert_eq!(names_in(&local.join("bin")), [""; 0]);
+    }
+}
+
+#[test]
+fn the_script_updates_butter_where_it_is() {
+    let setup = Setup::new();
+    let bin = setup.place().join("bin");
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let installed = |version: &str| {
+        write_program(
+            &bin.join("butter-app"),
+            &format!("#!/bin/sh\necho 'butter-app {version}'\n"),
+        );
+    };
+    setup.publish("0.3.0", "0.3.0");
+    for old in ["0.2.1", "0.2.1-3-gabc1234", "0.3.0-rc.1"] {
+        installed(old);
+        let output = setup.install("bash", &[], &[("PATH", &path)]);
+        assert!(output.status.success(), "{output:?}");
+        let says = out(&output);
+        let place = setup.place();
+        assert!(
+            says.starts_with(&format!(
+                "Updating Butter {old} to 0.3.0 in {}.\n",
+                place.display()
+            )) && says.ends_with("restart it to use the new version.\n"),
+            "{says}"
+        );
+        let says = Command::new(bin.join("butter-app")).output().unwrap();
+        assert_eq!(out(&says), "butter-app 0.3.0\n");
+        assert!(!setup.dir.path().join("home").exists());
+    }
+    for (newer, code, says) in [
+        (
+            "0.3.0-3-gabc1234",
+            0,
+            "is newer than the latest release, 0.3.0.",
+        ),
+        ("0.4.0-rc.1", 0, "is newer than the latest release, 0.3.0."),
+        ("0.10.0", 0, "is newer than the latest release, 0.3.0."),
+        ("dev", 1, "was built without a version"),
+    ] {
+        installed(newer);
+        let output = setup.install("bash", &[], &[("PATH", &path)]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let all = out(&output) + &err(&output);
+        assert!(all.contains(says), "{all}");
+        let still = fs::read_to_string(bin.join("butter-app")).unwrap();
+        assert!(still.contains(newer), "{still}");
+    }
+}
+
+#[test]
+fn the_script_installs_nothing_it_can_not_check() {
+    let setup = Setup::new();
+    setup.publish("0.2.2", "0.2.2");
+    setup.publish("0.3.0", "0.3.0");
+    let archive = format!("{APP}.tar.gz");
+    let refused = |why: &str| {
+        let output = setup.install("bash", &[], &[]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(err(&output), format!("error: {why}\n"));
+        assert!(!setup.dir.path().join("home").exists());
+    };
+    let good = setup.get("0.3.0", &archive);
+    let mut changed = good.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    setup.set("0.3.0", &archive, changed);
+    refused(&format!(
+        "{archive} doesn't have the signed hash, so it wasn't installed"
+    ));
+    let signature = setup.get("0.3.0", "SHA256SUMS.sig");
+    for name in [&archive, "SHA256SUMS", "SHA256SUMS.sig"] {
+        setup.set("0.3.0", name, setup.get("0.2.2", name));
+    }
+    refused("the signature of Butter 0.3.0 doesn't fit, so it wasn't installed");
+    // The signature of other hashes.
+    setup.set("0.3.0", "SHA256SUMS.sig", signature);
+    refused("the signature of Butter 0.3.0 doesn't fit, so it wasn't installed");
+    setup.remove("0.3.0", "SHA256SUMS.sig");
+    refused("Butter 0.3.0 has no SHA256SUMS.sig, so it wasn't installed");
+
+    // With the real key, the stand-in's releases are refused.
+    setup.publish("0.3.0", "0.3.0");
+    let script = INSTALL.replace(
+        "releases=https://github.com/atbuy/butter/releases",
+        &format!("releases={}/releases", setup.server),
+    );
+    let output = setup.pipe(&script, "bash", &[], &[]);
+    assert!(err(&output).contains("doesn't fit"), "{output:?}");
+
+    // Half a script does nothing at all.
+    let output = setup.pipe(&script[..script.len() / 2], "bash", &[], &[]);
+    assert_eq!(out(&output), "");
+    let output = setup.pipe(
+        script.trim_end().trim_end_matches("main \"$@\""),
+        "bash",
+        &[],
+        &[],
+    );
+    assert_eq!(out(&output), "");
+
+    let output = setup.install("bash", &[], &[("SUDO_USER", "someone")]);
+    assert!(
+        err(&output).contains("sudo PREFIX=/usr/local bash"),
+        "{output:?}"
+    );
+    let output = setup.install("bash", &[], &[("PREFIX", "here")]);
+    assert!(
+        err(&output).contains("PREFIX needs a full path"),
+        "{output:?}"
+    );
+    let output = setup.install("bash", &["-s", "--", "--help"], &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!setup.dir.path().join("home").exists());
 }
