@@ -107,10 +107,40 @@ struct Register {
 
 struct UndoEntry {
     at: usize,
-    /// Where the cursor was when the change began.
+    /// Where the cursor was before the command that made the change, or
+    /// before the selection it was made on.
     cursor: usize,
     removed: String,
     inserted: String,
+}
+
+/// Where redoing a change that turned `before` into `after` puts the cursor:
+/// where it was when the change began, if that is at most a line away from
+/// the changed lines, and otherwise on the first of them, in the same column.
+fn redone_at(before: &str, after: &str, began: usize, cursor: usize) -> usize {
+    let same = |(a, b): &(&str, &str)| a == b;
+    let first = before
+        .split('\n')
+        .zip(after.split('\n'))
+        .take_while(same)
+        .count();
+    let left = line_count(before).min(line_count(after)) - first;
+    let below = before
+        .rsplit('\n')
+        .zip(after.rsplit('\n'))
+        .take(left)
+        .take_while(same)
+        .count();
+    // One past the last changed line.
+    let end = line_count(after) - below;
+    let line = line_of(before, began);
+    let (line, col) = if line + 1 >= first && line <= end {
+        (line, column(before, began))
+    } else {
+        (first, column(before, cursor))
+    };
+    let line = line.min(line_count(after) - 1);
+    clamp_normal(after, at_column(after, start_of_line(after, line), col))
 }
 
 /// A change `.` can repeat.
@@ -190,6 +220,8 @@ pub struct Vim {
     recording: Option<(char, Vec<Key>)>,
     last_played: Option<char>,
     anchor: usize,
+    /// Where the cursor was before the selection began, for undo.
+    visual_from: Option<usize>,
     last_visual: Option<(Mode, usize, usize)>,
     undo: Vec<UndoEntry>,
     redo: Vec<UndoEntry>,
@@ -241,6 +273,7 @@ impl Vim {
             recording: None,
             last_played: None,
             anchor: 0,
+            visual_from: None,
             last_visual: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -318,6 +351,7 @@ impl Vim {
         self.pending.clear();
         self.command_line = None;
         self.mode = Mode::Visual;
+        self.visual_from = None;
         self.anchor = start;
         buf.cursor = prev(s, end).max(start);
         self.left_at = buf.cursor;
@@ -457,7 +491,10 @@ impl Vim {
     }
 
     fn execute(&mut self, cmd: Cmd, buf: &mut Buffer, host: &mut dyn Host) {
-        let cursor_before = buf.cursor;
+        let cursor_before = match self.visual_from {
+            Some(from) if self.is_visual() => from,
+            _ => buf.cursor,
+        };
         let in_one_command = self.one_command.is_some();
         let undoing = matches!(cmd.command, Command::Undo | Command::Redo);
         let dot = is_change(&cmd.command).then(|| Change {
@@ -1834,14 +1871,6 @@ impl Vim {
         if self.depth == 0
             && let Some((before, cursor)) = self.change_start.take()
         {
-            // Where typing began, unless the command opened a new line.
-            let same_line = line_of(&before, cursor.min(before.len()))
-                == line_of(&session.start_text, session.start_cursor);
-            let cursor = if same_line {
-                session.start_cursor
-            } else {
-                cursor
-            };
             self.record(&before, &buf.text, cursor);
         }
     }
@@ -1951,38 +1980,14 @@ impl Vim {
             self.message = Some("Can't undo: the text changed".to_owned());
             return false;
         }
-        buf.text.replace_range(entry.at..end, then);
-        let s = &buf.text;
-        let first = line_of(s, entry.at.min(s.len()));
-        let last = line_of(s, (entry.at + then.len()).min(s.len()));
-        let saved = line_of(s, entry.cursor.min(s.len()));
-        // Back where the change began, when that is among the lines it
-        // touched (an operator moves to the start of what it changes before
-        // changing it); otherwise on the first line changed.
-        buf.cursor = if undo && saved + 1 >= first && saved <= last + 1 {
-            let at = if saved == first {
-                entry.cursor.min(entry.at)
-            } else {
-                entry.cursor
-            };
-            clamp_normal(s, at.min(s.len()))
-        } else if then.contains('\n') || now.contains('\n') {
-            let at = entry.at.min(s.len());
-            if at == line_start(s, at) || then.starts_with('\n') {
-                first_non_blank(
-                    s,
-                    if then.starts_with('\n') && at < s.len() {
-                        at + 1
-                    } else {
-                        at
-                    },
-                )
-            } else {
-                clamp_normal(s, at)
-            }
+        if undo {
+            buf.text.replace_range(entry.at..end, then);
+            buf.cursor = clamp_normal(&buf.text, entry.cursor);
         } else {
-            clamp_normal(s, entry.at)
-        };
+            let before = buf.text.clone();
+            buf.text.replace_range(entry.at..end, then);
+            buf.cursor = redone_at(&before, &buf.text, entry.cursor, buf.cursor);
+        }
         self.curswant = None;
         if undo {
             self.redo.push(entry);
@@ -2001,6 +2006,7 @@ impl Vim {
         } else {
             if !self.is_visual() {
                 self.anchor = buf.cursor;
+                self.visual_from = Some(buf.cursor);
             }
             self.mode = wanted;
         }
@@ -2020,6 +2026,8 @@ impl Vim {
         };
         if self.is_visual() {
             self.last_visual = Some((self.mode, self.anchor, buf.cursor));
+        } else {
+            self.visual_from = Some(buf.cursor);
         }
         let len = buf.text.len();
         self.mode = mode;
