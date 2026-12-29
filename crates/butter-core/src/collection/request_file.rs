@@ -409,29 +409,56 @@ impl RequestFile {
         let mut wanted = before.clone();
         wanted.assertions = assertions.to_vec();
         wanted.tests = tests.map(str::to_owned);
-        self.set_request(&wanted);
-        // Only the tests are written beside a `.butter` file.
-        let beside = self.scripts.take().is_some();
-        let text = self.text()?;
-        let read = super::read_request(&self.path, &text)?;
-        let tidy = |mut request: Request| {
-            if beside {
-                (request.script_pre_request, request.script_post_response) = (None, None);
-                (request.tests, request.python) = (None, crate::model::PythonScripts::default());
-            }
-            request.tests = request.tests.map(|t| t.trim().to_owned());
-            request
-        };
-        if tidy(read) != tidy(wanted) {
-            return Err(FileError::ReadOnly {
-                path: self.path.clone(),
-                reason: "it can't hold these tests as they are written".to_owned(),
-            });
-        }
+        let beside = self.hold(&wanted, "these tests")?;
         if beside {
             save_script(&self.path, "test.js", tests)?;
         }
         self.save()
+    }
+
+    /// Writes everything of `request` but its scripts and tests, which stay
+    /// as they are. Call it on a file just opened.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file can't be written, or when it wouldn't
+    /// read back as asked. Nothing is changed then.
+    pub fn save_request(&mut self, request: &Request) -> Result<(), FileError> {
+        let now = self.request();
+        let wanted = Request {
+            script_pre_request: now.script_pre_request,
+            script_post_response: now.script_post_response,
+            tests: now.tests,
+            python: now.python,
+            ..request.clone()
+        };
+        self.hold(&wanted, "this request")?;
+        self.save()
+    }
+
+    /// Makes the document hold `wanted`, checking that it reads back the
+    /// same. Scripts in files beside it are left to the caller; returns
+    /// whether that is where they are.
+    fn hold(&mut self, wanted: &Request, what: &str) -> Result<bool, FileError> {
+        self.set_request(wanted);
+        let beside = self.scripts.take().is_some();
+        let read = super::read_request(&self.path, &self.text()?)?;
+        let tidy = |request: Request| {
+            let mut request = if beside {
+                without_scripts(request)
+            } else {
+                request
+            };
+            request.tests = request.tests.map(|t| t.trim().to_owned());
+            request
+        };
+        if tidy(read) != tidy(wanted.clone()) {
+            return Err(FileError::ReadOnly {
+                path: self.path.clone(),
+                reason: format!("it can't hold {what} as written"),
+            });
+        }
+        Ok(beside)
     }
 
     /// The `.bru` document. Only called on `.bru` files.
@@ -462,6 +489,17 @@ impl RequestFile {
         doc.block_mut(name)
             .and_then(Block::as_dict_mut)
             .expect("the block exists and was created as a dictionary")
+    }
+}
+
+/// `request` without what may be in files beside it.
+pub(super) fn without_scripts(request: Request) -> Request {
+    Request {
+        script_pre_request: None,
+        script_post_response: None,
+        tests: None,
+        python: crate::model::PythonScripts::default(),
+        ..request
     }
 }
 

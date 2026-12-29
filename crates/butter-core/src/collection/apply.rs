@@ -15,7 +15,7 @@
 //! moving it in the tree. A `.butter` request's scripts are written to their
 //! own files beside it when it is saved.
 
-use toml_edit::{DocumentMut, Item};
+use toml_edit::{Array, DocumentMut, Item, RawString, Value};
 
 use super::request_file::{Doc, RequestFile};
 use crate::bru::{Block, Document};
@@ -568,9 +568,92 @@ pub(super) fn keep_place(existing: &Item, replacement: &mut Item) {
         }
         (Item::Value(old), Item::Value(new)) => {
             *new.decor_mut() = old.decor().clone();
+            if let (Some(old), Some(new)) = (old.as_array(), new.as_array_mut()) {
+                keep_comments(old, new);
+            }
         }
         _ => {}
     }
+}
+
+/// Gives the entries of a rewritten list the comments they had: those on
+/// the lines above an entry, and the one at its end. An entry is the same
+/// when it is equal, or has the same name.
+fn keep_comments(old: &Array, new: &mut Array) {
+    struct Entry {
+        text: String,
+        name: Option<String>,
+        above: String,
+        end: String,
+    }
+    fn text(raw: Option<&RawString>) -> &str {
+        raw.and_then(RawString::as_str).unwrap_or_default()
+    }
+    // What follows an entry's comma is read as part of the next one.
+    let split = |text: &str| -> (String, String) {
+        let (end, above) = text.split_once('\n').unwrap_or(("", text));
+        (end.trim_end().to_owned(), above.to_owned())
+    };
+    let bare = |value: &Value| value.clone().decorated("", "").to_string();
+    let name = |value: &Value| {
+        let table = value.as_inline_table()?;
+        let name = table.get("name").or_else(|| table.get("check"))?;
+        name.as_str().map(str::to_owned)
+    };
+    let after_last = old.iter().last().map_or_default(|last| {
+        format!(
+            "{}{}",
+            text(last.decor().suffix()),
+            text(Some(old.trailing()))
+        )
+    });
+    let (last_end, below) = split(&after_last);
+    let mut entries: Vec<Entry> = Vec::with_capacity(old.len());
+    for value in old {
+        let (end, above) = split(text(value.decor().prefix()));
+        if let Some(before) = entries.last_mut() {
+            before.end = end;
+        }
+        entries.push(Entry {
+            text: bare(value),
+            name: name(value),
+            above,
+            end: String::new(),
+        });
+    }
+    if let Some(last) = entries.last_mut() {
+        last.end = last_end;
+    }
+    let comments = |e: &Entry| e.above.contains('#') || e.end.contains('#');
+    if !entries.iter().any(comments) && !below.contains('#') {
+        return;
+    }
+    // Equal ones first, so that one of the same name can't take theirs.
+    let mut found: Vec<Option<Entry>> = new
+        .iter()
+        .map(|value| {
+            let text = bare(value);
+            let at = entries.iter().position(|e| e.text == text)?;
+            Some(entries.remove(at))
+        })
+        .collect();
+    for (value, found) in new.iter().zip(&mut found) {
+        if found.is_none()
+            && let Some(name) = name(value)
+            && let Some(at) = entries.iter().position(|e| e.name.as_ref() == Some(&name))
+        {
+            *found = Some(entries.remove(at));
+        }
+    }
+    let mut end = String::new();
+    for (value, found) in new.iter_mut().zip(found) {
+        let above = found.as_ref().map_or("  ", |e| e.above.as_str()).to_owned();
+        value.decor_mut().set_prefix(format!("{end}\n{above}"));
+        value.decor_mut().set_suffix("");
+        end = found.map_or_default(|e| e.end);
+    }
+    new.set_trailing_comma(true);
+    new.set_trailing(format!("{end}\n{below}"));
 }
 
 #[cfg(test)]
@@ -741,6 +824,42 @@ mod tests {
                 r.auth = Auth::None;
             });
         }
+    }
+
+    #[test]
+    fn entries_that_stay_keep_their_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.butter");
+        let start = "method = \"GET\"\nurl = \"/\"\nheaders = [\n";
+        let list = "  # first\n  { name = \"A\", value = \"1\" }, # one\n  { name = \"B\", value = \"2\" }, # two\n  # third\n  { name = \"C\", value = \"3\" } # three\n  # end\n]\n";
+        std::fs::write(&file, format!("{start}{list}")).unwrap();
+        let mut rf = RequestFile::open(&file).unwrap();
+        let mut request = rf.request();
+        request.headers.remove(1);
+        request.headers[0].value = "9".to_owned();
+        request.headers.insert(1, KeyValue::new("D", "4"));
+        rf.set_request(&request);
+        rf.save().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!(
+                "{start}  # first\n  {{ name = \"A\", value = \"9\" }}, # one\n  {{ name = \"D\", value = \"4\" }},\n  # third\n  {{ name = \"C\", value = \"3\" }}, # three\n  # end\n]\n"
+            )
+        );
+        assert_eq!(RequestFile::open(&file).unwrap().request(), request);
+        // One line stays readable, comment or not.
+        std::fs::write(
+            &file,
+            "method = \"GET\"\nurl = \"/\"\nheaders = [{ name = \"A\", value = \"1\" }] # why\n",
+        )
+        .unwrap();
+        let mut rf = RequestFile::open(&file).unwrap();
+        request.headers = vec![KeyValue::new("A", "2")];
+        rf.set_request(&request);
+        rf.save().unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("] # why"), "{text}");
+        assert_eq!(RequestFile::open(&file).unwrap().request(), request);
     }
 
     #[test]

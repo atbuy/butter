@@ -15,9 +15,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::request_file::write_atomically;
-use super::{Collection, ENVIRONMENTS_DIR, FileError, Folder, Format, Node, RequestFile};
-use crate::bru::{Block, Document};
+use super::convert::request_text;
+use super::request_file::{without_scripts, write_atomically};
+use super::{
+    Collection, ENVIRONMENTS_DIR, FileError, Folder, Format, Node, RequestFile, read_request,
+};
 use crate::butter;
 use crate::model::{Auth, Defaults, Method, Request};
 use crate::secrets::LOCAL_DIR;
@@ -235,48 +237,43 @@ impl Collection {
     /// Returns an error for an unusable name, a missing folder, or when the
     /// file can't be written.
     pub fn create_request(&self, dir: &Path, name: &str) -> Result<PathBuf, EditError> {
-        let name = check_name(name)?;
-        let siblings = self.siblings(dir, Kind::Request)?;
-        let path = self.free_path(dir, name, Kind::Request, None);
-        let seq = next_seq(&siblings);
-        let text = match self.format {
-            Format::Butter => butter::write::request(&Request {
+        self.add_request(
+            dir,
+            &Request {
                 name: name.to_owned(),
-                seq,
                 method: Some(Method::Get),
                 auth: Auth::Inherit,
                 ..Request::default()
-            }),
-            Format::Bru => {
-                let mut doc = Document::new();
-                let mut meta = Block::dict("meta");
-                if let Some(dict) = meta.as_dict_mut() {
-                    dict.set("name", name);
-                    dict.set("type", "http");
-                    if let Some(seq) = seq {
-                        dict.set("seq", &seq.to_string());
-                    }
-                }
-                doc.push_block(meta);
-                let mut get = Block::dict("get");
-                if let Some(dict) = get.as_dict_mut() {
-                    dict.set("url", "");
-                    dict.set("body", "none");
-                    dict.set("auth", "inherit");
-                }
-                doc.push_block(get);
-                doc.to_string()
+            },
+        )
+    }
+
+    /// Creates `request` at the end of `dir`, without its scripts, and
+    /// returns its path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unusable name, a missing folder, a request
+    /// the collection's format can't hold, or when the file can't be
+    /// written.
+    pub fn add_request(&self, dir: &Path, request: &Request) -> Result<PathBuf, EditError> {
+        let name = check_name(&request.name)?;
+        let siblings = self.siblings(dir, Kind::Request)?;
+        let path = self.free_path(dir, name, Kind::Request, None);
+        let request = without_scripts(Request {
+            name: name.to_owned(),
+            seq: next_seq(&siblings),
+            ..request.clone()
+        });
+        let full = self.root.join(&path);
+        let text = request_text(self.format, &full, &request)?;
+        if without_scripts(read_request(&full, &text)?) != request {
+            return Err(FileError::ReadOnly {
+                path: full,
+                reason: "it can't hold this request as it is written".to_owned(),
             }
-            Format::OpenCollection => {
-                super::oc_map::text(&super::oc_map::request_value(&Request {
-                    name: name.to_owned(),
-                    seq,
-                    method: Some(Method::Get),
-                    auth: Auth::Inherit,
-                    ..Request::default()
-                }))
-            }
-        };
+            .into());
+        }
         self.write_new(&path, &text)?;
         Ok(path)
     }

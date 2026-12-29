@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use butter_core::agent::{Access, Agents, FileChanges, Grant, HIDDEN, Hide, Permissions, Refusal};
 use butter_core::assertions;
-use butter_core::collection::{Collection, Folder, Format, RequestEntry, RequestFile};
+use butter_core::collection::{Collection, Folder, Format, Node, RequestEntry, RequestFile};
 use butter_core::http::{Client, ErrorKind, Hop, Options, Response, SendError, format_duration};
 use butter_core::model::{Auth, Body, Environment, KeyValue, PartValue};
 use butter_core::protect::Protection;
@@ -83,6 +83,8 @@ pub struct Butter {
     memories: Mutex<Memories>,
     /// The last response to each request, to compare again.
     last: Mutex<HashMap<PathBuf, Last>>,
+    /// Held while a file is compared and written.
+    writing: Mutex<()>,
     /// Values hidden in earlier answers, which later ones may repeat.
     seen: Mutex<BTreeSet<String>>,
 }
@@ -188,6 +190,7 @@ impl Butter {
             run_for: RUN_FOR,
             memories: Mutex::default(),
             last: Mutex::default(),
+            writing: Mutex::default(),
             seen: Mutex::default(),
         }
     }
@@ -204,6 +207,7 @@ impl Butter {
             "get_specification" => self.get_specification(&agents, &read(arguments)?),
             "check_response" => self.check_response(&read(arguments)?),
             "list_untested" => self.list_untested(&agents, &read(arguments)?),
+            "write_request" => self.write_request(&agents, &read(arguments)?),
             "test_guide" => Ok(tools::TEST_GUIDE.to_owned()),
             "set_tests" => self.set_tests(&agents, &read(arguments)?),
             _ => Err(format!("There is no tool named `{name}`.")),
@@ -369,7 +373,7 @@ impl Butter {
             );
         }
         if let Some(why) = &entry.read_only {
-            let _ = writeln!(out, "\nIts tests can't be changed here: {why}");
+            let _ = writeln!(out, "\nIt can't be changed here: {why}");
         }
         let _ = write!(out, "\nversion: {version}");
         Ok(out)
@@ -426,8 +430,9 @@ impl Butter {
         }
         let files = match permissions.files {
             FileChanges::None => "You may not change files.",
-            FileChanges::Tests | FileChanges::Everything => {
-                "You may change assertions and JavaScript tests."
+            FileChanges::Tests => "You may change assertions and JavaScript tests.",
+            FileChanges::Everything => {
+                "You may create and edit requests, and change assertions and JavaScript tests."
             }
         };
         Ok(format!("{}\n\n{files}", out.trim_end()))
@@ -841,16 +846,8 @@ impl Butter {
             ));
         }
         let path = collection.root.join(&entry.path);
-        let mut file = RequestFile::open(&path).map_err(|err| format!("Not saved: {err}"))?;
-        // After opening: what is compared is at least as new as what is
-        // written over.
-        if version(&path)? != asked.version.trim() {
-            return Err(
-                "Not saved: the request has changed since you read it. Read it again with \
-                 get_request, and make your changes to what is there now."
-                    .to_owned(),
-            );
-        }
+        let _one = lock(&self.writing);
+        let mut file = open_as_read(&path, &asked.version)?;
         let current = file.request();
         let assertions = match &asked.assertions {
             Some(wanted) => merged(&current.assertions, wanted)?,
@@ -1143,6 +1140,21 @@ fn folder_path(collection: &Collection, asked: &str) -> Result<PathBuf, String> 
     } else {
         Err(format!("There is no folder `{asked}` with requests in it."))
     }
+}
+
+/// Opens a request to write it, when it is still as the agent read it.
+fn open_as_read(path: &Path, read: &str) -> Result<RequestFile, String> {
+    let file = RequestFile::open(path).map_err(|err| format!("Not saved: {err}"))?;
+    // After opening: what is compared is at least as new as what is
+    // written over.
+    if version(path)? != read.trim() {
+        return Err(
+            "Not saved: the request has changed since you read it. Read it again with \
+             get_request, and make your changes to what is there now."
+                .to_owned(),
+        );
+    }
+    Ok(file)
 }
 
 /// Tells whether a request's file, or its tests, changed.
@@ -1735,6 +1747,8 @@ fn check_script(request: &Path, tests: &str) -> Result<(), String> {
         unsupported.join(", ")
     ))
 }
+
+mod write;
 
 #[cfg(test)]
 mod tests;

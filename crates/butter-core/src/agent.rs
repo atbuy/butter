@@ -432,6 +432,8 @@ pub enum Refusal {
     UncheckedCertificate,
     /// Agents may not change the collection's files.
     Files,
+    /// Agents may change tests, but not requests.
+    Requests,
 }
 
 impl fmt::Display for Refusal {
@@ -483,6 +485,10 @@ impl fmt::Display for Refusal {
                 f.write_str("agents can't turn off the check of a server's certificate")
             }
             Refusal::Files => write!(f, "agents may not change this collection's files. {CHANGE}"),
+            Refusal::Requests => write!(
+                f,
+                "agents may not create or edit this collection's requests. {CHANGE}"
+            ),
         }
     }
 }

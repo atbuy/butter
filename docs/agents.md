@@ -37,9 +37,14 @@ An environment [protected with a password](variables.md#protecting-an-environmen
 |----------------|---------------------------------------------------------|
 | **None**       | Nothing                                                 |
 | **Tests only** | Assertions and JavaScript tests. This is the default.   |
-| **Everything** | For now, the same as **Tests only**                     |
+| **Everything** | Requests too: an agent can create and edit them         |
 
-An agent can't write over a test that changed since it read it. Assertions you switched off are kept.
+An agent can't write over a request or test that changed since it read it. What you switched off is kept, and so are comments in `.butter` files.
+
+With **Everything**, agents still can't delete, rename or move a request, or write its scripts, settings or environments. Butter refuses a request that holds a secret written out, a file from outside the collection, or a variable of your shell.
+
+> [!NOTE]
+> The list of hosts limits what agents send, not what you send. Read a request an agent wrote before you send it yourself.
 
 ### What stays hidden
 
@@ -69,6 +74,7 @@ Python scripts aren't sandboxed, so they never run for agents, even when you all
 | `list_untested`     | Lists operations and statuses no test covers                      |
 | `test_guide`        | Tells the agent how to write good tests                           |
 | `set_tests`         | Replaces a request's assertions or JavaScript tests               |
+| `write_request`     | Creates a request, or edits one                                   |
 
 Every answer to a send names the environment and the final address. Values that requests keep, such as the token of a login, last until the agent quits, for each environment apart. A run stops after about 25 seconds, before agents stop waiting, and the agent goes on from there.
 

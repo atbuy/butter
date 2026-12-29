@@ -831,3 +831,293 @@ fn a_file_that_is_no_specification_is_not_shown() {
     let sent = shop.send("2-me", "local").unwrap();
     has(&sent, &["warning:", "isn't an API description"]);
 }
+
+fn writing() -> Shop {
+    let shop = Shop::new();
+    shop.permit(|p| p.files = FileChanges::Everything);
+    shop
+}
+
+#[test]
+fn requests_are_written_only_when_everything_is_allowed() {
+    let shop = Shop::new();
+    let new = json!({"name": "New", "url": "{{base}}/new"});
+    has(
+        &shop.call("write_request", new.clone()).unwrap_err(),
+        &[
+            "may not create or edit",
+            "Agents settings",
+            "don't look for another way",
+        ],
+    );
+    shop.permit(|p| p.files = FileChanges::None);
+    has(
+        &shop.call("write_request", new.clone()).unwrap_err(),
+        &["may not change this collection's files"],
+    );
+    assert!(!shop.root().join("new.butter").exists());
+    shop.permit(|p| p.files = FileChanges::Everything);
+    has(
+        &shop.call("list_environments", json!({})).unwrap(),
+        &["You may create and edit requests"],
+    );
+    has(
+        &shop.call("write_request", new).unwrap(),
+        &["Created new.butter: GET {{base}}/new", "version: "],
+    );
+}
+
+#[test]
+fn a_new_request_is_written_whole_and_can_be_sent() {
+    let shop = writing();
+    let answer = shop
+        .call(
+            "write_request",
+            json!({
+                "name": "Create order", "folder": "Orders/admin", "method": "post",
+                "url": "{{base}}/echo/:id?dry=1",
+                "path_params": [{"name": "id", "value": "7"}],
+                "headers": [{"name": "Authorization", "value": "Bearer {{key}}"}],
+                "body": {"type": "json", "content": {"sku": "a", "quantity": 2}},
+                "captures": [{"name": "order", "from": "res.body.id"}],
+                "docs": "Creates one.",
+            }),
+        )
+        .unwrap();
+    has(&answer, &["Created orders/admin/create-order.butter: POST"]);
+    lacks(&answer, &["note:"]);
+    let text = shop.read("orders/admin/create-order.butter");
+    has(&text, &["Bearer {{key}}", "\"sku\": \"a\"", "res.body.id"]);
+    let sent = shop.send("orders/admin/create-order", "local").unwrap();
+    has(&sent, &["/echo/7?dry=1", "200 OK"]);
+    lacks(&sent, &["s3cret"]);
+    // The answer's version is the one the next change needs.
+    let version = answer.rsplit_once("version: ").unwrap().1;
+    shop.call(
+        "set_tests",
+        json!({
+            "request": "orders/admin/create-order.butter", "version": version,
+            "assertions": [{"check": "res.status", "expect": "eq 200"}],
+        }),
+    )
+    .unwrap();
+    // The folder is found again, whatever its capital letters.
+    let again = json!({"name": "create ORDER", "folder": "orders/Admin", "url": "/"});
+    has(
+        &shop.call("write_request", again).unwrap_err(),
+        &["already a request", "orders/admin/create-order.butter"],
+    );
+}
+
+#[test]
+fn an_edit_changes_only_what_is_given() {
+    let shop = writing();
+    let before = "# why this is here\nname = \"Edit\"\nmethod = \"GET\"\nurl = \"{{base}}/a\"\nheaders = [\n  { name = \"Cookie\", value = \"sid=literal-session\" }, # keep\n  { name = \"X-Old\", value = \"1\" },\n  { name = \"X-Off\", value = \"2\", enabled = false },\n]\n";
+    shop.write("edit.butter", before);
+    shop.write("edit.pre.js", "// mine\n");
+    shop.write("edit.test.py", "# mine\n");
+    let shown = shop
+        .call("get_request", json!({"request": "edit"}))
+        .unwrap_err();
+    has(&shown, &["no request"]);
+    let version = shop.version("edit.butter");
+    has(
+        &shop
+            .call(
+                "write_request",
+                json!({"request": "edit.butter", "version": version, "headers": [
+                    {"name": "Cookie", "value": HIDDEN}, {"name": "X-New", "value": "3"},
+                ]}),
+            )
+            .unwrap(),
+        &["Saved edit.butter"],
+    );
+    let after = shop.read("edit.butter");
+    has(
+        &after,
+        &[
+            "# why this is here",
+            "sid=literal-session\" }, # keep",
+            "X-New",
+            "X-Off",
+        ],
+    );
+    lacks(&after, &["X-Old", HIDDEN]);
+    assert_eq!(shop.read("edit.pre.js"), "// mine\n");
+    assert_eq!(shop.read("edit.test.py"), "# mine\n");
+
+    // Read before the change, so not to be written over.
+    let old = json!({"request": "edit.butter", "version": version, "method": "PUT"});
+    has(
+        &shop.call("write_request", old).unwrap_err(),
+        &["has changed since you read it"],
+    );
+    let none = json!({"request": "edit.butter", "method": "PUT"});
+    has(
+        &shop.call("write_request", none).unwrap_err(),
+        &["`version`"],
+    );
+    let version = shop.version("edit.butter");
+    let same = json!({"request": "edit.butter", "version": version, "method": "GET"});
+    has(
+        &shop.call("write_request", same).unwrap_err(),
+        &["nothing would change"],
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one case after another")]
+fn what_must_not_be_in_a_request_is_refused() {
+    let shop = writing();
+    shop.write("data/ok.txt", "fine\n");
+    shop.write(".env", "OPEN=1\n");
+    fs::write(shop.dir.path().join("outside.txt"), "private\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        shop.dir.path().join("outside.txt"),
+        shop.root().join("data/link.txt"),
+    )
+    .unwrap();
+    let outside = shop.dir.path().join("outside.txt");
+    // Seen in a response, so known from then on.
+    shop.write(
+        "environments/local.butter",
+        &format!(
+            "vars = [\n  {{ name = \"base\", value = \"http://{}\" }},\n  {{ name = \"key\", value = \"s3cret-local\" }},\n]\nsecrets = [\"key\"]\n",
+            shop.host
+        ),
+    );
+    shop.send("3-key", "local").unwrap();
+    let file = |path: &str| json!({"body": {"type": "file", "file": path}});
+    for (more, why) in [
+        (file("../../outside.txt"), "isn't a file of the collection"),
+        (
+            file(outside.to_str().unwrap()),
+            "isn't a file of the collection",
+        ),
+        (file(".env"), "isn't a file of the collection"),
+        (file("data/{{x}}"), "isn't a file of the collection"),
+        (file("data/none.txt"), "isn't a file of the collection"),
+        #[cfg(unix)]
+        (file("data/link.txt"), "isn't a file of the collection"),
+        (
+            json!({"body": {"type": "multipart", "fields": [{"name": "f", "file": "../x"}]}}),
+            "isn't a file of the collection",
+        ),
+        (
+            json!({"headers": [{"name": "Authorization", "value": "Bearer abc"}]}),
+            "holds a secret",
+        ),
+        (json!({"url": "/?password=abc"}), "holds a secret"),
+        (
+            json!({"auth": {"type": "bearer", "token": "abc"}}),
+            "written out",
+        ),
+        (
+            json!({"body": {"type": "text", "content": "use s3cret-local"}}),
+            "value of a secret",
+        ),
+        (
+            json!({"docs": format!("ghp_{}", "a1B2".repeat(9))}),
+            "is a secret",
+        ),
+        (
+            json!({"body": {"type": "json", "content": {"a": HIDDEN}}}),
+            "can't see",
+        ),
+        (
+            json!({"headers": [{"name": "X", "value": "{{process.env.HOME}}"}]}),
+            "isn't open to agents",
+        ),
+        (
+            json!({"headers": [{"name": "X", "value": "{{process.env.OPEN}}"}]}),
+            "isn't open to agents",
+        ),
+        (
+            json!({"headers": [{"name": "X", "value": "a\nY: b"}]}),
+            "line break",
+        ),
+        (
+            json!({"captures": [{"name": "a", "from": "process.exit()"}]}),
+            "can't be evaluated",
+        ),
+        (
+            json!({"path_params": [{"name": "id", "value": "1"}]}),
+            "no path parameter",
+        ),
+        (json!({"method": "FETCH"}), "not an HTTP method"),
+        (json!({"folder": "../elsewhere"}), "isn't a folder inside"),
+        (json!({"folder": ".git"}), "can't start with a dot"),
+        (json!({"name": "a\nb"}), "one line"),
+        (json!({"version": "1"}), "no `version`"),
+        (json!({"request": "2-me.butter"}), "to change a request, or"),
+        (json!({"script": "x"}), "unknown field"),
+        (
+            json!({"auth": {"type": "none", "token": "x"}}),
+            "unknown field",
+        ),
+    ] {
+        let mut asked = json!({"name": "Bad", "folder": "made", "url": "/"});
+        for (key, value) in more.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        let refused = shop.call("write_request", asked).unwrap_err();
+        has(&refused, &[why]);
+        lacks(&refused, &["s3cret"]);
+    }
+    assert!(!shop.root().join("made").exists());
+
+    shop.permit(|p| p.dotenv = true);
+    for (name, more) in [
+        ("File", file("data/ok.txt")),
+        (
+            "Dotenv",
+            json!({"headers": [{"name": "X", "value": "{{process.env.OPEN}}"}]}),
+        ),
+    ] {
+        let mut asked = json!({"name": name, "url": "{{base}}/echo"});
+        for (key, value) in more.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        shop.call("write_request", asked).unwrap();
+    }
+    has(&shop.send("file", "local").unwrap(), &["fine"]);
+}
+
+#[test]
+fn an_edited_request_still_goes_only_where_it_may() {
+    let shop = writing();
+    let edit = json!({
+        "request": "3-key.butter", "version": shop.version("3-key.butter"),
+        "url": "http://127.0.0.2:9/?k={{key}}",
+    });
+    shop.call("write_request", edit).unwrap();
+    let before = shop.asked();
+    let answer = shop.send("3-key", "local").unwrap_err();
+    has(&answer, &["Not sent", "127.0.0.2"]);
+    lacks(&answer, &["s3cret"]);
+    assert_eq!(shop.asked(), before);
+}
+
+#[test]
+fn a_written_request_says_what_to_look_at() {
+    let shop = writing();
+    shop.write("../openapi.yaml", SPECIFICATION);
+    shop.write(
+        "collection.butter",
+        "format = 1\nname = \"Shop\"\nspecification = \"../openapi.yaml\"\n",
+    );
+    let write = |name: &str, url: &str, body: &str| {
+        shop.call(
+            "write_request",
+            json!({"name": name, "url": url, "body": {"type": "json", "content": body}}),
+        )
+        .unwrap()
+    };
+    has(
+        &write("One", "{{base}}/orders", "{\"a\": {{token}}}"),
+        &["it is for GET /orders"],
+    );
+    let two = write("Two", "{{bsae}}/other", "{\"a\": }");
+    has(&two, &["no operation", "isn't valid JSON", "sets {{bsae}}"]);
+}
