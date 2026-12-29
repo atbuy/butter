@@ -820,6 +820,7 @@ impl Runner<'_> {
                     ran.report.assertions.extend(checked.assertions());
                     ran.warnings.extend(checked.notes);
                 }
+                Err(_) if specifications.is_only_known() => {}
                 Err(why) => ran
                     .warnings
                     .push(format!("the response isn't checked: {why}")),

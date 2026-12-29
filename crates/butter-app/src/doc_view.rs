@@ -14,7 +14,7 @@ use gpui::{
     Focusable, FontFeatures, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, UnderlineStyle,
     UniformListScrollHandle, Window, combine_highlights, div, font, px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
@@ -26,7 +26,7 @@ use gpui_component::{
 use crate::actions::{
     CloseFind, CopySelection, FindInText, FindNext, FindPrevious, RESPONSE_TEXT, SelectAllText,
 };
-use crate::response_text::{Doc, MOST_MATCHES};
+use crate::response_text::{Doc, MOST_MATCHES, Mark};
 use crate::theme;
 use crate::ui;
 
@@ -70,6 +70,8 @@ pub struct DocView {
     head: usize,
     dragging: bool,
     find: Option<Find>,
+    /// Pieces that something is said about, in order.
+    marks: Arc<Vec<Mark>>,
     /// The width of one character of the code font, measured when drawn.
     char_width: Pixels,
 }
@@ -89,8 +91,20 @@ impl DocView {
             head: 0,
             dragging: false,
             find: None,
+            marks: Arc::default(),
             char_width: px(7.5),
         }
+    }
+
+    /// Underlines these pieces, and says what they are about on hover.
+    pub fn with_marks(mut self, marks: Vec<Mark>) -> Self {
+        self.marks = Arc::new(marks);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
     }
 
     pub fn doc(&self) -> &Arc<Doc> {
@@ -103,6 +117,7 @@ impl DocView {
         self.folded.clear();
         self.shown = None;
         self.find = None;
+        self.marks = Arc::default();
         (self.anchor, self.head) = (0, 0);
         cx.notify();
     }
@@ -568,6 +583,7 @@ impl DocView {
                 .find
                 .as_ref()
                 .map(|f| (Arc::clone(&f.matches), f.current)),
+            marks: Arc::clone(&self.marks),
             focused,
         };
         let widest_row = self.row_of(self.doc.widest).unwrap_or(0);
@@ -595,6 +611,7 @@ struct Rows {
     gutter: Pixels,
     selection: Range<usize>,
     matches: Option<(Matches, Option<usize>)>,
+    marks: Arc<Vec<Mark>>,
     focused: bool,
 }
 
@@ -604,6 +621,7 @@ struct Styles {
     current: HighlightStyle,
     selected: HighlightStyle,
     folded: HighlightStyle,
+    marked: HighlightStyle,
 }
 
 impl Styles {
@@ -623,6 +641,14 @@ impl Styles {
             }),
             folded: HighlightStyle {
                 color: Some(theme::colors(cx).text_secondary),
+                ..HighlightStyle::default()
+            },
+            marked: HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    color: Some(theme::colors(cx).status_server_error),
+                    thickness: px(1.0),
+                    wavy: true,
+                }),
                 ..HighlightStyle::default()
             },
         }
@@ -695,19 +721,40 @@ impl Rows {
         if is_folded {
             highlights.push((text.len()..line.len(), styles.folded));
         }
+        let about: Vec<&str> = self.marks_on(ix).map(|m| m.text.as_str()).collect();
+        let about: SharedString = about.join("\n").into();
         row.child(
             div()
+                .id(("line", ix))
                 .pr_4()
+                .when(!about.is_empty(), |d| {
+                    d.tooltip(move |window, cx| ui::tooltip(about.clone()).build(window, cx))
+                })
                 .child(StyledText::new(line).with_highlights(highlights)),
         )
         .into_any_element()
     }
 
-    /// Matches and the selection on line `ix`, as ranges of the line.
+    fn marks_on(&self, ix: usize) -> impl Iterator<Item = &Mark> {
+        let start = self.doc.start(ix);
+        let end = start + self.doc.line(ix).len();
+        let first = self.marks.partition_point(|m| m.range.end <= start);
+        self.marks[first..]
+            .iter()
+            .take_while(move |m| m.range.start < end)
+    }
+
+    /// Marks, matches and the selection on line `ix`, as ranges of the line.
     fn overlays(&self, ix: usize, styles: &Styles) -> Vec<(Range<usize>, HighlightStyle)> {
         let start = self.doc.start(ix);
         let end = start + self.doc.line(ix).len();
-        let mut overlays = Vec::new();
+        let mut overlays: Vec<_> = self
+            .marks_on(ix)
+            .map(|m| {
+                let range = m.range.start.max(start) - start..m.range.end.min(end) - start;
+                (range, styles.marked)
+            })
+            .collect();
         if let Some((matches, current)) = &self.matches {
             let first = matches.partition_point(|m| m.end <= start);
             for (i, m) in matches[first..]

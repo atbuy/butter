@@ -34,10 +34,13 @@ use butter_core::script::{Limits, Phase};
 use butter_core::secrets::{self, MemoryStore, SecretStore};
 use butter_core::sending::{self, Memory, NotReady, Ready, Report, Scripts};
 use butter_core::snippet;
+use butter_core::specification::Specifications;
 use butter_core::vars::Variables;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+use crate::api_spec;
 
 /// What is needed to send one request.
 pub struct Job {
@@ -225,6 +228,11 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
         client,
         mut sent,
     } = prepared;
+    // Read while the response is on its way.
+    let specs = job.local.checks_responses().then(|| {
+        let collection = Arc::clone(&job.collection);
+        tokio::task::spawn_blocking(move || api_spec::of(&collection))
+    });
     moments.left.get_or_init(Instant::now);
     let result = client
         .send(&ready.prepared.request, &ready.options(&Options::default()))
@@ -236,6 +244,10 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
             sent.outcome = Outcome::NotSent(err);
             return sent;
         }
+    };
+    let specs = match specs {
+        Some(reading) => reading.await.ok(),
+        None => None,
     };
     // Post-response variables and scripts, off the network threads.
     let finished = tokio::task::spawn_blocking(move || {
@@ -250,6 +262,15 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
             );
             sent.warnings.extend(warnings);
         });
+        if let Some(specs) = specs {
+            sent.report.assertions.extend(api_spec::check(
+                &specs,
+                &job.path,
+                &job.request,
+                &ready.prepared.request.url,
+                exchange.response(),
+            ));
+        }
         sent.warnings.extend(script_warnings(&sent.report));
         sent.outcome = Outcome::Response(exchange);
         sent
@@ -421,6 +442,7 @@ fn run_on_this_thread(
         tx.send_blocking(RunUpdate::Warning(capitalized(&problem)))
             .ok();
     }
+    let specs = specs_for_run(job, tx);
     let options = Options::default();
     let runner = Runner {
         collection,
@@ -435,7 +457,7 @@ fn run_on_this_thread(
         cancel,
         python: job.python.access(),
         reach: Reach::Everything,
-        specifications: None,
+        specifications: specs.as_deref(),
         check_tests: false,
         before_each: None,
     };
@@ -490,6 +512,23 @@ fn run_on_this_thread(
         }
     }
     tx.send_blocking(RunUpdate::Finished(totals)).ok();
+}
+
+/// The API specs a run's responses are compared with, if they are. Says why
+/// one can't be read.
+fn specs_for_run(
+    job: &RunJob,
+    tx: &async_channel::Sender<RunUpdate>,
+) -> Option<Arc<Specifications>> {
+    if !job.local.checks_responses() {
+        return None;
+    }
+    let specs = api_spec::of(&job.collection);
+    for problem in specs.problems() {
+        tx.send_blocking(RunUpdate::Warning(capitalized(problem)))
+            .ok();
+    }
+    Some(specs)
 }
 
 /// Keeps a send of a run in the history; returns its entry's id. Requests
@@ -931,5 +970,74 @@ mod tests {
                 "in the jobs' order"
             );
         }
+    }
+
+    /// A run job for the health request, with a spec that knows only 200.
+    fn run_health(
+        jobs: &Jobs,
+        url: &str,
+        change: impl FnOnce(&mut RunJob),
+    ) -> (Totals, Vec<String>) {
+        let root = jobs.collection.root.clone();
+        let spec = "openapi: 3.0.3\ninfo: { title: Shop, version: '1' }\npaths:\n  /health:\n    get:\n      responses:\n        '200': { description: OK }\n";
+        std::fs::write(root.join("openapi.yaml"), spec).unwrap();
+        let settings = root.join("collection.butter");
+        let text = std::fs::read_to_string(&settings).unwrap();
+        std::fs::write(
+            &settings,
+            format!("specification = \"openapi.yaml\"\n{text}"),
+        )
+        .unwrap();
+        let request = root.join("health.butter");
+        let text = std::fs::read_to_string(&request).unwrap();
+        std::fs::write(&request, text.replace("{{baseUrl}}", url)).unwrap();
+        let sends = jobs.job(String::new());
+        let mut job = RunJob {
+            collection: Arc::new(Collection::open(&root).unwrap()),
+            start: "health.butter".into(),
+            name: "Health check".into(),
+            environment: None,
+            memory: sends.memory,
+            local: sends.local,
+            secrets: None,
+            protection: sends.protection,
+            settings: runner::Settings::default(),
+            data_file: None,
+            history: None,
+            run_id: Store::new_run_id(),
+            python: PythonRun::Undecided,
+        };
+        change(&mut job);
+        let (_handle, updates) = run(job);
+        let mut warnings = Vec::new();
+        while let Ok(update) = updates.recv_blocking() {
+            match update {
+                RunUpdate::Warning(warning) => warnings.push(warning),
+                RunUpdate::Finished(totals) => return (totals, warnings),
+                _ => {}
+            }
+        }
+        panic!("the run never finished");
+    }
+
+    #[test]
+    fn a_run_fails_a_request_whose_response_differs_from_the_spec() {
+        // Every answer is a 204, which the spec doesn't have.
+        let (url, _) = serve(1);
+        let (totals, warnings) = run_health(&Jobs::new(), &url, |_| {});
+        assert_eq!((totals.failed, totals.assertions_failed), (1, 1));
+        assert_eq!(warnings, [""; 0]);
+
+        let (totals, _) = run_health(&Jobs::new(), &url, |job| {
+            job.local.set_checks_responses(false);
+        });
+        assert_eq!((totals.passed, totals.assertions_failed), (1, 0));
+
+        // One that can't be read is told once, and nothing fails for it.
+        let (totals, warnings) = run_health(&Jobs::new(), &url, |job| {
+            std::fs::write(job.collection.root.join("openapi.yaml"), "a: 1").unwrap();
+        });
+        assert_eq!((totals.passed, warnings.len()), (1, 1), "{warnings:?}");
+        assert!(warnings[0].contains("isn't an API description"));
     }
 }

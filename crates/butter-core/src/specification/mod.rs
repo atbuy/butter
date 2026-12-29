@@ -32,7 +32,7 @@ use crate::http::Response;
 use crate::import::structured::{self, Value};
 use crate::import::{Source, operation_key};
 use crate::local::LocalSettings;
-use crate::model::{Defaults, KeyValue};
+use crate::model::{Defaults, KeyValue, Request};
 
 /// The key in `collection.butter` and `folder.butter`.
 const KEY: &str = "specification";
@@ -76,6 +76,15 @@ impl Operation<'_> {
     }
 }
 
+const MATCHES: &str = "matches";
+const THE_SPECIFICATION: &str = "the specification";
+
+/// Whether `result` is from [`Checked::assertions`], rather than an
+/// assertion of the request, which has a place in its file.
+pub fn is_check(result: &AssertionResult) -> bool {
+    result.location.is_none() && result.operator == MATCHES && result.expected == THE_SPECIFICATION
+}
+
 /// How a response compares with the specification.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Checked {
@@ -98,8 +107,8 @@ impl Checked {
     pub fn assertions(&self) -> Vec<AssertionResult> {
         let result = |target: &str, problem: Option<&Problem>| AssertionResult {
             target: target.to_owned(),
-            operator: "matches".to_owned(),
-            expected: "the specification".to_owned(),
+            operator: MATCHES.to_owned(),
+            expected: THE_SPECIFICATION.to_owned(),
             passed: problem.is_none(),
             actual: problem.and_then(|p| p.found.clone()),
             message: problem.map(Problem::text),
@@ -814,6 +823,8 @@ pub fn files(collection: &Collection) -> Vec<(PathBuf, PathBuf)> {
 pub struct Specifications {
     /// By the folder they are for, those deepest inside first.
     found: Vec<(PathBuf, Result<Specification, String>)>,
+    /// See [`Specifications::only_known`].
+    only_known: bool,
 }
 
 impl Specifications {
@@ -839,18 +850,34 @@ impl Specifications {
                 Some((dir, read))
             })
             .collect();
-        Self { found }
+        Self {
+            found,
+            only_known: false,
+        }
     }
 
     /// One, for every request.
     pub fn one(specification: Specification) -> Self {
         Self {
             found: vec![(PathBuf::new(), Ok(specification))],
+            only_known: false,
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.found.is_empty()
+    }
+
+    /// Says nothing of the requests they don't have in a run, for when
+    /// nobody asked for this run's responses to be compared.
+    #[must_use]
+    pub fn only_known(mut self) -> Self {
+        self.only_known = true;
+        self
+    }
+
+    pub(crate) fn is_only_known(&self) -> bool {
+        self.only_known
     }
 
     /// Why those that can't be used can't.
@@ -884,10 +911,19 @@ impl Specifications {
         entry: &RequestEntry,
         sent: Option<&str>,
     ) -> Option<(&Specification, Operation<'_>)> {
-        let specification = self.at(&entry.path)?.ok()?;
-        let method = entry.request.method.map_or("GET", |m| m.as_str());
+        self.operation_for(&entry.path, &entry.request, sent)
+    }
+
+    fn operation_for(
+        &self,
+        path: &Path,
+        request: &Request,
+        sent: Option<&str>,
+    ) -> Option<(&Specification, Operation<'_>)> {
+        let specification = self.at(path)?.ok()?;
+        let method = request.method.map_or("GET", |m| m.as_str());
         let operation = specification
-            .operation_for(method, &entry.request.url)
+            .operation_for(method, &request.url)
             .or_else(|| specification.operation_for(method, sent?))?;
         Some((specification, operation))
     }
@@ -914,6 +950,19 @@ impl Specifications {
             "the specification has no operation with its method and path".to_owned()
         })?;
         Ok(specification.check(&operation, response))
+    }
+
+    /// As [`Self::check`], for the request at `path` as it is being edited.
+    /// `None` when there is nothing to compare it with.
+    pub fn check_edited(
+        &self,
+        path: &Path,
+        request: &Request,
+        sent: Option<&str>,
+        response: &Response,
+    ) -> Option<Checked> {
+        let (specification, operation) = self.operation_for(path, request, sent)?;
+        Some(specification.check(&operation, response))
     }
 
     /// The operations that aren't fully tested, for the requests in `start`.

@@ -4,6 +4,7 @@
 //! responses.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -512,6 +513,178 @@ fn doc(text: &str, syntax: Syntax) -> Doc {
     doc
 }
 
+/// What is said about a piece of the text, such as a value the API spec
+/// doesn't allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    /// The piece, as a range of the whole text.
+    pub range: Range<usize>,
+    pub text: String,
+}
+
+/// A step from a JSON value into one it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Step {
+    Key(String),
+    Item(usize),
+}
+
+/// Somewhere in the body that a problem is about, or that leads to one.
+#[derive(Default)]
+struct Spot {
+    parent: usize,
+    inside: HashMap<Step, usize>,
+    /// The place as named, and what is wrong there.
+    problems: Vec<(String, String)>,
+    range: Option<Range<usize>>,
+}
+
+/// The steps of a place in the body, such as `res.body.items[0].price`.
+/// `None` for one that is elsewhere, such as `res.status`.
+fn steps(place: &str) -> Option<Vec<Step>> {
+    let mut rest = place.strip_prefix("res.body")?;
+    let mut steps = Vec::new();
+    while !rest.is_empty() {
+        if let Some(key) = rest.strip_prefix('.') {
+            let end = key.find(['.', '[']).unwrap_or(key.len());
+            steps.push(Step::Key(key[..end].to_owned()));
+            rest = &key[end..];
+        } else if let Some(quoted) = rest.strip_prefix('[').filter(|r| r.starts_with('"')) {
+            let end = string_end(quoted)?;
+            steps.push(Step::Key(serde_json::from_str(&quoted[..end]).ok()?));
+            rest = quoted[end..].strip_prefix(']')?;
+        } else {
+            let (index, after) = rest.strip_prefix('[')?.split_once(']')?;
+            steps.push(Step::Item(index.parse().ok()?));
+            rest = after;
+        }
+    }
+    Some(steps)
+}
+
+/// Where the string `text` starts with ends, its closing quote included.
+fn string_end(text: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (at, c) in text.char_indices().skip(1) {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Some(at + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Marks what `problems` are about in a formatted JSON body: each is a place
+/// and what is wrong there. What is missing is marked where the object it
+/// should be in opens.
+pub fn marks(doc: &Doc, problems: &[(String, String)]) -> Vec<Mark> {
+    if doc.syntax != Syntax::Json {
+        return Vec::new();
+    }
+    let mut spots = vec![Spot::default()];
+    for (place, text) in problems {
+        let Some(steps) = steps(place) else { continue };
+        let mut at = 0;
+        for step in steps {
+            at = if let Some(next) = spots[at].inside.get(&step) {
+                *next
+            } else {
+                let next = spots.len();
+                spots[at].inside.insert(step, next);
+                spots.push(Spot {
+                    parent: at,
+                    ..Spot::default()
+                });
+                next
+            };
+        }
+        spots[at].problems.push((place.clone(), text.clone()));
+    }
+    if spots.iter().all(|spot| spot.problems.is_empty()) {
+        return Vec::new();
+    }
+    find_spots(doc, &mut spots);
+    let mut marks: Vec<Mark> = Vec::new();
+    for ix in 0..spots.len() {
+        let mut shown = ix;
+        while spots[shown].range.is_none() && shown != 0 {
+            shown = spots[shown].parent;
+        }
+        let Some(range) = &spots[shown].range else {
+            continue;
+        };
+        for (place, text) in &spots[ix].problems {
+            let text = if shown == ix {
+                text.clone()
+            } else {
+                format!("{place} {text}")
+            };
+            match marks.iter_mut().find(|m| m.range == *range) {
+                Some(mark) => {
+                    mark.text.push('\n');
+                    mark.text.push_str(&text);
+                }
+                None => marks.push(Mark {
+                    range: range.clone(),
+                    text,
+                }),
+            }
+        }
+    }
+    marks.sort_by_key(|m| m.range.start);
+    marks
+}
+
+/// Gives each spot the piece of the text its value is, or opens with. The
+/// text has one value, or the end of one, on each line.
+fn find_spots(doc: &Doc, spots: &mut [Spot]) {
+    // The objects and arrays around the line: the spot each is, if any, and
+    // for an array the index of its next item.
+    let mut around: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+    for ix in 0..doc.len() {
+        let line = doc.line(ix);
+        let text = line.trim();
+        if text.starts_with(['}', ']']) {
+            around.pop();
+            continue;
+        }
+        let mut start = doc.start(ix) + (line.len() - line.trim_start().len());
+        let mut value = text.strip_suffix(',').unwrap_or(text);
+        let spot = match around.last_mut() {
+            None => (ix == 0).then_some(0),
+            Some((spot, Some(next))) => {
+                let step = Step::Item(*next);
+                *next += 1;
+                spot.and_then(|at| spots[at].inside.get(&step).copied())
+            }
+            Some((spot, None)) => {
+                let Some(end) = string_end(value) else {
+                    continue;
+                };
+                let key = &value[..end];
+                let after = value[end..].trim_start_matches([':', ' ']);
+                start += value.len() - after.len();
+                value = after;
+                spot.filter(|at| !spots[*at].inside.is_empty())
+                    .and_then(|at| {
+                        let step = Step::Key(serde_json::from_str(key).ok()?);
+                        spots[at].inside.get(&step).copied()
+                    })
+            }
+        };
+        if let Some(at) = spot {
+            spots[at].range = Some(start..start + value.len());
+        }
+        match value {
+            "{" => around.push((spot, None)),
+            "[" => around.push((spot, Some(0))),
+            _ => {}
+        }
+    }
+}
+
 /// `text` as it is, without colors.
 pub fn plain(text: &str) -> Doc {
     let mut doc = Doc::default();
@@ -954,6 +1127,44 @@ mod tests {
         assert_eq!(doc.line(2), "    alpha");
         assert_eq!(doc.slice(found[1].clone()), "ALPHA");
         assert_eq!(doc.find(""), Vec::<std::ops::Range<usize>>::new());
+    }
+
+    #[test]
+    fn problems_are_marked_where_they_are() {
+        let text = r#"{"items":[{"price":"12","a b":[]},{"price":1}],"note":"},{"}"#;
+        let body = pretty(text.as_bytes(), Some("application/json"), &[]).unwrap();
+        let problem = |place: &str, text: &str| (place.to_owned(), text.to_owned());
+        let marked = |problems: &[(String, String)]| -> Vec<(String, String)> {
+            marks(&body, problems)
+                .into_iter()
+                .map(|m| (body.slice(m.range).to_owned(), m.text))
+                .collect()
+        };
+        let found = marked(&[
+            problem("res.status", "expected 200"),
+            problem("res.body.note", "is too long"),
+            problem("res.body.items[1].id", "is missing"),
+            problem("res.body.items[1].name", "is missing"),
+            problem("res.body.items[0].price", "expected a number"),
+            problem("res.body.items[0][\"a b\"]", "expected a string"),
+            problem("res.body.total", "is missing"),
+        ]);
+        let expected = [
+            ("{", "res.body.total is missing"),
+            ("\"12\"", "expected a number"),
+            ("[]", "expected a string"),
+            (
+                "{",
+                "res.body.items[1].id is missing\nres.body.items[1].name is missing",
+            ),
+            ("\"},{\"", "is too long"),
+        ];
+        assert_eq!(found, expected.map(|(at, text)| problem(at, text)).to_vec());
+        // A body that is one value, and one that isn't JSON.
+        let one = pretty(b"12", Some("application/json"), &[]).unwrap();
+        let wrong = [problem("res.body", "expected a string")];
+        assert_eq!(marks(&one, &wrong)[0].range, 0..2);
+        assert_eq!(marks(&plain("12"), &wrong), []);
     }
 
     #[test]

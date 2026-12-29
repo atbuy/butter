@@ -641,3 +641,65 @@ fn docs_images_demo() {
     stage.hold(2800);
     stage.save_frames(&dir.join("demo"));
 }
+
+/// Renders a response that differs from the API spec, its Tests view and
+/// the switch in the collection's settings.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn api_spec_check() {
+    const SPEC: &str = r"openapi: 3.0.3
+info: { title: Shop, version: '1' }
+paths:
+  /orders/{id}:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [currency]
+                properties:
+                  status: { type: string, enum: [paid, shipped] }
+                  total: { type: string }
+";
+    let (_home, root, dir) = prepare();
+    std::fs::write(root.join("openapi.yaml"), SPEC).unwrap();
+    std::fs::write(
+        root.join("collection.butter"),
+        format!("{}specification = \"openapi.yaml\"\n", FILES[0].1),
+    )
+    .unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        stage.act(actions::SendRequest);
+        stage.wait(900);
+        let keep = |stage: &mut Stage, what: &str| {
+            let path = dir.join(format!("api-spec-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        };
+        stage
+            .cx
+            .update_window(stage.window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position: point(px(870.0), px(258.0)),
+                        ..gpui::MouseMoveEvent::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        stage.wait(900);
+        keep(&mut stage, "body");
+        stage.act(actions::ShowTestResults);
+        stage.wait(200);
+        keep(&mut stage, "tests");
+        let mut stage = Stage::open(&root, "collection.butter", appearance, 2.0);
+        stage.act(actions::ShowTests);
+        stage.wait(300);
+        keep(&mut stage, "settings");
+    }
+}

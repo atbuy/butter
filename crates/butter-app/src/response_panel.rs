@@ -15,6 +15,7 @@ use butter_core::http::{
 };
 use butter_core::script::{Location, LogLevel, Phase, TestResult};
 use butter_core::sending::Report;
+use butter_core::specification;
 use butter_core::vars::mask_secrets;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -257,13 +258,14 @@ impl ResponsePanel {
         let sent = Arc::clone(&shown.sent);
         let secrets = self.hidden(&sent);
         let format = self.format;
+        let problems = self.spec_problems();
         // A picture is shown as one, unless a format is chosen.
         let picture = self.shows_picture();
         self.work = cx.spawn(async move |this, cx| {
-            let (found, body, raw) = cx
+            let (found, body, raw, marks) = cx
                 .background_spawn(async move {
                     let Outcome::Response(exchange) = &sent.outcome else {
-                        return (Format::Auto, Body::default(), Doc::default());
+                        return (Format::Auto, Body::default(), Doc::default(), Vec::new());
                     };
                     let last = exchange.last();
                     let response = &last.response;
@@ -276,13 +278,17 @@ impl ResponsePanel {
                         response_text::body(&response.body, kind, &secrets, format, url.as_ref())
                     };
                     let raw = response_text::raw(&last.raw.request, &last.raw.response, &secrets);
-                    (found, body, raw)
+                    let marks = body
+                        .doc
+                        .as_ref()
+                        .map_or_default(|doc| response_text::marks(doc, &problems));
+                    (found, body, raw, marks)
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let pretty = body
-                    .doc
-                    .map(|doc| cx.new(|cx| DocView::new("Response", Arc::new(doc), true, cx)));
+                let pretty = body.doc.map(|doc| {
+                    cx.new(|cx| DocView::new("Response", Arc::new(doc), true, cx).with_marks(marks))
+                });
                 let raw = cx.new(|cx| DocView::new("Raw exchange", Arc::new(raw), false, cx));
                 if let State::Sent(shown) = &mut this.state {
                     shown.pretty = pretty;
@@ -381,6 +387,17 @@ impl ResponsePanel {
     fn report(&self) -> Option<Report> {
         let sent = &self.shown()?.sent;
         Some(sent.report.masked(&self.hidden(sent), MASK))
+    }
+
+    /// Where the response differs from the API spec, and how.
+    fn spec_problems(&self) -> Vec<(String, String)> {
+        let report = self.report().unwrap_or_default();
+        let (checks, _) = split_checks(report.assertions);
+        checks
+            .into_iter()
+            .filter(|c| !c.passed)
+            .map(|c| (c.target, c.message.unwrap_or_default()))
+            .collect()
     }
 
     fn mask(&self, sent: &Sent, text: &str) -> String {
@@ -683,13 +700,18 @@ impl ResponsePanel {
         for (phase, error) in report.errors() {
             rows.push(format!("✗ {} failed: {error}", phase_title(phase)));
         }
-        for a in &report.assertions {
+        let (checks, assertions) = split_checks(report.assertions.clone());
+        for a in &assertions {
             rows.push(format!("{} {}", mark(a.passed), a.label()));
             rows.extend(a.message.as_ref().map(|m| format!("  {m}")));
         }
         for t in report.tests() {
             rows.push(format!("{} {}", mark(t.passed()), t.name));
             rows.extend(t.failure.as_ref().map(|f| format!("  {}", f.message)));
+        }
+        for c in &checks {
+            rows.push(format!("{} API spec: {}", mark(c.passed), check_name(c)));
+            rows.extend(c.message.as_ref().map(|m| format!("  {m}")));
         }
         rows
     }
@@ -1310,9 +1332,10 @@ impl ResponsePanel {
                 cx,
             ));
         }
-        if !report.assertions.is_empty() {
+        let (checks, assertions) = split_checks(report.assertions);
+        if !assertions.is_empty() {
             list = list.child(section_title("Assertions", cx));
-            for (ix, a) in report.assertions.iter().enumerate() {
+            for (ix, a) in assertions.iter().enumerate() {
                 list = list.child(Self::assertion_row(ix, a, cx));
             }
         }
@@ -1335,6 +1358,16 @@ impl ResponsePanel {
                     values,
                     location,
                     cx,
+                ));
+            }
+        }
+        if !checks.is_empty() {
+            list = list.child(section_title("API spec", cx));
+            for (ix, c) in checks.into_iter().enumerate() {
+                let name = check_name(&c);
+                let id = ("spec-check", ix);
+                list = list.child(Self::check_row(
+                    id, c.passed, name, c.message, None, None, cx,
                 ));
             }
         }
@@ -1514,6 +1547,20 @@ fn tests_tab(tab: Tab, (passed, total): (usize, usize), cx: &App) -> Tab {
             .text_color(color)
             .child(format!("{passed}/{total}")),
     )
+}
+
+/// The comparisons with the API spec, and the request's own assertions.
+fn split_checks(results: Vec<AssertionResult>) -> (Vec<AssertionResult>, Vec<AssertionResult>) {
+    results.into_iter().partition(specification::is_check)
+}
+
+/// What a comparison with the API spec is about: the place that differs.
+fn check_name(check: &AssertionResult) -> String {
+    if check.passed {
+        "The response matches".to_owned()
+    } else {
+        check.target.clone()
+    }
 }
 
 /// How many assertions and tests passed, of how many.

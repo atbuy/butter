@@ -66,6 +66,9 @@ pub struct LocalSettings {
     /// [`crate::specification`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     specifications: BTreeMap<String, String>,
+    /// Whether the app leaves responses uncompared with the API description.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    skip_response_checks: bool,
     /// Keys of later versions, kept on save.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -379,6 +382,15 @@ impl LocalSettings {
             Some(file) => self.specifications.insert(key, file.to_owned()),
             None => self.specifications.remove(&key),
         };
+    }
+
+    /// Whether the app compares responses with the API description.
+    pub fn checks_responses(&self) -> bool {
+        !self.skip_response_checks
+    }
+
+    pub fn set_checks_responses(&mut self, check: bool) {
+        self.skip_response_checks = !check;
     }
 
     /// After the request or folder at `old` was moved to `new`: what is kept

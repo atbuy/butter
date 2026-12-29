@@ -77,6 +77,14 @@ Each difference is reported as a check that failed, with the field it is about. 
 
 A field marked `writeOnly`, such as a password, mustn't be in a response. Fields the schema doesn't mention are fine unless it says `additionalProperties: false`. A request the specification doesn't have gets a warning and still counts by its own tests.
 
+### In the app
+
+The app compares every response with the API spec, of a single request and in a run. The differences are under **API spec** in the response's **Tests** tab and count as failed tests. In a JSON body the values are underlined too: point at one to see what is wrong. When something is missing, the bracket that opens its object is underlined.
+
+A request the spec doesn't have is sent as usual, and so is every request when the file is missing. A run says once that the file can't be read.
+
+To stop comparing, open the collection's settings and turn off **Check responses against the API spec** in **Tests**. The choice is for this collection on your computer. `butter run` and `butter test` compare only with `--check-spec`.
+
 ## What isn't tested
 
 <!-- demo: terminal -->
