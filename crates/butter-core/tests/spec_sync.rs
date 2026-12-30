@@ -419,6 +419,127 @@ fn a_failure_puts_everything_back() {
     }
 }
 
+/// Every file of the collection, with what is in it.
+fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.insert(path.clone(), Vec::new());
+                dirs.push(path);
+            } else {
+                let text = fs::read(&path).unwrap();
+                found.insert(path, text);
+            }
+        }
+    }
+    found
+}
+
+/// Does everything there is: follows, adds in a new folder, and deletes.
+fn sync_all(shop: &Shop) -> butter_core::specification::sync::Undo {
+    shop.describe(&NEW.replace(
+        "tags: [orders]\n      summary: Refund",
+        "tags: [refunds]\n      summary: Refund",
+    ));
+    let changes = shop.changes();
+    let choices = vec![Choice::Do; changes.list.len()];
+    let (applied, undo) = changes
+        .apply_undoable(&shop.collection(), &choices)
+        .unwrap();
+    assert_eq!(
+        (
+            applied.added.len(),
+            applied.updated.len(),
+            applied.deleted.len()
+        ),
+        (1, 3, 1)
+    );
+    undo
+}
+
+#[test]
+fn a_request_with_a_real_id_is_followed_too() {
+    for format in FORMATS {
+        let shop = Shop::new(format);
+        // Typed by hand, in place of the parameter.
+        for (name, from, to) in [
+            ("Mark as shipped", "/orders/:id", "/orders/1042"),
+            ("Update price", "/products/:sku", "/products/TPS-001"),
+        ] {
+            let collection = shop.collection();
+            let requests = collection.requests();
+            let found = requests.iter().find(|(_, e)| e.request.name == name);
+            let path = shop.root().join(&found.unwrap().1.path);
+            let mut file = butter_core::collection::RequestFile::open(&path).unwrap();
+            let mut request = file.request();
+            request.url = request.url.replace(from, to);
+            request.path_params.clear();
+            file.save_request(&request).unwrap();
+        }
+        assert!(shop.changes().list.is_empty(), "{format:?}");
+
+        shop.describe(NEW);
+        let changes = shop.changes();
+        let moved = change(&changes, "PATCH /orders/{id}/shipment");
+        let Kind::Changed {
+            moved_from,
+            differences,
+            ..
+        } = &moved.kind
+        else {
+            panic!("{moved:?}");
+        };
+        assert_eq!(moved_from.as_deref(), Some("/orders/{id}"));
+        // The address is the user's, so it stays unless they say otherwise.
+        assert!(differences[0].edited && !differences[0].take);
+        let gone = change(&changes, "PUT /products/{sku}/price");
+        assert!(matches!(gone.kind, Kind::Removed { .. }), "{gone:?}");
+        assert_eq!(changes.list.len(), 5, "{:?}", changes.list);
+    }
+}
+
+#[test]
+fn an_undone_sync_leaves_no_trace() {
+    for format in FORMATS {
+        let shop = Shop::new(format);
+        let before = files(&shop.root());
+        let undo = sync_all(&shop);
+        assert!(!undo.is_empty());
+        assert_ne!(files(&shop.root()), before, "{format:?}");
+        undo.undo().unwrap();
+        assert_eq!(files(&shop.root()), before, "{format:?}");
+        // The same is offered again.
+        assert_eq!(shop.changes().list.len(), 5, "{format:?}");
+    }
+}
+
+#[test]
+fn undoing_never_overwrites_later_edits() {
+    let shop = Shop::new(Format::Butter);
+    let undo = sync_all(&shop);
+    let added = shop.collection().requests().iter().find_map(|(_, entry)| {
+        (entry.request.name == "Refund an order").then(|| entry.path.clone())
+    });
+    let added = shop.root().join(added.unwrap());
+    let text = fs::read_to_string(&added).unwrap();
+    fs::write(&added, format!("{text}\n# mine\n")).unwrap();
+    let after = files(&shop.root());
+    let why = undo.undo().unwrap_err();
+    assert!(why.ends_with("was changed since"), "{why}");
+    assert!(!why.contains(shop.root().to_str().unwrap()), "{why}");
+    assert_eq!(files(&shop.root()), after);
+
+    // What was put beside it stays when the rest is undone.
+    fs::write(&added, text).unwrap();
+    let mine = added.with_file_name("notes.txt");
+    fs::write(&mine, "mine").unwrap();
+    undo.undo().unwrap();
+    assert!(mine.is_file() && !added.exists());
+}
+
 #[test]
 fn a_sync_file_that_cant_be_read_is_an_error() {
     let shop = Shop::new(Format::Butter);

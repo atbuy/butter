@@ -16,14 +16,18 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Operation, Specification, files};
+use super::{Operation, Specification, files, likeness};
 use crate::collection::request_file::write_atomically;
 use crate::collection::{Collection, RequestEntry, RequestFile};
-use crate::import::{Import, openapi, operation_key};
+use crate::import::{Import, Item, openapi, operation_key};
 use crate::model::{About, Body, FormPart, KeyValue, PartValue, Request};
 use crate::url_params::{path_params_from_url, url_with_query};
 
+mod backup;
 mod fields;
+
+use backup::Backup;
+pub use backup::Undo;
 
 /// What the description said at the last sync.
 pub const FILE: &str = "spec-sync.json";
@@ -485,7 +489,7 @@ impl Changes {
         operations: &[(Operation<'_>, &Request)],
     ) {
         let known = self.synced.operations.iter();
-        let before: HashMap<String, (&String, &Values)> = known.map(|n| (key_of(n.0), n)).collect();
+        let before: Before<'_> = known.map(|n| (key_of(n.0), n)).collect();
         let now: HashSet<String> = self.now.iter().map(|(name, _)| key_of(name)).collect();
         // Those that were synced and are no longer described, by key.
         let gone = |entry: &RequestEntry| {
@@ -522,10 +526,8 @@ impl Changes {
                         .iter()
                         .find(|(key, (_, v))| v.id.as_deref() == Some(id) && !now.contains(*key))
                         .map(|(_, found)| *found)?;
-                    let entry = unmatched
-                        .iter()
-                        .find(|e| key_of_request(&e.request) == key_of(old))?;
-                    Some((*entry, old.clone(), Some(old_values)))
+                    let entry = request_for(old, &unmatched, &before)?;
+                    Some((entry, old.clone(), Some(old_values)))
                 });
                 // Or its id changed too, as frameworks make it from the path.
                 let same_name = || {
@@ -542,12 +544,12 @@ impl Changes {
                         return None;
                     }
                     let entry = only(unmatched.iter().filter(|e| {
-                        (self.first || gone(e))
+                        (self.first || old_of(e, &before, &now).is_some())
                             && same(&e.request)
                             && e.request.url.starts_with("{{baseUrl}}")
                     }))?;
-                    Some(match before.get(&key_of_request(&entry.request)) {
-                        Some((old, values)) => (*entry, (*old).clone(), Some(*values)),
+                    Some(match old_of(entry, &before, &now) {
+                        Some((old, values)) => (*entry, old.clone(), Some(values)),
                         None => (*entry, name_of(&entry.request), None),
                     })
                 };
@@ -587,7 +589,7 @@ impl Changes {
                 });
             }
         }
-        list.extend(self.removed(&now, &moved, &unmatched));
+        list.extend(self.removed(&now, &moved, &unmatched, &before));
         self.list = list;
     }
 
@@ -598,6 +600,7 @@ impl Changes {
         now: &HashSet<String>,
         moved: &HashSet<String>,
         unmatched: &[&RequestEntry],
+        before: &Before<'_>,
     ) -> Vec<Change> {
         self.synced
             .operations
@@ -607,9 +610,7 @@ impl Changes {
                 if now.contains(&key) || moved.contains(&key) {
                     return None;
                 }
-                let entry = unmatched
-                    .iter()
-                    .find(|e| key_of_request(&e.request) == key)?;
+                let entry = request_for(name, unmatched, before)?;
                 Some(Change {
                     operation: name.clone(),
                     name: entry.request.name.clone(),
@@ -629,12 +630,28 @@ impl Changes {
     ///
     /// Returns why it couldn't be done, as a sentence without its period.
     pub fn apply(&self, collection: &Collection, choices: &[Choice]) -> Result<Applied, String> {
+        self.apply_undoable(collection, choices)
+            .map(|(applied, _)| applied)
+    }
+
+    /// Like [`Changes::apply`], and gives what undoes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it couldn't be done, as a sentence without its period.
+    pub fn apply_undoable(
+        &self,
+        collection: &Collection,
+        choices: &[Choice],
+    ) -> Result<(Applied, Undo), String> {
         let mut backup = Backup::default();
-        self.write(collection, choices, &mut backup)
-            .map_err(|why| match backup.put_back() {
+        match self.write(collection, choices, &mut backup) {
+            Ok(applied) => Ok((applied, backup.done(&collection.root))),
+            Err(why) => Err(match backup.put_back() {
                 Ok(()) => why,
                 Err(err) => format!("{why}. Not everything could be put back: {err}"),
-            })
+            }),
+        }
     }
 
     fn write(
@@ -796,11 +813,76 @@ impl Changes {
         file.save_request(&wanted).map_err(|err| err.to_string())
     }
 
+    /// The name of the folder an operation's request is in, by its tag;
+    /// `None` when it is in none.
+    pub fn folder_of(&self, operation: &str) -> Option<&str> {
+        let key = key_of(operation);
+        self.import.items.iter().find_map(|item| match item {
+            Item::Folder { name, items, .. } => items
+                .iter()
+                .any(|item| matches!(item, Item::Request(r, _) if key_of_request(r) == key))
+                .then_some(name.as_str()),
+            Item::Request(..) => None,
+        })
+    }
+
     /// The request the description gives for an operation.
     pub fn given(&self, operation: &str) -> Option<&Request> {
         let key = key_of(operation);
         self.import.requests().find(|r| key_of_request(r) == key)
     }
+}
+
+/// What was synced last, by key.
+type Before<'a> = HashMap<String, (&'a String, &'a Values)>;
+
+/// How well a request with a value where an operation's path has a
+/// parameter fits it, as `/orders/1042` does `/orders/{id}`.
+fn alike(entry: &RequestEntry, operation: &str) -> Option<impl Ord + use<>> {
+    let key = key_of_request(&entry.request);
+    let (method, path) = key.split_once(' ')?;
+    let (of, pattern) = operation.split_once(' ')?;
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    (method == of)
+        .then(|| likeness(pattern, &segments))
+        .flatten()
+}
+
+/// The operation a request was for, when that is no longer described.
+fn old_of<'a>(
+    entry: &RequestEntry,
+    before: &Before<'a>,
+    now: &HashSet<String>,
+) -> Option<(&'a String, &'a Values)> {
+    let key = key_of_request(&entry.request);
+    if let Some(found) = before.get(&key) {
+        return (!now.contains(&key)).then_some(*found);
+    }
+    before
+        .iter()
+        .filter(|(key, _)| !now.contains(*key))
+        .filter_map(|(_, found)| Some((alike(entry, found.0)?, *found)))
+        .max_by(|(a, (one, _)), (b, (other, _))| a.cmp(b).then_with(|| other.cmp(one)))
+        .map(|(_, found)| found)
+}
+
+/// The request of an operation that is no longer described: the one with its
+/// path, or else one that is alike and no other's.
+fn request_for<'a>(
+    operation: &str,
+    unmatched: &[&'a RequestEntry],
+    before: &Before<'_>,
+) -> Option<&'a RequestEntry> {
+    let key = key_of(operation);
+    let own = |e: &&&RequestEntry| key_of_request(&e.request) == key;
+    let fits = |e: &&&RequestEntry| {
+        !before.contains_key(&key_of_request(&e.request)) && alike(e, operation).is_some()
+    };
+    unmatched
+        .iter()
+        .find(own)
+        .or_else(|| unmatched.iter().find(fits))
+        .copied()
 }
 
 /// What [`Changes::apply`] did, by the requests' paths.
@@ -1094,68 +1176,5 @@ fn put<T: Named>(yours: &mut Vec<T>, spec: &[T], place: Place, name: &str) {
         }
         (None, Some(given)) => yours.push(given.clone()),
         (None, None) => {}
-    }
-}
-
-/// How files were before a sync.
-#[derive(Debug, Default)]
-struct Backup {
-    /// `None` for one that wasn't there.
-    before: Vec<(PathBuf, Option<Vec<u8>>)>,
-    made: Vec<PathBuf>,
-}
-
-impl Backup {
-    fn file(&mut self, path: &Path) -> Result<(), String> {
-        let text = match fs::read(path) {
-            Ok(text) => Some(text),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-            Err(err) => return Err(format!("can't read {}: {err}", path.display())),
-        };
-        self.before.push((path.to_path_buf(), text));
-        Ok(())
-    }
-
-    /// A request's file, and its scripts and examples in files beside it.
-    fn beside(&mut self, request: &Path) -> Result<(), String> {
-        self.file(request)?;
-        let (Some(dir), Some(stem)) = (request.parent(), request.file_stem()) else {
-            return Ok(());
-        };
-        let start = format!("{}.", stem.to_string_lossy());
-        let read = fs::read_dir(dir).map_err(|e| format!("can't read {}: {e}", dir.display()))?;
-        for found in read.filter_map(Result::ok) {
-            let path = found.path();
-            if path != request
-                && path.is_file()
-                && found.file_name().to_string_lossy().starts_with(&start)
-            {
-                self.file(&path)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn made(&mut self, paths: impl Iterator<Item = PathBuf>) {
-        self.made.extend(paths);
-    }
-
-    fn put_back(&self) -> io::Result<()> {
-        let mut result = Ok(());
-        for path in &self.made {
-            if path.exists() {
-                result = result.and(fs::remove_dir_all(path).or_else(|_| fs::remove_file(path)));
-            }
-        }
-        for (path, text) in &self.before {
-            let put = match text {
-                Some(text) if fs::read(path).ok().as_ref() == Some(text) => Ok(()),
-                Some(text) => fs::write(path, text),
-                None if path.exists() => fs::remove_file(path),
-                None => Ok(()),
-            };
-            result = result.and(put);
-        }
-        result
     }
 }
