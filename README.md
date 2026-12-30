@@ -14,7 +14,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-dark.png">
-  <img src="docs/images/main-light.png" alt="Butter with a collection of requests on the left, a request's query parameters in the middle and its JSON response on the right">
+  <img src="docs/images/main-light.png" alt="Butter with an API spec and a collection of requests on the left, a request's query parameters in the middle and its JSON response on the right">
 </picture>
 
 Butter is a Linux desktop app for building, sending and testing HTTP requests, with a command line for scripts and CI.
@@ -42,9 +42,9 @@ This checks the latest release's signature and installs the `butter-app` desktop
 
 ## See it work
 
-Use a variable in a request, send it and check its tests. Review the change in Git, send several requests at once, then run the whole collection:
+Use a variable in a request, send it and check its tests. Review the change in Git, send several requests at once, update the requests when the API's specification changes, then run the whole collection:
 
-![A request's body gets a variable from the suggestions and is sent, and its tests pass. The Git panel shows the changed line, four requests sent together show their timings side by side, and a run of the whole collection passes](docs/images/demo.gif)
+![A request's body gets a variable from the suggestions and is sent, and its tests pass. The Git panel shows the changed line, four requests sent together show their timings side by side, a changed API spec adds one request and updates another while keeping an edited value, and a run of the whole collection passes](docs/images/demo.gif)
 
 ## Requests you can read and review
 
@@ -77,7 +77,7 @@ Add checks to a request without code, or write tests in JavaScript or Python:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/tests-dark.png">
-  <img src="docs/images/tests-light.png" alt="A request's Tests tab with an assertion and two JavaScript tests, and their passing results beside it">
+  <img src="docs/images/tests-light.png" alt="A request's Tests tab with an assertion and two JavaScript tests, and beside it their passing results and a response that matches the API spec">
 </picture>
 
 The same tests in Python:
@@ -101,7 +101,7 @@ butter test . --env Staging --reporter junit=report.xml
 
 More about [writing tests](docs/scripts.md) and [running them in CI](docs/ci.md)
 
-Butter can also compare every response with your OpenAPI file, list what no test covers, and find tests that would pass whatever the API answers. [Check against the specification](docs/specification.md)
+Butter can also compare every response with your OpenAPI file, update your requests when it changes without losing your edits, list what no test covers, and find tests that would pass whatever the API answers. [Check against the specification](docs/specification.md)
 
 ## Let AI agents help
 

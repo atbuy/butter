@@ -489,7 +489,7 @@ impl Workspace {
     }
 
     /// Reads the open collection again, off the UI thread.
-    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Collection(open) = &mut self.screen else {
             return;
         };

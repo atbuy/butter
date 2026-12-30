@@ -19,15 +19,26 @@ use gpui_component::Root;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{Rgba, RgbaImage};
 
+use butter_core::collection::Collection;
+use butter_core::specification::Specification;
+use butter_core::specification::sync::{Change, Changes};
+
 use crate::actions;
 use crate::settings::{Appearance, Settings};
 
 const WIDTH: f32 = 1200.0;
 const HEIGHT: f32 = 750.0;
 
+/// Where the API spec's Changes tab and the button that makes them are.
+const CHANGES: (f32, f32) = (380.0, 143.0);
+const APPLY: (f32, f32) = (1120.0, 698.0);
+
 /// The sample collection, but for the environments.
 const FILES: [(&str, &str); 14] = [
-    ("collection.butter", "format = 1\nname = \"Shop API\"\n"),
+    (
+        "collection.butter",
+        "format = 1\nname = \"Shop API\"\nspecification = \"openapi.yaml\"\n",
+    ),
     (
         "authentication/folder.butter",
         "name = \"Authentication\"\norder = 1\n",
@@ -199,6 +210,43 @@ assertions = [
     ),
 ];
 
+/// The API spec of the sample collection, with every request in it.
+const SPEC: &str = include_str!("openapi.yaml");
+
+/// The API spec with one more operation, which no request is for.
+fn longer_spec(deprecated: bool) -> String {
+    let operation = format!(
+        r##"  /products/{{sku}}:
+    get:
+      tags: [Products]
+      summary: Get product
+      operationId: getProduct
+      deprecated: {deprecated}
+      parameters:
+        - {{ name: sku, in: path, required: true, example: TPS-001, schema: {{ type: string }} }}
+      responses:
+        "200":
+          description: The product
+          content:
+            application/json:
+              schema: {{ $ref: "#/components/schemas/Product" }}
+        "404": {{ description: No such product }}
+"##
+    );
+    changed(
+        SPEC,
+        &[("components:\n", &format!("{operation}components:\n"))],
+    )
+}
+
+/// `text` with each first part, which it must have, replaced by the second.
+fn changed(text: &str, parts: &[(&str, &str)]) -> String {
+    parts.iter().fold(text.to_owned(), |text, (from, to)| {
+        assert!(text.contains(from), "the text has no {from}");
+        text.replace(from, to)
+    })
+}
+
 const ORDERS: &str = r#"{"orders":[{"id":1043,"status":"open","total":73.5,"customer":{"name":"Grace Hopper","city":"New York"},"items":[{"sku":"TPS-001","quantity":3}]},{"id":1042,"status":"open","total":24.5,"customer":{"name":"Alan Turing","city":"London"},"items":[{"sku":"TPS-001","quantity":1}]},{"id":1041,"status":"open","total":49.0,"customer":{"name":"Ada Lovelace","city":"London"},"items":[{"sku":"TPS-001","quantity":2}]}]}"#;
 
 /// The shop's answer: a status, a body and how long it takes.
@@ -228,8 +276,14 @@ fn answer(request: &str, body: &str) -> (&'static str, String, u64) {
             r#"{"products":[{"sku":"TPS-001","name":"Teapot","price":24.5}]}"#.into(),
             320,
         ),
+        "GET /products/TPS-001" => (
+            "200 OK",
+            r#"{"sku":"TPS-001","name":"Teapot","price":24.5}"#.into(),
+            210,
+        ),
         "PUT /products/TPS-001/price" => ("200 OK", r#"{"price":24.5}"#.into(), 145),
         "GET /health" => ("200 OK", r#"{"status":"up"}"#.into(), 50),
+        "GET /openapi.json" => ("404 Not Found", String::new(), 50),
         other => panic!("the shop has no {other}"),
     }
 }
@@ -273,7 +327,14 @@ fn shop() -> u16 {
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
-            std::thread::spawn(move || reply(stream.unwrap()));
+            std::thread::spawn(move || {
+                // A picture must never show a request that failed for this.
+                let stream = stream.unwrap();
+                let done = std::panic::catch_unwind(|| reply(stream));
+                if done.is_err() {
+                    std::process::abort();
+                }
+            });
         }
     });
     port
@@ -290,6 +351,7 @@ fn sample(home: &Path) -> PathBuf {
     for (path, text) in FILES {
         write(path, text);
     }
+    write("openapi.yaml", SPEC);
     let port = shop();
     for (name, color) in [
         ("Local", "#4caf7a"),
@@ -311,6 +373,17 @@ vars = [
             ),
         );
     }
+    // The requests are in step with the spec, their own values kept.
+    let changes = || {
+        let spec = Specification::read(&root.join("openapi.yaml")).unwrap();
+        Changes::of(&Collection::open(&root).unwrap(), Path::new(""), &spec).unwrap()
+    };
+    let first = changes();
+    let choices: Vec<_> = first.list.iter().map(Change::default_choice).collect();
+    first
+        .apply(&Collection::open(&root).unwrap(), &choices)
+        .unwrap();
+    assert!(changes().list.is_empty(), "{:?}", changes().list);
     let git = |args: &[&str]| {
         let done = std::process::Command::new("git")
             .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
@@ -362,6 +435,8 @@ impl Stage {
             crate::theme::init(cx).unwrap();
             crate::actions::init(cx);
             crate::vim_mode::init(false, cx);
+            // The pictures stay when the version changes, so they have none.
+            crate::updates::pretend("", crate::updates::Status::Unknown, cx);
         });
         let path = root.join(path);
         let window = cx
@@ -403,6 +478,19 @@ impl Stage {
             })
             .unwrap();
         self.wait(60);
+    }
+
+    /// Reads the files again: tests don't watch them.
+    fn reload(&mut self) {
+        self.cx
+            .update_window(self.window.into(), |root, window, cx| {
+                let root = root.downcast::<Root>().unwrap();
+                let view = root.read(cx).view().clone();
+                let workspace = view.downcast::<crate::workspace::Workspace>().unwrap();
+                workspace.update(cx, |workspace, cx| workspace.reload(window, cx));
+            })
+            .unwrap();
+        self.wait(700);
     }
 
     fn keys(&mut self, keys: &'static str) {
@@ -602,7 +690,7 @@ fn docs_images_demo() {
     stage.act(actions::ShowBody);
     stage.hold(900);
     // After TPS-001, on the body's second line.
-    stage.click(420.0, 236.0);
+    stage.click(420.0, 248.0);
     stage.keys("end left left");
     stage.hold(400);
     stage.type_keys("backspace backspace backspace backspace backspace backspace backspace");
@@ -633,6 +721,33 @@ fn docs_images_demo() {
     stage.keys("ctrl-enter");
     stage.film(700);
     stage.hold(2600);
+    // A newer spec arrives: one operation more, and changed parameters.
+    let newer = changed(
+        &longer_spec(false),
+        &[
+            ("default: 20", "default: 50"),
+            (
+                "        - { name: cursor,",
+                "        - { name: currency, in: query, schema: { type: string } }\n        - { name: cursor,",
+            ),
+        ],
+    );
+    std::fs::write(root.join("openapi.yaml"), newer).unwrap();
+    stage.reload();
+    stage.hold(1500);
+    stage.act(actions::ShowApiSpec);
+    stage.wait(700);
+    stage.click(CHANGES.0, CHANGES.1);
+    stage.wait(300);
+    stage.hold(1700);
+    stage.click(420.0, 264.0);
+    stage.hold(2600);
+    stage.click(APPLY.0, APPLY.1);
+    stage.wait(900);
+    stage.hold(2300);
+    // Closes the message, which would cover the run.
+    stage.click(774.0, 78.0);
+    stage.wait(300);
     stage.act(actions::RunCollection);
     stage.wait(300);
     stage.hold(700);
@@ -646,7 +761,7 @@ fn docs_images_demo() {
 #[test]
 #[ignore = "renders PNGs for review; run with --ignored"]
 fn api_spec_check() {
-    const SPEC: &str = r"openapi: 3.0.3
+    const DIFFERENT: &str = r"openapi: 3.0.3
 info: { title: Shop, version: '1' }
 paths:
   /orders/{id}:
@@ -664,12 +779,7 @@ paths:
                   total: { type: string }
 ";
     let (_home, root, dir) = prepare();
-    std::fs::write(root.join("openapi.yaml"), SPEC).unwrap();
-    std::fs::write(
-        root.join("collection.butter"),
-        format!("{}specification = \"openapi.yaml\"\n", FILES[0].1),
-    )
-    .unwrap();
+    std::fs::write(root.join("openapi.yaml"), DIFFERENT).unwrap();
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
         stage.act(actions::SendRequest);
@@ -706,16 +816,7 @@ paths:
 fn api_spec_tab() {
     let (_home, root, dir) = prepare();
     let spec = root.join("openapi.yaml");
-    std::fs::copy(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/screenshots/openapi.yaml"),
-        &spec,
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("collection.butter"),
-        format!("{}specification = \"openapi.yaml\"\n", FILES[0].1),
-    )
-    .unwrap();
+    std::fs::write(&spec, longer_spec(true)).unwrap();
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
         let keep = |stage: &mut Stage, what: &str| {
@@ -748,7 +849,6 @@ fn api_spec_tab() {
 #[test]
 #[ignore = "renders PNGs for review; run with --ignored"]
 fn api_spec_address() {
-    use butter_core::collection::Collection;
     use butter_core::specification::address::{address, follow};
 
     /// Where the Source tab and the Sync button are.
@@ -758,14 +858,7 @@ fn api_spec_address() {
     let (_home, root, dir) = prepare();
     std::fs::write(
         root.join("collection.butter"),
-        format!(
-            "{}specification = \"{{{{baseUrl}}}}/openapi.json\"\n",
-            FILES[0].1
-        ),
-    )
-    .unwrap();
-    let text = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/screenshots/openapi.yaml"),
+        changed(FILES[0].1, &[("openapi.yaml", "{{baseUrl}}/openapi.json")]),
     )
     .unwrap();
     let mut stage = Stage::open(&root, "orders/get-order.butter", Appearance::Dark, 2.0);
@@ -786,7 +879,7 @@ fn api_spec_address() {
     for name in &names[..names.len().min(2)] {
         address(&collection, std::path::Path::new(""))
             .unwrap()
-            .save(&collection, Some(name), &text)
+            .save(&collection, Some(name), SPEC)
             .unwrap();
     }
     follow(&collection, std::path::Path::new(""), &names[0]).unwrap();
@@ -817,54 +910,29 @@ fn api_spec_address() {
 #[test]
 #[ignore = "renders PNGs for review; run with --ignored"]
 fn api_spec_changes() {
-    use butter_core::collection::Collection;
-    use butter_core::specification::Specification;
-    use butter_core::specification::sync::{Changes, Choice};
-    use std::path::Path;
-
-    /// Where the Changes tab, rows of its list, a card, and the button are.
-    const CHANGES: (f32, f32) = (380.0, 143.0);
+    /// Where the first row of the list would be, without its headings.
     const LIST: f32 = 420.0;
-    const APPLY: (f32, f32) = (1120.0, 698.0);
 
-    let spec = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/screenshots/openapi.yaml"),
-    )
-    .unwrap();
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         let (_home, root, dir) = prepare();
-        let file = root.join("openapi.yaml");
-        std::fs::write(&file, &spec).unwrap();
-        std::fs::write(
-            root.join("collection.butter"),
-            format!("{}specification = \"openapi.yaml\"\n", FILES[0].1),
-        )
-        .unwrap();
-        // In step with it once, then both the spec and a request changed.
-        let was = spec
-            .replace(
-                "schema: { type: integer } }\n      responses",
-                "required: true, schema: { type: integer, default: 20 } }\n      responses",
-            )
-            .replace(
-                "      summary: Get order\n",
-                "      summary: Get order\n      operationId: getOrder\n",
-            );
-        std::fs::write(&file, &was).unwrap();
-        let open = || Collection::open(&root).unwrap();
-        let changes = Changes::of(&open(), Path::new(""), &Specification::read(&file).unwrap());
-        let changes = changes.unwrap();
-        let choices: Vec<Choice> = changes.list.iter().map(|_| Choice::Do).collect();
-        changes.apply(&open(), &choices).unwrap();
-        let list = root.join("orders/list-orders.butter");
-        let text = std::fs::read_to_string(&list).unwrap();
-        std::fs::write(&list, text.replace("20", "5")).unwrap();
-        let now = was
-            .replace("default: 20", "default: 50")
-            .replace("  /orders/{id}:", "  /customers/orders/{id}:")
-            .replace("  /products/{sku}:\n    get:", "  /returns:\n    post:")
-            .replace("Get product", "Return an order");
-        std::fs::write(&file, now).unwrap();
+        let now = changed(
+            SPEC,
+            &[
+                ("default: 20", "default: 50"),
+                ("  /health:", "  /status:"),
+                (
+                    "  /products/{sku}/price:\n    put:",
+                    "  /returns:\n    post:",
+                ),
+                ("Update price", "Return an order"),
+                ("updatePrice", "returnOrder"),
+                (
+                    "        - { name: sku, in: path, required: true, schema: { type: string } }\n",
+                    "        - { name: reason, in: query, schema: { type: string } }\n",
+                ),
+            ],
+        );
+        std::fs::write(root.join("openapi.yaml"), now).unwrap();
         let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
         let keep = |stage: &mut Stage, what: &str| {
             let path = dir.join(format!("api-spec-changes-{what}-{name}.png"));
@@ -876,7 +944,7 @@ fn api_spec_changes() {
         stage.click(CHANGES.0, CHANGES.1);
         stage.wait(400);
         keep(&mut stage, "new");
-        for (ix, what) in [(2.0, "moved"), (3.0, "edited"), (5.0, "removed")] {
+        for (ix, what) in [(3.0, "edited"), (4.0, "moved"), (6.0, "removed")] {
             stage.click(LIST, 176.0 + 28.0 * ix);
             stage.wait(300);
             keep(&mut stage, what);
