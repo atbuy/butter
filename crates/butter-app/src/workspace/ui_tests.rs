@@ -932,12 +932,9 @@ fn a_client_certificate_can_be_added_from_the_failure(cx: &mut TestAppContext) {
         form.add(cx);
     });
     // Kept, and the request sent again.
-    wait_until(cx, |cx| cx.read_entity(&view, |v, _| v.is_sending()));
-    wait_for_response(&view, cx);
-    assert_eq!(
-        cx.read_entity(&response, |r, _| r.summary()),
-        "200 OK · 2 B"
-    );
+    wait_until(cx, |cx| {
+        cx.read_entity(&response, |r, _| r.summary()) == "200 OK · 2 B"
+    });
     let local = fs::read_to_string(f.root.join(".butter/local.json")).unwrap();
     assert!(
         local.contains(&format!(
