@@ -504,11 +504,11 @@ impl Butter {
     fn check_response(&self, asked: &CheckResponse) -> Answer {
         let collection = self.collection(asked.collection.as_deref())?;
         let (_, entry) = find(&collection, &asked.request)?;
-        let specifications = known(&collection)?;
         let last = lock(&self.last);
         let last = last
             .get(&collection.root.join(&entry.path))
             .ok_or(NO_RESPONSE)?;
+        let specifications = known_with(&collection, Some(&last.environment))?;
         let checked = specifications
             .check(entry, Some(&last.url), &last.response)
             .map_err(|why| format!("It can't be checked: {why}."))?;
@@ -863,7 +863,7 @@ impl Butter {
             before_each: Some(&before_each),
             ..*runner
         };
-        let specifications = Specifications::of(collection);
+        let specifications = Specifications::of_environment(collection, job.environment);
         sent.warnings
             .extend(specifications.problems().map(str::to_owned));
         let started = Instant::now();
@@ -1242,7 +1242,15 @@ fn choices(collection: &Collection, permissions: &Permissions) -> String {
 
 /// The specifications of a collection that has any, all of them readable.
 fn known(collection: &Collection) -> Result<Specifications, String> {
-    let specifications = Specifications::of(collection);
+    known_with(collection, None)
+}
+
+/// As [`known`], those that say what `environment` answers.
+fn known_with(
+    collection: &Collection,
+    environment: Option<&str>,
+) -> Result<Specifications, String> {
+    let specifications = Specifications::of_environment(collection, environment);
     if let Some(why) = specifications.problems().next() {
         return Err(format!("It can't be used: {why}."));
     }

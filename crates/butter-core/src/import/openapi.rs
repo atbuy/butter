@@ -116,7 +116,17 @@ pub fn operation_key(method: &str, url: &str) -> String {
 }
 
 pub(crate) fn read(root: &Value, source: Source) -> Result<Import, ImportError> {
+    read_from(root, source, None)
+}
+
+/// As [`read`], for a description fetched from `address`.
+pub(crate) fn read_from(
+    root: &Value,
+    source: Source,
+    address: Option<&str>,
+) -> Result<Import, ImportError> {
     let mut spec = Spec::new(root, source);
+    spec.address = address.and_then(|address| url::Url::parse(address).ok());
     let info = root.get("info");
     let title = info
         .str("title")
@@ -164,6 +174,8 @@ struct Spec<'a> {
     answering: bool,
     /// The fields of the body of the operation being read.
     fields: Vec<Field>,
+    /// Where the description was fetched from.
+    address: Option<url::Url>,
 }
 
 impl<'a> Spec<'a> {
@@ -175,6 +187,7 @@ impl<'a> Spec<'a> {
             credentials: Vec::new(),
             answering: false,
             fields: Vec::new(),
+            address: None,
         }
     }
 
@@ -1448,37 +1461,61 @@ impl<'a> Spec<'a> {
         }
     }
 
+    /// The addresses a Swagger description gives, one per scheme.
+    fn swagger_servers(&mut self) -> Vec<String> {
+        let mut servers = Vec::new();
+        let host = self.root.text("host");
+        let base = self.root.text("basePath");
+        let schemes: Vec<String> = self
+            .root
+            .array("schemes")
+            .iter()
+            .map(Value::as_text)
+            .collect();
+        if host.is_empty() {
+            if let Some(url) = self.published(&base) {
+                servers.push(url);
+            } else if !base.is_empty() {
+                self.note_relative(&base);
+                servers.push(base);
+            }
+        } else if schemes.is_empty() {
+            servers.push(format!("https://{host}{base}"));
+        } else {
+            for scheme in schemes {
+                servers.push(format!("{scheme}://{host}{base}"));
+            }
+        }
+        servers
+    }
+
     /// One environment per server, with `baseUrl`, the server's variables
     /// and the credentials the auth needs (secret, to fill in). One named
     /// after the API when there are no servers.
     fn environments(&mut self, title: Option<&str>) -> Vec<Environment> {
         let mut servers: Vec<(String, Vec<Variable>)> = Vec::new();
         if self.swagger {
-            let host = self.root.text("host");
-            let base = self.root.text("basePath");
-            let schemes: Vec<String> = self
-                .root
-                .array("schemes")
-                .iter()
-                .map(Value::as_text)
-                .collect();
-            if host.is_empty() {
-                if !base.is_empty() {
-                    self.note_relative(&base);
-                    servers.push((base, Vec::new()));
+            let urls = self.swagger_servers();
+            let several = urls.len() > 1;
+            for url in urls {
+                let mut name = server_name(&url, title);
+                if several {
+                    let scheme = url.split_once("://").map_or("", |(s, _)| s);
+                    name = format!("{name} ({scheme})");
                 }
-            } else if schemes.is_empty() {
-                servers.push((format!("https://{host}{base}"), Vec::new()));
-            } else {
-                for scheme in schemes {
-                    servers.push((format!("{scheme}://{host}{base}"), Vec::new()));
-                }
+                servers.push((name, vec![variable("baseUrl", url, false)]));
             }
         } else {
             for server in self.root.array("servers") {
-                let url = server.text("url");
+                let mut url = server.text("url");
                 if url.is_empty() {
                     continue;
+                }
+                if !url.contains("://")
+                    && !url.contains('{')
+                    && let Some(whole) = self.published(&url)
+                {
+                    url = whole;
                 }
                 if !url.contains("://") && !url.starts_with('{') {
                     self.note_relative(&url);
@@ -1505,19 +1542,12 @@ impl<'a> Spec<'a> {
                 }));
             }
         }
-        if self.swagger {
-            let several = servers.len() > 1;
-            servers = servers
-                .into_iter()
-                .map(|(url, _)| {
-                    let mut name = server_name(&url, title);
-                    if several {
-                        let scheme = url.split_once("://").map_or("", |(s, _)| s);
-                        name = format!("{name} ({scheme})");
-                    }
-                    (name, vec![variable("baseUrl", url, false)])
-                })
-                .collect();
+        if servers.is_empty()
+            && let Some(url) = self.published("/")
+        {
+            // Without servers it is for where it is.
+            let name = server_name(&url, title);
+            servers.push((name, vec![variable("baseUrl", url, false)]));
         }
         if servers.is_empty() {
             self.report.add(
@@ -1547,6 +1577,12 @@ impl<'a> Spec<'a> {
             });
         }
         environments
+    }
+
+    /// `path` as a whole URL, for a description that was fetched.
+    fn published(&self, path: &str) -> Option<String> {
+        let whole = self.address.as_ref()?.join(path).ok()?;
+        Some(whole.as_str().trim_end_matches('/').to_owned())
     }
 
     fn note_relative(&mut self, url: &str) {

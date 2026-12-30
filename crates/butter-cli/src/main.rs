@@ -4,6 +4,7 @@ mod check_secrets;
 mod confirm;
 mod convert;
 mod export;
+mod fetch;
 mod html;
 mod import;
 mod junit;
@@ -172,6 +173,8 @@ Examples:
   butter spec show shop-api --operation \"POST /orders\"
   butter spec changes shop-api
   butter spec sync shop-api
+  butter spec sync shop-api --fetch
+  butter spec sync shop-api --fetch --env Staging
   butter test shop-api --check-spec
 
 Which specification:
@@ -179,8 +182,17 @@ Which specification:
   line of collection.butter, or of a folder.butter for the requests inside: a
   path relative to the collection. Collections of .bru or OpenCollection files
   have it in spec-sync.json. When the file is outside the repository, it is
-  remembered on this machine only. --spec gives another one. Nothing is ever
-  fetched.
+  remembered on this machine only. --spec gives another one.
+
+A specification from an address:
+  The line can be an address too, such as {{baseUrl}}/openapi.json. sync
+  --fetch gets it and keeps a copy in the collection, to commit; everything
+  else uses the copy, so nothing but --fetch needs a connection. When the
+  address has variables, each environment has a copy of its own: --check-spec
+  compares a response with the one of the environment it came from. The
+  requests follow one of them, named by the `specification_environment` line.
+  Only the address is asked for: the collection's headers and auth aren't
+  sent.
 
 What counts as tested:
   A documented status counts when an assertion on res.status names it with eq
@@ -242,6 +254,19 @@ struct SyncArgs {
     /// Use this specification rather than the collection's
     #[arg(long, value_name = "FILE")]
     spec: Option<PathBuf>,
+
+    /// First fetch the specification from its address
+    #[arg(long, conflicts_with = "spec")]
+    fetch: bool,
+
+    /// With --fetch: fetch it with this environment. The requests only
+    /// change when it is the one they follow
+    #[arg(short, long, value_name = "NAME", requires = "fetch")]
+    env: Option<String>,
+
+    /// With --fetch: don't ask, even with an environment that asks first
+    #[arg(long, requires = "fetch")]
+    yes: bool,
 }
 
 #[derive(Debug, Args)]
@@ -385,10 +410,10 @@ Examples:
   butter import shop.json dev.json prod.json
   butter import workspace.yaml --into apis/shop --format bru
   butter import openapi.yaml --into apis/shop
+  butter import http://localhost:8000/openapi.json --into @shop-api
   butter import session.har --type fetch --host api.shop.test
   butter import session.har --into shop/recorded --dry-run
   wl-paste | butter import - --into my-api
-  curl -fsS localhost:8000/openapi.json | butter import - --into @shop-api
   butter import calls.sh --into my-api --report import-report.txt
 
 What is read (each file is recognized by what it holds):
@@ -411,6 +436,8 @@ What is read (each file is recognized by what it holds):
                     environment with its baseUrl, and the security schemes
                     the collection's auth, with credentials as secrets to
                     fill in. Only references inside the file are followed.
+                    One fetched from an address keeps it, for
+                    `butter spec sync --fetch`.
 
 Where it goes:
   --into names a collection, or one of its folders, to add the requests to,
@@ -442,8 +469,9 @@ Exit codes:
 #[derive(Debug, Args)]
 struct ImportArgs {
     /// The files to import, or - for standard input: cURL commands, a HAR file, a
-    /// collection file with its environment files, a workspace export, or an OpenAPI or Swagger description
-    #[arg(required = true, value_name = "FILE")]
+    /// collection file with its environment files, a workspace export, or an OpenAPI or Swagger
+    /// description, which can also be the address of one
+    #[arg(required = true, value_name = "FILE|URL")]
     sources: Vec<PathBuf>,
 
     /// A collection or one of its folders, or a new folder for a new collection;

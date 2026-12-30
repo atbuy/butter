@@ -61,6 +61,8 @@ name = "Shop API"
 specification = "../openapi.yaml"
 ```
 
+It can also be an address, such as `{{baseUrl}}/openapi.json`. `specification_environment` then names the environment whose specification the requests follow. The copies in `spec-copy.*` files belong to it: see [From an address](specification.md#from-an-address).
+
 A folder can have its own, in `folder.butter`, for the requests inside. It is relative to the collection too.
 
 ## Folders

@@ -9,9 +9,10 @@ use anstream::{print, println};
 use butter_core::collection::{Added, Collection, Format as FileKind, ImportSettings};
 use butter_core::import::{self, Import, Item, Level, Note, Options, Report, Source};
 use butter_core::secrets;
-use butter_core::specification::{self, Remembered};
+use butter_core::specification::{self, Remembered, address};
 use serde_json::{Value, json};
 
+use crate::fetch;
 use crate::list::remember_collection;
 use crate::report::{usage_error, warning};
 use crate::style::{self, BOLD, DIM, FAIL, TITLE, WARN};
@@ -33,8 +34,8 @@ enum Destination {
 }
 
 pub fn import(args: &ImportArgs) -> Outcome {
-    let imported = match read_all(args) {
-        Ok(imported) => imported,
+    let (imported, downloaded) = match read_all(args) {
+        Ok(read) => read,
         Err(message) => {
             usage_error(&message);
             return Outcome::Usage;
@@ -69,7 +70,13 @@ pub fn import(args: &ImportArgs) -> Outcome {
         }
     }
 
-    let remembered = remember(&destination, args, &imported, &written);
+    let remembered = remember(
+        &destination,
+        args,
+        &imported,
+        &written,
+        downloaded.as_deref(),
+    );
 
     let report = report_of(&imported, &written);
     if let Some(path) = &args.report
@@ -96,8 +103,10 @@ pub fn import(args: &ImportArgs) -> Outcome {
     }
 }
 
-/// Reads every source and makes one import of them, in order.
-fn read_all(args: &ImportArgs) -> Result<Import, String> {
+/// Reads every source and makes one import of them, in order. With it the
+/// text of the only one, when it was fetched.
+fn read_all(args: &ImportArgs) -> Result<(Import, Option<String>), String> {
+    let mut downloaded = None;
     let stdin = Path::new("-");
     if args.sources.len() > 1 && args.sources.iter().any(|s| s == stdin) {
         return Err("- (standard input) can only be imported on its own".to_owned());
@@ -105,15 +114,32 @@ fn read_all(args: &ImportArgs) -> Result<Import, String> {
     let options = Options {
         hosts: args.hosts.clone(),
         kinds: args.kinds.clone(),
+        address: None,
     };
     let mut imports = Vec::new();
     for source in &args.sources {
-        let text = read_source(source)?;
+        let (text, options) = match fetch::is_url(source) {
+            Some(url) => {
+                let root = args.into.as_deref().and_then(Collection::find_root);
+                let text = fetch::description(root.as_deref(), &fetch::plain(url))?;
+                if args.sources.len() == 1 {
+                    downloaded = Some(text.clone());
+                }
+                let address = Some(url.to_owned());
+                let options = Options {
+                    address,
+                    ..options.clone()
+                };
+                (text, options)
+            }
+            None => (read_source(source)?, options.clone()),
+        };
         let imported = import::read(&text, &options)
             .map_err(|err| format!("{}: {err}", source_label(source)))?;
         imports.push(imported);
     }
-    Ok(Import::merge(imports).expect("clap asks for at least one file"))
+    let import = Import::merge(imports).expect("clap asks for at least one file");
+    Ok((import, downloaded))
 }
 
 fn read_source(source: &Path) -> Result<String, String> {
@@ -450,6 +476,7 @@ fn remember(
     args: &ImportArgs,
     imported: &Import,
     added: &Added,
+    downloaded: Option<&str>,
 ) -> Option<Result<Remembered, String>> {
     let [source] = args.sources.as_slice() else {
         return None;
@@ -470,7 +497,10 @@ fn remember(
         Ok(collection) => collection,
         Err(err) => return Some(Err(err.to_string())),
     };
-    Some(specification::remember(&collection, home, source))
+    Some(match (fetch::is_url(source), downloaded) {
+        (Some(url), Some(text)) => address::keep(&collection, home, url, text),
+        _ => specification::remember(&collection, home, source),
+    })
 }
 
 fn print_remembered(remembered: Option<&Result<Remembered, String>>) {

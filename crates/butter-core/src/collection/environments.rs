@@ -75,6 +75,7 @@ impl Collection {
             let from = self.root.join(self.environment_file(&old));
             let to = self.root.join(self.environment_file(&new));
             fs::rename(&from, &to).map_err(|source| EditError::Io { path: from, source })?;
+            crate::specification::address::environment_changed(self, &old, Some(&new));
         }
         Ok(new)
     }
@@ -128,7 +129,9 @@ impl Collection {
     pub fn delete_environment(&self, name: &str) -> Result<(), EditError> {
         let name = self.known_environment(name)?;
         let path = self.root.join(self.environment_file(&name));
-        fs::remove_file(&path).map_err(|source| EditError::Io { path, source })
+        fs::remove_file(&path).map_err(|source| EditError::Io { path, source })?;
+        crate::specification::address::environment_changed(self, &name, None);
+        Ok(())
     }
 
     /// The name of an existing environment as its file spells it.

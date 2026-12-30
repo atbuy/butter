@@ -490,6 +490,7 @@ fn har_filters() {
     let options = Options {
         hosts: vec!["api.shop.test".into()],
         kinds: vec![Kind::Fetch, Kind::Document],
+        address: None,
     };
     let import = import::read(&har_text(), &options).unwrap();
     // One host: no folders.

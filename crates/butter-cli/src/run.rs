@@ -78,7 +78,8 @@ pub fn checks(
     args: &SendArgs,
 ) -> Result<(PythonGate, Option<Specifications>), String> {
     let python = PythonGate::new(plan, args)?;
-    Ok((python, spec::wanted(args, &plan.collection)?))
+    let name = plan.environment().map(|e| e.name.as_str());
+    Ok((python, spec::wanted(args, &plan.collection, name)?))
 }
 
 pub async fn run(args: RunArgs) -> Outcome {
@@ -127,6 +128,7 @@ pub async fn run(args: RunArgs) -> Outcome {
         },
     );
     let names: Vec<&str> = items.iter().map(|(_, e)| e.request.name.as_str()).collect();
+    reporter.compared_with(spec::compared_with(&args.send, &plan));
     reporter.start(
         &collection.name,
         plan.environment().map(|e| e.name.as_str()),
@@ -282,7 +284,11 @@ fn client(args: &SendArgs) -> Result<Client, String> {
 /// certificates trusted, the client certificates and the checks skipped.
 /// `identity`, from `--cert`, is shown to every server in place of the
 /// collection's client certificates.
-fn with_local_settings(root: &Path, client: Client, identity: Option<ClientIdentity>) -> Client {
+pub fn with_local_settings(
+    root: &Path,
+    client: Client,
+    identity: Option<ClientIdentity>,
+) -> Client {
     let mut client = match LocalSettings::load(root) {
         Ok(mut local) => {
             if identity.is_some() {

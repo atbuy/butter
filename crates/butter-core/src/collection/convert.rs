@@ -32,7 +32,7 @@ use crate::import::{Level, Report};
 use crate::local::{CLIENT_CERTIFICATE_SECRETS, LocalSettings, PROXY_PASSWORD, PROXY_SECRETS};
 use crate::model::{About, Auth, Body, Defaults, Environment, Example, KeyValue, Request};
 use crate::secrets::{LOCAL_DIR, SECRETS_FILE, SecretError, SecretStore};
-use crate::specification;
+use crate::specification::{self, Link};
 
 /// Script files beside `.butter` files, by the field they fill.
 const JS_SCRIPTS: [&str; 3] = ["pre.js", "post.js", "test.js"];
@@ -44,7 +44,7 @@ const PY_SCRIPTS: [&str; 3] = ["pre.py", "post.py", "test.py"];
 #[derive(Debug)]
 pub struct Conversion {
     /// The API descriptions named in the collection, by folder.
-    specifications: Vec<(PathBuf, PathBuf)>,
+    specifications: Vec<(PathBuf, Link)>,
     pub from: Format,
     pub to: Format,
     /// The collection converted.
@@ -222,7 +222,7 @@ impl Collection {
             (Vec::new(), Vec::new())
         };
         Ok(Conversion {
-            specifications: specification::files(self),
+            specifications: specification::links(self),
             from: self.format,
             to,
             source: self.root.clone(),
@@ -962,6 +962,7 @@ impl Planner<'_> {
                 "name",
                 "order",
                 "specification",
+                "specification_environment",
                 "headers",
                 "auth",
                 "vars",
@@ -973,6 +974,7 @@ impl Planner<'_> {
                 "name",
                 "ignore",
                 "specification",
+                "specification_environment",
                 "headers",
                 "auth",
                 "vars",
@@ -1576,8 +1578,16 @@ impl Conversion {
         done.written = written.len();
         // The collection works without them.
         if let Ok(converted) = Collection::open(&self.target) {
-            for (dir, file) in &self.specifications {
-                let _ = specification::remember(&converted, dir, file);
+            for (dir, link) in &self.specifications {
+                let _ = match link {
+                    Link::File(file) => specification::remember(&converted, dir, file),
+                    Link::Address(from) => specification::address::remember_address(
+                        &converted,
+                        dir,
+                        &from.text,
+                        from.follows.as_deref(),
+                    ),
+                };
             }
         }
         if fresh {

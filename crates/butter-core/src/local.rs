@@ -66,6 +66,10 @@ pub struct LocalSettings {
     /// [`crate::specification`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     specifications: BTreeMap<String, String>,
+    /// When descriptions that come from an address were fetched, in seconds
+    /// since 1970: by folder, then environment, empty for all of them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    specifications_fetched: BTreeMap<String, BTreeMap<String, u64>>,
     /// Whether the app leaves responses uncompared with the API description.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     skip_response_checks: bool,
@@ -384,6 +388,39 @@ impl LocalSettings {
         };
     }
 
+    /// When the API description of `dir` was fetched with `environment`.
+    pub fn fetched(&self, dir: &Path, environment: &str) -> Option<u64> {
+        let of_dir = self.specifications_fetched.get(&slashes(dir))?;
+        of_dir.get(environment).copied()
+    }
+
+    pub fn set_fetched(&mut self, dir: &Path, environment: &str, at: u64) {
+        self.specifications_fetched
+            .entry(slashes(dir))
+            .or_default()
+            .insert(environment.to_owned(), at);
+    }
+
+    /// Tells whether there was anything to forget.
+    pub fn forget_fetched(&mut self, dir: &Path) -> bool {
+        self.specifications_fetched.remove(&slashes(dir)).is_some()
+    }
+
+    /// After an environment was renamed, or deleted when it has no `new`
+    /// name. Tells whether anything changed.
+    pub fn fetched_renamed(&mut self, dir: &Path, old: &str, new: Option<&str>) -> bool {
+        let Some(of_dir) = self.specifications_fetched.get_mut(&slashes(dir)) else {
+            return false;
+        };
+        let Some(at) = of_dir.remove(old) else {
+            return false;
+        };
+        if let Some(new) = new {
+            of_dir.insert(new.to_owned(), at);
+        }
+        true
+    }
+
     /// Whether the app compares responses with the API description.
     pub fn checks_responses(&self) -> bool {
         !self.skip_response_checks
@@ -398,7 +435,8 @@ impl LocalSettings {
     /// too. Tells whether anything changed.
     pub fn request_moved(&mut self, old: &Path, new: Option<&Path>) -> bool {
         let differences = moved(&mut self.ignored_differences, old, new);
-        moved(&mut self.specifications, old, new) || differences
+        let fetched = moved(&mut self.specifications_fetched, old, new);
+        moved(&mut self.specifications, old, new) || differences || fetched
     }
 
     /// Whether sending with this environment asks first.

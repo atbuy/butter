@@ -1,6 +1,6 @@
 # Check against the specification
 
-When a collection comes from an OpenAPI or Swagger file, Butter can compare every response with what the file says, and list what your tests don't cover yet.
+When a collection comes from an OpenAPI or Swagger description, Butter can compare every response with what it says, and list what your tests don't cover yet.
 
 <!-- demo: terminal -->
 
@@ -53,7 +53,65 @@ Collections of `.bru` or OpenCollection files have no place for the line that ot
 
 When others wouldn't have the file, because it is outside the Git repository, Butter remembers it on your computer only.
 
-Butter reads OpenAPI 3.0 and 3.1, and Swagger 2.0. It never fetches a specification: save one from the web as a file first. What a `$ref` points to in another file isn't checked, and a note says so.
+Butter reads OpenAPI 3.0 and 3.1, and Swagger 2.0. What a `$ref` points to in another file isn't checked, and a note says so.
+
+## From an address
+
+Many frameworks write the specification themselves and serve it with the API: FastAPI has it at `/openapi.json`. Import that address while the API runs:
+
+```sh
+butter import http://localhost:8000/openapi.json --into shop-api
+```
+
+The collection keeps the address, with a variable of your environment where its value fits, and a copy of the specification:
+
+```toml
+specification = "{{baseUrl}}/openapi.json"
+specification_environment = "Local"
+```
+
+Commit the copy with the requests. Everything uses it, so tests work without a connection and in CI. Butter only fetches the specification again when you ask:
+
+```sh
+butter spec sync shop-api --fetch
+```
+
+This fetches it, then changes the requests [as below](#when-the-specification-changes).
+
+Only the address is requested. The collection's headers and auth aren't sent, because the address may be someone else's. If the specification needs a login, save it as a file, or put a secret variable in the address.
+
+### One for each environment
+
+When the address has a variable, each environment has its own copy. Fetch another one with its name:
+
+```sh
+butter spec sync shop-api --fetch --env Staging
+butter test shop-api --env Staging --check-spec
+```
+
+A response is compared with the specification of the environment it came from. An API you are still changing on your computer can then differ from staging without failing its tests.
+
+The requests follow one environment, the one in `specification_environment`. Fetching for another only refreshes its copy. An environment without a copy is compared with the one the requests follow.
+
+The copies are beside the file that names the specification: `spec-copy.Local.json`, `spec-copy.Staging.json`, or `spec-copy.json` when the address has no variables.
+
+### Operation IDs in FastAPI
+
+FastAPI makes each `operationId` from the function's name and its path, so the ID changes when the path does. Butter still recognizes the operation when its method and name are the same and no other fits. To have IDs that stay, make them from the name alone:
+
+```python
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
+
+
+def operation_id(route: APIRoute) -> str:
+    return route.name
+
+
+app = FastAPI(generate_unique_id_function=operation_id)
+```
+
+Each function then needs a name of its own.
 
 ## Comparing responses
 
@@ -84,6 +142,10 @@ A collection with a specification has an **API spec** row above its requests, an
 When the file isn't there, **Choose file…** points to where it is now, and **Remove link** keeps the requests without a specification.
 
 The app compares every response with the API spec, of a single request and in a run. The differences are under **API spec** in the response's **Tests** tab and count as failed tests. In a JSON body the values are underlined too: point at one to see what is wrong. When something is missing, the bracket that opens its object is underlined. **Show operation** goes to what the specification says about the operation.
+
+When the spec comes from an address, **Sync** fetches it again with the environment you have chosen, and the tab shows that environment's spec. **Source** lists all environments with the version each has, and **Requests follow** picks the one your requests are made from. When the API can't be reached, the tab says so and the copy is used. Syncing changes no request: that takes `butter spec sync`.
+
+**Source** is also where you exchange a file for an address, or the other way around. A collection without a spec gets one by importing it: **Import** takes a file or an address.
 
 A request the spec doesn't have is sent as usual, and so is every request when the file is missing. A run says once that the file can't be read.
 
@@ -150,7 +212,7 @@ This makes the changes:
 
 - New operations get a request, in the folder of their tag.
 - Values that changed are put into the requests. **A value you edited stays yours.**
-- An operation that moved to another path keeps its request, when its `operationId` is the same.
+- An operation that moved to another path keeps its request, when its `operationId` is the same, or its method and name are and no other operation fits.
 - Requests of operations that are gone are kept. Delete them yourself if you don't need them.
 - Tests, scripts, examples and anything you added aren't touched.
 

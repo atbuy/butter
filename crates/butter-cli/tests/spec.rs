@@ -175,7 +175,7 @@ fn a_changed_specification_is_listed_and_followed() {
             "      summary: List orders\n",
             "      summary: List orders\n      parameters: [{name: limit, in: query, required: true, schema: {type: integer, default: 20}}]\n",
         )
-        .replace("  /me:\n", "  /you:\n");
+        .replace("  /me:\n    get: {summary: Me,", "  /you:\n    get: {summary: You,");
     fs::write(&api, text).unwrap();
     let request = dir.path().join("shop/orders");
     let before = fs::read_dir(&request).map_or(0, Iterator::count);
@@ -230,4 +230,184 @@ fn without_a_specification_it_says_how_to_name_one() {
     let output = butter(dir.path(), &["spec", "untested", "shop"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(err(&output).contains("--spec"), "{}", err(&output));
+}
+
+/// A server that describes itself, as its version says, with orders at the
+/// path given. Both can be changed.
+fn described(version: &str) -> (String, std::sync::Arc<std::sync::Mutex<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let text = std::sync::Arc::new(std::sync::Mutex::new(description(version, "/orders")));
+    let served = text.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut asked = [0; 4096];
+            let n = stream.read(&mut asked).unwrap_or(0);
+            let asked = String::from_utf8_lossy(&asked[..n]).into_owned();
+            let (status, body) = if asked.starts_with("GET /openapi.json ") {
+                ("200 OK", served.lock().unwrap().clone())
+            } else if asked.starts_with("GET /orders ") {
+                ("200 OK", r#"[{"id": 7}]"#.to_owned())
+            } else {
+                ("404 Not Found", "{}".to_owned())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (host, text)
+}
+
+/// `id` is a whole number in version 1 and text after it.
+fn description(version: &str, path: &str) -> String {
+    let id = if version == "1" { "integer" } else { "string" };
+    serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Shop", "version": version},
+        "paths": {path: {"get": {
+            "summary": "List Orders",
+            "operationId": format!("list{path}"),
+            "responses": {"200": {
+                "description": "Orders",
+                "content": {"application/json": {"schema": {
+                    "type": "array",
+                    "items": {"type": "object", "properties": {"id": {"type": id}}},
+                }}},
+            }},
+        }}},
+    })
+    .to_string()
+}
+
+#[test]
+fn a_specification_from_an_address_is_kept_for_each_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let (local, text) = described("1");
+    let url = format!("{local}/openapi.json");
+    let output = butter(dir.path(), &["import", &url, "--into", "shop"]);
+    assert!(output.status.success(), "{}{}", out(&output), err(&output));
+    let shown = out(&output);
+    assert!(
+        shown.contains("Specification: {{baseUrl}}/openapi.json"),
+        "{shown}"
+    );
+    let env = environment(dir.path());
+    let settings = fs::read_to_string(dir.path().join("shop/collection.butter")).unwrap();
+    assert!(
+        settings.contains(&format!("specification_environment = \"{env}\"")),
+        "{settings}"
+    );
+
+    // Another environment, whose server is ahead.
+    let (staging, _) = described("2");
+    let environments = dir.path().join("shop/environments");
+    let here = fs::read_to_string(environments.join(format!("{env}.butter"))).unwrap();
+    fs::write(
+        environments.join("Staging.butter"),
+        here.replace(&local, &staging),
+    )
+    .unwrap();
+    let fetch = ["spec", "sync", "shop", "--fetch"];
+    let output = butter(dir.path(), &[&fetch[..], &["--env", "staging"]].concat());
+    let shown = out(&output);
+    assert!(output.status.success(), "{shown}{}", err(&output));
+    assert!(
+        shown.contains(&format!(
+            "Fetched Staging's specification  {staging}/openapi.json"
+        )),
+        "{shown}"
+    );
+    // The requests follow the other one.
+    assert!(!shown.contains("requests match"), "{shown}");
+
+    // The same answer fits one and not the other.
+    let checked = |env: &str| butter(dir.path(), &["test", "shop", "--env", env, "--check-spec"]);
+    let output = checked(&env);
+    let shown = out(&output);
+    assert!(output.status.success(), "{shown}{}", err(&output));
+    assert!(
+        shown.contains(&format!(
+            "Compared with {env}'s specification, version 1, fetched just now"
+        )),
+        "{shown}"
+    );
+    let output = checked("Staging");
+    let shown = out(&output);
+    assert_eq!(output.status.code(), Some(1), "{shown}");
+    assert!(
+        shown.contains("Compared with Staging's specification, version 2"),
+        "{shown}"
+    );
+
+    // It changed, and so does the request.
+    let output = butter(dir.path(), &fetch);
+    let shown = out(&output);
+    assert!(shown.contains("specification: nothing changed"), "{shown}");
+    assert!(shown.contains("The requests match"), "{shown}");
+    *text.lock().unwrap() = description("3", "/v2/orders");
+    let changes = butter(dir.path(), &["spec", "changes", "shop"]);
+    assert!(changes.status.success(), "{}", out(&changes));
+    let output = butter(dir.path(), &fetch);
+    let shown = out(&output);
+    assert!(output.status.success(), "{shown}{}", err(&output));
+    assert!(shown.contains("{{baseUrl}}/openapi.json"), "{shown}");
+    assert!(shown.contains("1 updated"), "{shown}");
+}
+
+#[test]
+fn what_cannot_be_fetched_says_why() {
+    let dir = shop();
+    let output = butter(dir.path(), &["spec", "sync", "shop", "--fetch"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        err(&output).contains("nothing to fetch"),
+        "{}",
+        err(&output)
+    );
+
+    let (host, _) = described("1");
+    let url = format!("{host}/openapi.json");
+    let output = butter(dir.path(), &["import", &url, "--into", "api"]);
+    assert!(output.status.success(), "{}", err(&output));
+    let settings = dir.path().join("api/collection.butter");
+    let before = fs::read_to_string(&settings).unwrap();
+    fs::write(&settings, before.replace("/openapi.json", "/gone.json")).unwrap();
+    let output = butter(dir.path(), &["spec", "sync", "api", "--fetch"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        err(&output).contains("/gone.json answered 404 Not Found"),
+        "{}",
+        err(&output)
+    );
+    let output = butter(
+        dir.path(),
+        &["spec", "sync", "api", "--fetch", "--env", "Nowhere"],
+    );
+    assert!(
+        err(&output).contains("no environment `Nowhere`"),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
+fn an_environment_that_asks_first_is_not_fetched_from_unasked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _) = described("1");
+    let url = format!("{host}/openapi.json");
+    let output = butter(dir.path(), &["import", &url, "--into", "shop"]);
+    assert!(output.status.success(), "{}", err(&output));
+    let env = environment(dir.path());
+    let root = dir.path().join("shop");
+    let mut local = butter_core::local::LocalSettings::load(&root).unwrap();
+    local.set_confirms(&env, true);
+    local.save(&root).unwrap();
+    let output = butter(dir.path(), &["spec", "sync", "shop", "--fetch"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(err(&output).contains("pass --yes"), "{}", err(&output));
+    let output = butter(dir.path(), &["spec", "sync", "shop", "--fetch", "--yes"]);
+    assert!(output.status.success(), "{}", err(&output));
 }

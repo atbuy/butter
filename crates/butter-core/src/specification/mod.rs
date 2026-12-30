@@ -6,10 +6,12 @@
 //! collection, so it is the same for everyone. In collections of other files
 //! [`sync::FILE`] has it: other programs rewrite their settings files, and
 //! leave out what they don't know. A description kept elsewhere on this
-//! computer is in `.butter/local.json`.
+//! computer is in `.butter/local.json`. It can also be an address, whose
+//! copies are kept in the collection (see [`address`]).
 //!
 //! Only files on this computer are read, and nothing they refer to.
 
+pub mod address;
 mod schema;
 pub mod sync;
 
@@ -23,6 +25,7 @@ use regex::Regex;
 use toml_edit::{DocumentMut, Item, value};
 
 pub use crate::import::openapi::outline::{Answer, Content, Field, Outline};
+pub use address::Address;
 pub use schema::Problem;
 use schema::{At, Checker, Rules, grouped};
 
@@ -38,6 +41,8 @@ use crate::model::{Defaults, KeyValue, Method, Request};
 
 /// The key in `collection.butter` and `folder.butter`.
 const KEY: &str = "specification";
+/// The key beside it, for an address: the environment the requests follow.
+const KEY_ENVIRONMENT: &str = "specification_environment";
 /// The largest description read, in bytes.
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 
@@ -736,11 +741,8 @@ pub fn remember(collection: &Collection, dir: &Path, file: &Path) -> Result<Reme
     let before = local.clone();
     local.set_specification(dir, None);
     let remembered = if let Some(path) = relative {
-        if collection.format == Format::Butter {
-            write_key(collection, dir, &path)?;
-        } else {
-            sync::set_link(&root, dir, &path)?;
-        }
+        address::remove_copies(collection, dir);
+        write_link(collection, dir, &path, None)?;
         Remembered::InCollection(path)
     } else {
         local.set_specification(dir, Some(&file.to_string_lossy()));
@@ -755,13 +757,14 @@ pub fn remember(collection: &Collection, dir: &Path, file: &Path) -> Result<Reme
 }
 
 /// Forgets the specification named for `dir`. Its file, the requests and
-/// what was noted at the last sync stay.
+/// what was noted at the last sync stay; the copies of an address go.
 ///
 /// # Errors
 ///
 /// Returns why it couldn't be written down.
 pub fn forget(collection: &Collection, dir: &Path) -> Result<(), String> {
     let root = &collection.root;
+    address::remove_copies(collection, dir);
     let mut local = LocalSettings::load(root)?;
     if local.specification(dir).is_some() {
         local.set_specification(dir, None);
@@ -772,21 +775,7 @@ pub fn forget(collection: &Collection, dir: &Path) -> Result<(), String> {
     if collection.format != Format::Butter {
         return sync::remove_link(root, dir);
     }
-    let file = settings_path(collection, dir);
-    let shown = file.display();
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(format!("can't read {shown}: {err}")),
-    };
-    let mut doc: DocumentMut = text
-        .parse()
-        .map_err(|_| format!("{shown} isn't valid TOML"))?;
-    if doc.remove(KEY).is_none() {
-        return Ok(());
-    }
-    crate::collection::request_file::write_atomically(&file, &doc.to_string())
-        .map_err(|err| format!("can't write {shown}: {err}"))
+    write_keys(collection, dir, &[(KEY, None), (KEY_ENVIRONMENT, None)])
 }
 
 /// `file` from `root`, with `/` between its parts: `../openapi.yaml`.
@@ -813,7 +802,31 @@ fn settings_path(collection: &Collection, dir: &Path) -> PathBuf {
     collection.root.join(dir).join(name)
 }
 
-fn write_key(collection: &Collection, dir: &Path, path: &str) -> Result<(), String> {
+/// Writes down which description `dir` has, and for an address which
+/// environment's the requests follow.
+fn write_link(
+    collection: &Collection,
+    dir: &Path,
+    to: &str,
+    environment: Option<&str>,
+) -> Result<(), String> {
+    if collection.format == Format::Butter {
+        write_keys(
+            collection,
+            dir,
+            &[(KEY, Some(to)), (KEY_ENVIRONMENT, environment)],
+        )
+    } else {
+        sync::set_link(&collection.root, dir, to, environment)
+    }
+}
+
+/// Sets these keys of a settings file, or takes out those without a value.
+fn write_keys(
+    collection: &Collection,
+    dir: &Path,
+    keys: &[(&str, Option<&str>)],
+) -> Result<(), String> {
     let file = settings_path(collection, dir);
     let shown = file.display();
     let text = match fs::read_to_string(&file) {
@@ -825,16 +838,31 @@ fn write_key(collection: &Collection, dir: &Path, path: &str) -> Result<(), Stri
     let mut doc: DocumentMut = text
         .parse()
         .map_err(|_| format!("{shown} isn't valid TOML"))?;
-    if doc.get(KEY).and_then(Item::as_str) == Some(path) {
+    let mut changed = false;
+    let mut added = false;
+    for (key, to) in keys {
+        if doc.get(key).and_then(Item::as_str) == *to && doc.contains_key(key) == to.is_some() {
+            continue;
+        }
+        changed = true;
+        match (doc.get_mut(key), to) {
+            (_, None) => {
+                doc.remove(key);
+            }
+            (Some(item), Some(to)) => *item = value(*to),
+            (None, Some(to)) => {
+                doc.insert(key, value(*to));
+                added = true;
+            }
+        }
+    }
+    if !changed {
         return Ok(());
     }
-    if let Some(item) = doc.get_mut(KEY) {
-        *item = value(path);
-    } else {
-        doc.insert(KEY, value(path));
+    if added {
         // Beside the name, not after everything else.
         let place = |key: &str| {
-            ["format", "name", "order", KEY]
+            ["format", "name", "order", KEY, KEY_ENVIRONMENT]
                 .iter()
                 .position(|k| *k == key)
         };
@@ -861,7 +889,7 @@ fn named(
         return Ok(Some(path.to_owned()));
     }
     let path = if collection.format == Format::Butter {
-        in_settings(collection, dir)
+        in_settings(collection, dir, KEY)
     } else {
         sync::link(&collection.root, dir)?
     };
@@ -870,13 +898,13 @@ fn named(
         .filter(|path| !path.is_empty()))
 }
 
-fn in_settings(collection: &Collection, dir: &Path) -> Option<String> {
+fn in_settings(collection: &Collection, dir: &Path, key: &str) -> Option<String> {
     let text = fs::read_to_string(settings_path(collection, dir)).ok()?;
-    if !text.contains(KEY) {
+    if !text.contains(key) {
         return None;
     }
     let doc: DocumentMut = text.parse().ok()?;
-    Some(doc.get(KEY)?.as_str()?.to_owned())
+    Some(doc.get(key)?.as_str()?.to_owned())
 }
 
 /// The collection's folders, itself first as an empty path.
@@ -894,16 +922,81 @@ fn dirs(collection: &Collection) -> Vec<PathBuf> {
     dirs
 }
 
-/// The files a collection names, each with the folder it is for.
-pub fn files(collection: &Collection) -> Vec<(PathBuf, PathBuf)> {
+/// The environment `dir` says its requests follow.
+fn chosen(collection: &Collection, dir: &Path) -> Option<String> {
+    let name = if collection.format == Format::Butter {
+        in_settings(collection, dir, KEY_ENVIRONMENT)
+    } else {
+        sync::environment(&collection.root, dir)
+    };
+    name.filter(|name| !name.trim().is_empty())
+}
+
+/// Where a description comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// This file, which may not be there.
+    File(PathBuf),
+    Address(Address),
+}
+
+impl Link {
+    /// The file read for requests sent with `environment`: the copy, for an
+    /// address.
+    pub fn file(&self, environment: Option<&str>) -> PathBuf {
+        match self {
+            Link::File(file) => file.clone(),
+            Link::Address(address) => address.file(environment),
+        }
+    }
+
+    fn of(collection: &Collection, dir: &Path, written: &str) -> Self {
+        if address::is_address(written) {
+            Link::Address(Address::new(collection, dir, written))
+        } else {
+            Link::File(tidy(&collection.root.join(written)))
+        }
+    }
+
+    fn read(&self, environment: Option<&str>) -> Result<Specification, String> {
+        let file = self.file(environment);
+        match self {
+            Link::Address(address) if !file.is_file() => Err(format!(
+                "the specification at {} wasn't fetched yet: use `butter spec sync --fetch`, or Sync in the app",
+                address.text
+            )),
+            _ => Specification::read(&file),
+        }
+    }
+}
+
+/// Where the description named for `dir` itself comes from.
+pub fn link(collection: &Collection, dir: &Path) -> Option<Link> {
+    let local = LocalSettings::load(&collection.root).unwrap_or_default();
+    let written = named(collection, &local, dir).ok()??;
+    Some(Link::of(collection, dir, &written))
+}
+
+/// Where the descriptions a collection names come from, each with the
+/// folder it is for.
+pub fn links(collection: &Collection) -> Vec<(PathBuf, Link)> {
     let local = LocalSettings::load(&collection.root).unwrap_or_default();
     dirs(collection)
         .into_iter()
         .filter_map(|dir| {
-            let path = named(collection, &local, &dir).ok()??;
-            let file = tidy(&collection.root.join(path));
-            Some((dir, file))
+            let written = named(collection, &local, &dir).ok()??;
+            let link = Link::of(collection, &dir, &written);
+            Some((dir, link))
         })
+        .collect()
+}
+
+/// The files a collection's requests follow, each with the folder it is
+/// for: for an address, the copy of it.
+pub fn files(collection: &Collection) -> Vec<(PathBuf, PathBuf)> {
+    links(collection)
+        .into_iter()
+        .map(|(dir, link)| (dir, link.file(None)))
         .collect()
 }
 
@@ -917,8 +1010,17 @@ pub struct Specifications {
 }
 
 impl Specifications {
-    /// Those the collection names.
+    /// Those the collection names, as its requests follow them.
     pub fn of(collection: &Collection) -> Self {
+        Self::of_environment(collection, None)
+    }
+
+    /// Those that say what `environment` answers: its own where it has one,
+    /// else the one the requests follow.
+    pub fn of_environment(collection: &Collection, environment: Option<&str>) -> Self {
+        let environment = environment
+            .and_then(|name| collection.environment(name))
+            .map(|e| e.name.as_str());
         let local = LocalSettings::load(&collection.root).unwrap_or_default();
         let mut dirs = dirs(collection);
         dirs.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
@@ -929,13 +1031,7 @@ impl Specifications {
                     Ok(path) => path?,
                     Err(why) => return Some((dir, Err(why))),
                 };
-                let read = if path.contains("://") {
-                    Err(format!(
-                        "the specification is an address, {path}, which Butter doesn't fetch: save it as a file"
-                    ))
-                } else {
-                    Specification::read(&tidy(&collection.root.join(&path)))
-                };
+                let read = Link::of(collection, &dir, &path).read(environment);
                 Some((dir, read))
             })
             .collect();

@@ -500,12 +500,12 @@ butter run @shop-api/orders --env local
 Import an OpenAPI file, cURL commands, a HAR file or another collection.
 
 ```sh
-butter import [OPTIONS] <FILE>...
+butter import [OPTIONS] <FILE|URL>...
 ```
 
-### `import <FILE>...`
+### `import <FILE|URL>...`
 
-The files to import, or - for standard input: cURL commands, a HAR file, a collection file with its environment files, a workspace export, or an OpenAPI or Swagger description.
+The files to import, or - for standard input: cURL commands, a HAR file, a collection file with its environment files, a workspace export, or an OpenAPI or Swagger description, which can also be the address of one.
 
 ### `import --into <DIR>`
 
@@ -556,10 +556,10 @@ Output format. Short form: `-o`. The default is `pretty`.
 butter import shop.json dev.json prod.json
 butter import workspace.yaml --into apis/shop --format bru
 butter import openapi.yaml --into apis/shop
+butter import http://localhost:8000/openapi.json --into @shop-api
 butter import session.har --type fetch --host api.shop.test
 butter import session.har --into shop/recorded --dry-run
 wl-paste | butter import - --into my-api
-curl -fsS localhost:8000/openapi.json | butter import - --into @shop-api
 butter import calls.sh --into my-api --report import-report.txt
 ```
 
@@ -567,13 +567,13 @@ butter import calls.sh --into my-api --report import-report.txt
 
 Each file is recognized by what it holds.
 
-| Name              | Meaning                                                                                                                                                                                                                                                                                                                   |
-|-------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| cURL commands     | one or more, as copied from a browser or written for bash, Windows' cmd or PowerShell; each URL becomes a request. Shell variables become `{{process.env.NAME}}`.                                                                                                                                                         |
-| HAR files         | one request per entry, in a folder per host when there are several. Responses and timings aren't imported, and requests repeated with the same method, URL and body are imported once.                                                                                                                                    |
-| Collection files  | format 2.0 and 2.1, with folders, auth, variables and scripts at every level. Give their environment files after them to import those too.                                                                                                                                                                                |
-| Workspace exports | version 4 (JSON or YAML) and 5 (YAML): folders, requests, the base environment as the collection's variables, and the other environments.                                                                                                                                                                                 |
-| API descriptions  | OpenAPI 3.0 and 3.1, Swagger 2.0: a request per operation, in a folder per tag, with examples or bodies made from the schemas. Each server becomes an environment with its baseUrl, and the security schemes the collection's auth, with credentials as secrets to fill in. Only references inside the file are followed. |
+| Name              | Meaning                                                                                                                                                                                                                                                                                                                                                                                         |
+|-------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| cURL commands     | one or more, as copied from a browser or written for bash, Windows' cmd or PowerShell; each URL becomes a request. Shell variables become `{{process.env.NAME}}`.                                                                                                                                                                                                                               |
+| HAR files         | one request per entry, in a folder per host when there are several. Responses and timings aren't imported, and requests repeated with the same method, URL and body are imported once.                                                                                                                                                                                                          |
+| Collection files  | format 2.0 and 2.1, with folders, auth, variables and scripts at every level. Give their environment files after them to import those too.                                                                                                                                                                                                                                                      |
+| Workspace exports | version 4 (JSON or YAML) and 5 (YAML): folders, requests, the base environment as the collection's variables, and the other environments.                                                                                                                                                                                                                                                       |
+| API descriptions  | OpenAPI 3.0 and 3.1, Swagger 2.0: a request per operation, in a folder per tag, with examples or bodies made from the schemas. Each server becomes an environment with its baseUrl, and the security schemes the collection's auth, with credentials as secrets to fill in. Only references inside the file are followed. One fetched from an address keeps it, for `butter spec sync --fetch`. |
 
 ### `import`: where it goes
 
@@ -863,12 +863,18 @@ butter spec show shop-api/orders/create-order.butter
 butter spec show shop-api --operation "POST /orders"
 butter spec changes shop-api
 butter spec sync shop-api
+butter spec sync shop-api --fetch
+butter spec sync shop-api --fetch --env Staging
 butter test shop-api --check-spec
 ```
 
 ### `spec`: which specification
 
-The file an OpenAPI or Swagger import came from. It is the `specification` line of collection.butter, or of a folder.butter for the requests inside: a path relative to the collection. Collections of `.bru` or OpenCollection files have it in spec-sync.json. When the file is outside the repository, it is remembered on this machine only. `--spec` gives another one. Nothing is ever fetched.
+The file an OpenAPI or Swagger import came from. It is the `specification` line of collection.butter, or of a folder.butter for the requests inside: a path relative to the collection. Collections of `.bru` or OpenCollection files have it in spec-sync.json. When the file is outside the repository, it is remembered on this machine only. `--spec` gives another one.
+
+### `spec`: a specification from an address
+
+The line can be an address too, such as `{{baseUrl}}/openapi.json`. sync `--fetch` gets it and keeps a copy in the collection, to commit; everything else uses the copy, so nothing but `--fetch` needs a connection. When the address has variables, each environment has a copy of its own: `--check-spec` compares a response with the one of the environment it came from. The requests follow one of them, named by the `specification_environment` line. Only the address is asked for: the collection's headers and auth aren't sent.
 
 ### `spec`: what counts as tested
 
@@ -971,6 +977,18 @@ The collection, or a folder with a specification of its own; `@name` works too. 
 ### `spec sync --spec <FILE>`
 
 Use this specification rather than the collection's.
+
+### `spec sync --fetch`
+
+First fetch the specification from its address.
+
+### `spec sync --env <NAME>`
+
+With `--fetch`: fetch it with this environment. The requests only change when it is the one they follow. Short form: `-e`.
+
+### `spec sync --yes`
+
+With `--fetch`: don't ask, even with an environment that asks first.
 
 ## butter mcp
 

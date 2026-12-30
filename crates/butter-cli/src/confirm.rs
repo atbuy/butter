@@ -2,19 +2,20 @@
 //! app's "Confirm before sending", kept for each machine.
 
 use std::io::{BufRead, IsTerminal as _, Write};
+use std::path::Path;
 
 use butter_core::collection::{Folder, RequestEntry};
 use butter_core::local::LocalSettings;
 use butter_core::model::Method;
 use butter_core::protect::Protection;
 use butter_core::secrets::MemoryStore;
-use butter_core::vars::Variables;
+use butter_core::vars::{Resolved, Variables};
 
 use crate::SendArgs;
 use crate::run::Plan;
 
 /// What a secret in the URL is shown as.
-const MASK: &str = "••••••";
+pub const MASK: &str = "••••••";
 
 /// Whether someone can be asked: questions go to standard error, as standard
 /// output may be piped.
@@ -122,6 +123,30 @@ pub fn before_sending(
         Ok(())
     } else {
         Err("nothing was sent".to_owned())
+    }
+}
+
+/// Asks before the API description is fetched with an environment that
+/// wants to be asked.
+///
+/// # Errors
+///
+/// The answer was no, or no one can be asked: nothing may be fetched.
+pub fn before_fetching(root: &Path, name: &str, url: &Resolved, yes: bool) -> Result<(), String> {
+    if yes || LocalSettings::load(root).is_ok_and(|local| !local.confirms(name)) {
+        return Ok(());
+    }
+    let name = printable(name);
+    if !at_terminal() {
+        return Err(format!(
+            "the environment `{name}` asks before sending, and there is no terminal to ask in: pass --yes to fetch anyway"
+        ));
+    }
+    let url = printable(&url.masked(MASK));
+    if ask(&format!("Fetch {url} with the environment `{name}`?")) {
+        Ok(())
+    } else {
+        Err("nothing was fetched".to_owned())
     }
 }
 

@@ -51,10 +51,10 @@ Butter remembers which file an API description was, to [compare responses with i
 `@name` stands for a collection's folder, so you can import into it from anywhere. This imports the description a server publishes into the collection called Shop API:
 
 ```sh
-curl -fsS localhost:8000/openapi.json | butter import - --into @shop-api
+butter import http://localhost:8000/openapi.json --into @shop-api
 ```
 
-Butter can't remember a piped description for [comparing responses](specification.md), so save it to a file and import that if you want it.
+Butter remembers the address, to [fetch it again](specification.md#from-an-address) when you ask.
 
 Butter knows the names of the collections you have opened in the app, and of those you made or imported into from the command line with `new`, `import` or `convert --into`. `butter list` shows them with their paths.
 

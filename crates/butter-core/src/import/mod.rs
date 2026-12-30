@@ -216,6 +216,9 @@ pub struct Options {
     pub hosts: Vec<String>,
     /// HAR: only requests of these kinds. Empty takes every kind.
     pub kinds: Vec<har::Kind>,
+    /// Descriptions: the address it was fetched from, which the servers it
+    /// names are relative to.
+    pub address: Option<String>,
 }
 
 /// Why nothing could be imported.
@@ -289,7 +292,7 @@ pub fn read(text: &str, options: &Options) -> Result<Import, ImportError> {
         Some(source @ Source::OpenApi { .. }) => {
             let value = structured::parse(text.trim_start_matches('\u{feff}'))
                 .map_err(|message| ImportError::Invalid { source, message })?;
-            openapi::read(&value, source)
+            openapi::read_from(&value, source, options.address.as_deref())
         }
         Some(Source::Several) | None => Err(ImportError::NotRecognized),
     }

@@ -72,6 +72,8 @@ pub struct Reporter {
     round: Option<usize>,
     /// The requests that didn't pass, for the list at the end.
     failures: Vec<String>,
+    /// Which specifications responses are compared with, to say at the start.
+    compared_with: Vec<String>,
 }
 
 impl Reporter {
@@ -94,6 +96,7 @@ impl Reporter {
             rounds: Vec::new(),
             round: None,
             failures: Vec::new(),
+            compared_with: Vec::new(),
         }
     }
 
@@ -105,6 +108,11 @@ impl Reporter {
         reporter.json = json;
         reporter.only_failures = only_failures;
         reporter
+    }
+
+    /// Lines for [`Reporter::start`] to add under the title.
+    pub fn compared_with(&mut self, lines: Vec<String>) {
+        self.compared_with = lines;
     }
 
     fn pretty(&self) -> bool {
@@ -141,6 +149,9 @@ impl Reporter {
             let _ = write!(count, " {DIM}· {} rounds{DIM:#}", self.rounds.len());
         }
         println!("{TITLE}{collection}{TITLE:#} {DIM}·{DIM:#} {environment}{count}");
+        for line in &self.compared_with {
+            println!("{DIM}{line}{DIM:#}");
+        }
         println!();
     }
 

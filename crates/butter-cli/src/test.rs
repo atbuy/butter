@@ -16,6 +16,7 @@ use butter_core::vars::mask_secrets;
 use crate::confirm;
 use crate::report::{self, Reporter};
 use crate::run::{self, Plan, Ran, RanResult, Summary};
+use crate::spec;
 use crate::{Outcome, ReportFormat, ReporterArg, TestArgs};
 
 /// What hidden secrets are shown as.
@@ -166,6 +167,7 @@ pub async fn test(args: TestArgs) -> Outcome {
     let pretty = reporters.iter().any(|r| r.format == ReportFormat::Pretty);
     let wants = |format| reporters.iter().any(|r: &ReporterArg| r.format == format);
     let mut reporter = Reporter::for_test(pretty, args.quiet, wants(ReportFormat::Json));
+    reporter.compared_with(spec::compared_with(&args.send, &plan));
     reporter.start(
         &collection.name,
         plan.environment().map(|e| e.name.as_str()),

@@ -244,6 +244,9 @@ struct Synced {
     /// collection's own files have no place for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     specification: Option<String>,
+    /// The environment the requests follow, when that is an address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    environment: Option<String>,
     /// By name, such as `GET /orders/{id}`.
     #[serde(default)]
     operations: BTreeMap<String, Values>,
@@ -285,17 +288,39 @@ pub(super) fn link(root: &Path, dir: &Path) -> Result<Option<String>, String> {
     Ok(read.and_then(|synced| synced.specification))
 }
 
+/// The environment whose description the requests in `dir` follow.
+pub(super) fn environment(root: &Path, dir: &Path) -> Option<String> {
+    Synced::read(&root.join(dir).join(FILE)).ok()??.environment
+}
+
 /// Names the description in [`FILE`] in `dir`.
-pub(super) fn set_link(root: &Path, dir: &Path, to: &str) -> Result<(), String> {
-    let path = root.join(dir).join(FILE);
-    let before = Synced::read(&path)?;
+pub(super) fn set_link(
+    root: &Path,
+    dir: &Path,
+    to: &str,
+    environment: Option<&str>,
+) -> Result<(), String> {
+    edit(&root.join(dir).join(FILE), |synced| {
+        synced.specification = Some(to.to_owned());
+        synced.environment = environment.map(str::to_owned);
+    })
+}
+
+pub(super) fn set_environment(root: &Path, dir: &Path, name: &str) -> Result<(), String> {
+    edit(&root.join(dir).join(FILE), |synced| {
+        synced.environment = Some(name.to_owned());
+    })
+}
+
+fn edit(path: &Path, change: impl FnOnce(&mut Synced)) -> Result<(), String> {
+    let before = Synced::read(path)?;
     let mut synced = before.clone().unwrap_or_default();
     synced.format = FORMAT;
-    synced.specification = Some(to.to_owned());
+    change(&mut synced);
     if before.as_ref() == Some(&synced) {
         return Ok(());
     }
-    synced.write(&path)
+    synced.write(path)
 }
 
 /// Leaves out which description it is; what was noted of it stays.
@@ -304,6 +329,7 @@ pub(super) fn remove_link(root: &Path, dir: &Path) -> Result<(), String> {
     match Synced::read(&path)? {
         Some(mut synced) if synced.specification.is_some() => {
             synced.specification = None;
+            synced.environment = None;
             if synced.operations.is_empty() {
                 fs::remove_file(&path)
                     .map_err(|err| format!("can't delete {}: {err}", path.display()))
@@ -458,12 +484,8 @@ impl Changes {
         specification: &Specification,
         operations: &[(Operation<'_>, &Request)],
     ) {
-        let before: HashMap<String, (&String, &Values)> = self
-            .synced
-            .operations
-            .iter()
-            .map(|(name, values)| (key_of(name), (name, values)))
-            .collect();
+        let known = self.synced.operations.iter();
+        let before: HashMap<String, (&String, &Values)> = known.map(|n| (key_of(n.0), n)).collect();
         let now: HashSet<String> = self.now.iter().map(|(name, _)| key_of(name)).collect();
         // Those that were synced and are no longer described, by key.
         let gone = |entry: &RequestEntry| {
@@ -505,17 +527,29 @@ impl Changes {
                         .find(|e| key_of_request(&e.request) == key_of(old))?;
                     Some((*entry, old.clone(), Some(old_values)))
                 });
+                // Or its id changed too, as frameworks make it from the path.
                 let same_name = || {
-                    let mut alike = unmatched.iter().filter(|e| {
-                        self.first
-                            && e.request.name == request.name
-                            && e.request.method == request.method
-                            && e.request.url.starts_with("{{baseUrl}}")
+                    let same = |other: &Request| {
+                        other.name == request.name && other.method == request.method
+                    };
+                    // Only when it can't be another new one.
+                    let new = operations.iter().filter(|(o, r)| {
+                        same(r)
+                            && !requests.contains_key(&o.name())
+                            && !before.contains_key(&key_of(&o.name()))
                     });
-                    let entry = alike.next().filter(|_| alike.next().is_none())?;
-                    let method = operation.method;
-                    let old = format!("{method} {}", braces(address(&entry.request.url)));
-                    Some((*entry, old, None))
+                    if new.count() > 1 {
+                        return None;
+                    }
+                    let entry = only(unmatched.iter().filter(|e| {
+                        (self.first || gone(e))
+                            && same(&e.request)
+                            && e.request.url.starts_with("{{baseUrl}}")
+                    }))?;
+                    Some(match before.get(&key_of_request(&entry.request)) {
+                        Some((old, values)) => (*entry, (*old).clone(), Some(*values)),
+                        None => (*entry, name_of(&entry.request), None),
+                    })
                 };
                 if let Some((found, old, values)) = same_id.or_else(same_name) {
                     moved.insert(key_of(&old));
@@ -820,6 +854,17 @@ pub(super) fn seed(root: &Path, dir: &Path, file: &Path) -> Result<(), String> {
     }
     let path = root.join(dir).join(FILE);
     synced.write(&path)
+}
+
+/// The one there is, if there is just one.
+fn only<T>(mut all: impl Iterator<Item = T>) -> Option<T> {
+    all.next().filter(|_| all.next().is_none())
+}
+
+/// The operation a request looks to be for: `GET /orders/{id}`.
+fn name_of(request: &Request) -> String {
+    let method = request.method.map_or("GET", |m| m.as_str());
+    format!("{method} {}", braces(address(&request.url)))
 }
 
 /// `{{baseUrl}}/orders/:id` as a description writes it: `/orders/{id}`.

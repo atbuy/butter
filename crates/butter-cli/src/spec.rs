@@ -8,26 +8,46 @@ use butter_core::collection::{Collection, RequestEntry};
 use butter_core::specification::{Missing, Operation, Specification, Specifications};
 use serde_json::json;
 
+use crate::fetch;
 use crate::import::plural;
 use crate::report::usage_error;
+use crate::run::Plan;
 use crate::style::{self, BOLD, DIM, FAIL, PASS, WARN};
 use crate::{Format, Outcome, SendArgs, ShowArgs, UntestedArgs};
 
 pub const NONE: &str = "the collection doesn't say which specification it comes from: import it again, add a `specification` line to its settings file, or give the file with --spec";
 
 /// What `--check-spec` and `--spec` ask for.
-pub fn wanted(args: &SendArgs, collection: &Collection) -> Result<Option<Specifications>, String> {
+/// Each environment's responses are compared with its own.
+pub fn wanted(
+    args: &SendArgs,
+    collection: &Collection,
+    environment: Option<&str>,
+) -> Result<Option<Specifications>, String> {
     if !args.check_spec && args.spec.is_none() {
         return Ok(None);
     }
-    specifications(collection, args.spec.as_deref()).map(Some)
+    specifications(collection, args.spec.as_deref(), environment).map(Some)
+}
+
+/// Which copies those are, for specifications that come from an address.
+pub fn compared_with(args: &SendArgs, plan: &Plan) -> Vec<String> {
+    if !args.check_spec || args.spec.is_some() {
+        return Vec::new();
+    }
+    let environment = plan.environment().map(|e| e.name.as_str());
+    fetch::compared_with(&plan.collection, environment)
 }
 
 /// The specification given, or those the collection names.
-fn specifications(collection: &Collection, given: Option<&Path>) -> Result<Specifications, String> {
+fn specifications(
+    collection: &Collection,
+    given: Option<&Path>,
+    environment: Option<&str>,
+) -> Result<Specifications, String> {
     let specifications = match given {
         Some(file) => Specifications::one(Specification::read(file)?),
-        None => Specifications::of(collection),
+        None => Specifications::of_environment(collection, environment),
     };
     if let Some(problem) = specifications.problems().next() {
         return Err(problem.to_owned());
@@ -49,7 +69,7 @@ fn open(path: &Path, spec: Option<&Path>) -> Result<(Collection, PathBuf, Specif
         .strip_prefix(&root)
         .unwrap_or(Path::new(""))
         .to_path_buf();
-    let specifications = specifications(&collection, spec)?;
+    let specifications = specifications(&collection, spec, None)?;
     Ok((collection, start, specifications))
 }
 
@@ -150,10 +170,14 @@ fn shown(args: &ShowArgs) -> Result<(), String> {
         return Ok(());
     }
     let here: Vec<&RequestEntry> = requests.iter().map(|(_, entry)| *entry).collect();
-    for (_, specification) in specifications.all() {
+    for (dir, specification) in specifications.all() {
+        let file = specification.file();
+        let name = match &args.spec {
+            Some(_) => file.display().to_string(),
+            None => fetch::named(&collection, dir, file),
+        };
         println!(
-            "{BOLD}{}{BOLD:#}  {DIM}{}{DIM:#}",
-            specification.file().display(),
+            "{BOLD}{name}{BOLD:#}  {DIM}{}{DIM:#}",
             specification.source()
         );
         let operations = specification.operations();

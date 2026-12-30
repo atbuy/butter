@@ -10,6 +10,7 @@ use butter_core::specification::sync::{Change, Changes, Difference, Entry, Kind,
 use butter_core::specification::{Specification, Specifications};
 use serde_json::{Value, json};
 
+use crate::fetch;
 use crate::report::usage_error;
 use crate::spec::{NONE, operation, slashes, widest};
 use crate::style::{BOLD, DIM, PASS, TITLE, WARN};
@@ -21,28 +22,38 @@ const MAX_VALUE: usize = 48;
 /// A specification and how its requests differ from it.
 struct Compared {
     file: PathBuf,
+    /// The address it comes from, or the file.
+    name: String,
     changes: Changes,
 }
 
-fn compare(path: &Path, spec: Option<&Path>) -> Result<(Collection, Vec<Compared>), String> {
+/// The collection `path` is in, and which folder of it that is.
+fn folder(path: &Path) -> Result<(Collection, PathBuf), String> {
     let target =
         fs::canonicalize(path).map_err(|_| format!("`{}` does not exist", path.display()))?;
     let root = Collection::find_root(&target)
         .ok_or_else(|| format!("`{}` is not inside a collection", path.display()))?;
     let collection = Collection::open(&root).map_err(|err| err.to_string())?;
     let start = target.strip_prefix(&root).unwrap_or(Path::new(""));
+    let start = start.to_path_buf();
     if !target.is_dir() {
         return Err(format!(
             "`{}` is a request: give the collection or a folder",
             path.display()
         ));
     }
+    Ok((collection, start))
+}
+
+fn compare(path: &Path, spec: Option<&Path>) -> Result<(Collection, Vec<Compared>), String> {
+    let (collection, start) = folder(path)?;
+    let root = &collection.root;
     let all = homes(&collection);
     let homes: Vec<(PathBuf, PathBuf)> = match spec {
-        Some(file) => vec![(start.to_path_buf(), file.to_path_buf())],
+        Some(file) => vec![(start.clone(), file.to_path_buf())],
         None => all
             .iter()
-            .filter(|(dir, _)| dir.starts_with(start))
+            .filter(|(dir, _)| dir.starts_with(&start))
             .cloned()
             .collect(),
     };
@@ -64,7 +75,15 @@ fn compare(path: &Path, spec: Option<&Path>) -> Result<(Collection, Vec<Compared
         .map(|(dir, file)| {
             let specification = Specification::read(&file)?;
             let changes = Changes::of(&collection, &dir, &specification)?;
-            Ok(Compared { file, changes })
+            let name = match spec {
+                Some(_) => file.display().to_string(),
+                None => fetch::named(&collection, &dir, &file),
+            };
+            Ok(Compared {
+                file,
+                name,
+                changes,
+            })
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok((collection, compared))
@@ -90,7 +109,7 @@ pub fn changes(args: &ChangesArgs) -> Outcome {
             if i > 0 {
                 println!();
             }
-            title(&collection, &one.file);
+            title(&collection, &one.name);
             print_changes(&one.changes);
         }
     }
@@ -101,11 +120,10 @@ pub fn changes(args: &ChangesArgs) -> Outcome {
     }
 }
 
-fn title(collection: &Collection, file: &Path) {
+fn title(collection: &Collection, specification: &str) {
     println!(
-        "{TITLE}{}{TITLE:#} {DIM}· {}{DIM:#}",
-        collection.name,
-        file.display()
+        "{TITLE}{}{TITLE:#} {DIM}· {specification}{DIM:#}",
+        collection.name
     );
 }
 
@@ -252,13 +270,42 @@ pub fn sync(args: &SyncArgs) -> Outcome {
     }
 }
 
+/// Fetches the descriptions, and tells whether the requests follow what was
+/// fetched.
+fn fetched(args: &SyncArgs) -> Result<bool, String> {
+    let (collection, start) = folder(&args.path)?;
+    let all = fetch::all(&collection, &start, args.env.as_deref(), args.yes)?;
+    for one in &all {
+        let whose = match &one.environment {
+            Some(name) => format!("{name}'s specification"),
+            None => "the specification".to_owned(),
+        };
+        let news = if one.changed {
+            ""
+        } else {
+            ": nothing changed in it"
+        };
+        println!(
+            "{PASS}✓{PASS:#} Fetched {whose}{news}  {DIM}{}{DIM:#}",
+            one.url
+        );
+    }
+    Ok(all.iter().any(|one| one.followed))
+}
+
 fn synced(args: &SyncArgs) -> Result<(), String> {
+    if args.fetch {
+        if !fetched(args)? {
+            return Ok(());
+        }
+        println!();
+    }
     let (collection, compared) = compare(&args.path, args.spec.as_deref())?;
     for (i, one) in compared.iter().enumerate() {
         if i > 0 {
             println!();
         }
-        title(&collection, &one.file);
+        title(&collection, &one.name);
         let list = &one.changes.list;
         let choices: Vec<_> = list.iter().map(Change::default_choice).collect();
         let done = one.changes.apply(&collection, &choices)?;

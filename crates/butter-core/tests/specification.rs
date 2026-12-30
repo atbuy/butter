@@ -444,7 +444,7 @@ fn what_cannot_be_used_says_why() {
     let (_dir, collection, _) = imported(Format::Butter);
     let file = collection.root.join("collection.butter");
     for (path, why) in [
-        ("https://api.shop.test/openapi.json", "doesn't fetch"),
+        ("https://api.shop.test/openapi.json", "wasn't fetched yet"),
         ("gone.yaml", "can't be read"),
         ("collection.butter", "isn't an API description"),
         (".", "isn't an API description"),
