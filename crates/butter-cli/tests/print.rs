@@ -1,7 +1,9 @@
 //! `butter run --print`: requests as code instead of sent.
 
+mod support;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn shop() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../butter-core/tests/fixtures/collections/shop")
@@ -9,7 +11,7 @@ fn shop() -> PathBuf {
 
 fn butter(args: &[&str]) -> Output {
     // No session bus, so no keyring is reached.
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .args(args)
         .current_dir(shop())
         .env(

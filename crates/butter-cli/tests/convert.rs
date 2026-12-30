@@ -1,8 +1,10 @@
 //! `butter convert`, end to end.
 
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use butter_core::secrets::{FileStore, SecretStore};
 
@@ -10,7 +12,7 @@ fn butter(dir: &Path, args: &[&str]) -> Output {
     // Secrets never reach this computer's keyring: with no session bus to
     // find one, they go to the collection's encrypted file, with a key
     // kept in the test's folder.
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .args(args)
         .args(["--color", "never"])
         .current_dir(dir)

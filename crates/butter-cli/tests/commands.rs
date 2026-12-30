@@ -1,11 +1,13 @@
 //! `butter new`, `butter completions` and `butter man`.
 
-use std::process::{Command, Output};
+mod support;
+
+use std::process::Output;
 
 fn butter(args: &[&str]) -> Output {
     // The user's own list of known collections is left alone.
     let state = tempfile::tempdir().unwrap();
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .args(args)
         .env("XDG_STATE_HOME", state.path())
         .output()
@@ -189,4 +191,24 @@ fn new_makes_an_empty_collection() {
     assert_eq!(output.status.code(), Some(2));
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("already has files in it"), "{error}");
+}
+
+/// Each test starts the command as [`support::command`] does, or it could
+/// reach the keyring of whoever runs it.
+#[test]
+fn no_test_starts_butter_with_a_keyring() {
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    // In two parts, so that this line isn't found.
+    let direct = concat!("Command::new(env!(\"CARGO_BIN", "_EXE_butter\"))");
+    for file in std::fs::read_dir(tests).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !text.contains(direct),
+                "{} starts butter by itself: use support::command()",
+                path.display()
+            );
+        }
+    }
 }

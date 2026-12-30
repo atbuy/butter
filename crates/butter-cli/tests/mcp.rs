@@ -1,6 +1,8 @@
 //! `butter mcp`, end to end: the real binary, spoken to over its pipes as an
 //! agent does.
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
@@ -16,7 +18,7 @@ use serde_json::{Value, json};
 
 /// `butter` with everything it keeps in `home`, and no keyring.
 fn butter(home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_butter"));
+    let mut command = support::command();
     command
         .current_dir(home)
         .env("HOME", home)
@@ -24,7 +26,6 @@ fn butter(home: &Path) -> Command {
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")
         .env_remove("CLICOLOR_FORCE");

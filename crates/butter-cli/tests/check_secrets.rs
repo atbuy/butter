@@ -1,5 +1,7 @@
 //! `butter check-secrets`, end to end.
 
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -13,7 +15,7 @@ use butter_core::secrets::{FileStore, SecretStore};
 /// file, with a key kept in the test's folder. Git reads no settings of the
 /// computer's.
 fn butter(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .args(args)
         .args(["--color", "never"])
         .current_dir(dir)
@@ -148,7 +150,7 @@ fn a_collection_s_files_are_checked_whole() {
     fs::create_dir_all(root.join("scratch")).unwrap();
     fs::write(root.join("scratch/k"), "AKIAIOSFODNN7EXAMPLE\n").unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_butter"))
+    let out = support::command()
         .args(["check-secrets", "--color", "never"])
         .current_dir(&root)
         .env(

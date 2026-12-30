@@ -1,10 +1,12 @@
 //! `@name` in place of a collection's path, end to end.
 
+mod support;
+
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 fn butter(dir: &Path, args: &[&str], stdin: Option<&str>) -> Output {
     butter_from(dir, dir, args, stdin)
@@ -14,7 +16,7 @@ fn butter(dir: &Path, args: &[&str], stdin: Option<&str>) -> Output {
 /// collections included, in `home`.
 fn butter_from(home: &Path, dir: &Path, args: &[&str], stdin: Option<&str>) -> Output {
     // Neither the keyring nor the user's own list of collections is touched.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_butter"))
+    let mut child = support::command()
         .args(args)
         .current_dir(dir)
         .env(
@@ -351,7 +353,7 @@ fn a_list_that_cant_be_saved_is_only_a_warning() {
 #[test]
 fn with_no_state_folder_it_is_only_a_warning() {
     let dir = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_butter"))
+    let out = support::command()
         .args(["new", "shop"])
         .current_dir(dir.path())
         .env(

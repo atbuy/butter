@@ -9,6 +9,9 @@ const { execFile } = require('node:child_process');
 const root = path.join(__dirname, '../..');
 const command = process.env.BUTTER ?? path.join(process.env.CARGO_TARGET_DIR ?? path.join(root, 'target'), 'debug/butter');
 
+// No session bus, so that nobody's keyring is reached.
+const quiet = { ...process.env, NO_COLOR: '1', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/nonexistent/bus' };
+
 /** A server that answers with `respond(request)`, closed when `t` ends. */
 async function serve(t, respond) {
   const server = http.createServer((incoming, outgoing) => {
@@ -36,7 +39,7 @@ function collection(t, baseUrl) {
   const file = path.join(folder, 'orders/create-order.butter');
   const run = (...args) =>
     new Promise((resolve, reject) => {
-      execFile(command, args, { cwd: folder, maxBuffer: 1e8, env: { ...process.env, NO_COLOR: '1' } }, (error, stdout, stderr) => {
+      execFile(command, args, { cwd: folder, maxBuffer: 1e8, env: quiet }, (error, stdout, stderr) => {
         if (error && typeof error.code !== 'number') reject(error);
         else resolve({ code: error?.code ?? 0, stdout, stderr });
       });
@@ -45,7 +48,7 @@ function collection(t, baseUrl) {
   const shell = (script, env) =>
     new Promise(resolve => {
       const PATH = `${path.dirname(command)}:${process.env.PATH}`;
-      execFile('sh', ['-c', script], { cwd: folder, maxBuffer: 1e8, env: { ...process.env, NO_COLOR: '1', ...env, PATH } }, (error, stdout, stderr) => {
+      execFile('sh', ['-c', script], { cwd: folder, maxBuffer: 1e8, env: { ...quiet, ...env, PATH } }, (error, stdout, stderr) => {
         resolve({ code: error?.code ?? 0, stdout, stderr });
       });
     });

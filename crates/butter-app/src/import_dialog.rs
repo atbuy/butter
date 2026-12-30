@@ -9,7 +9,7 @@ use std::sync::Arc;
 use butter_core::collection::{Collection, Format, ImportSettings, Synced, file_stem};
 use butter_core::import::har::{self, Kind};
 use butter_core::import::{self, Import, ImportError, Level, Options, Report, Source};
-use butter_core::secrets::{self, SecretStore};
+use butter_core::secrets::SecretStore;
 use butter_core::specification::{self, address};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -26,6 +26,7 @@ use gpui_component::{
 };
 
 use crate::paths::display_path;
+use crate::session::store_of;
 use crate::sidebar::sentence;
 use crate::theme;
 use crate::ui::{self, Inactive as _};
@@ -428,7 +429,7 @@ impl ImportForm {
                             Collection::create(&root, &name, format).map_err(|e| e.to_string())?;
                         }
                         let collection = Collection::open(&root).map_err(|e| e.to_string())?;
-                        let store = store.unwrap_or_else(|| Arc::from(secrets::open(&root)));
+                        let store = store.unwrap_or_else(|| store_of(&root));
                         let settings = if new {
                             ImportSettings::Collection
                         } else {

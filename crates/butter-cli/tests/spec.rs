@@ -1,10 +1,12 @@
 //! `butter spec`, and `--check-spec`, end to end.
 
+mod support;
+
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 const API: &str = r#"
 openapi: 3.0.3
@@ -21,10 +23,9 @@ paths:
 "#;
 
 fn butter(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .args(args)
         .current_dir(dir)
-        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_CONFIG_HOME", dir.join("config"))

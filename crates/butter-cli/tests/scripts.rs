@@ -1,10 +1,12 @@
 //! `butter run` with scripts: the real binary against a local server.
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// A server that answers every request with what it received: the method,
 /// the path and the headers, as JSON.
@@ -69,7 +71,7 @@ fn write_files(dir: &Path, files: &[(&str, String)]) {
 }
 
 fn butter(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .current_dir(dir)
         .args(args)
         .env_remove("NO_COLOR")
@@ -256,7 +258,7 @@ fn sidecar_scripts_run_and_refused_python_ones_are_noted() {
         serde_json::json!({ "collections": { root.to_string_lossy(): false } }).to_string(),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_butter"))
+    let output = support::command()
         .current_dir(dir.path())
         .args(["run", ".", "--color", "never"])
         .env("XDG_STATE_HOME", state.path())
@@ -344,7 +346,7 @@ fn secret_values_are_hidden_in_logs_and_test_results() {
             ),
         ],
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_butter"))
+    let output = support::command()
         .current_dir(dir.path())
         .args(["run", "ping.butter", "--env", "local", "--color", "never"])
         .args(["--env-var", "apiKey=s3cr3t-value"])

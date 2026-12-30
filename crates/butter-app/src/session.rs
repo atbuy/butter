@@ -164,6 +164,18 @@ pub struct Session {
 /// take a moment to answer.
 pub type OpenSecrets = Box<dyn FnOnce() -> Arc<dyn SecretStore> + Send>;
 
+/// The secret store of the collection in `root`, for one that isn't open.
+#[cfg(not(test))]
+pub fn store_of(root: &Path) -> Arc<dyn SecretStore> {
+    Arc::from(butter_core::secrets::open(root))
+}
+
+/// Tests never reach this computer's keyring.
+#[cfg(test)]
+pub fn store_of(_: &Path) -> Arc<dyn SecretStore> {
+    Arc::new(butter_core::secrets::MemoryStore::new())
+}
+
 /// Opens every place the collection's secrets may be in, the one in use
 /// first, without what protects them. Only for protecting an environment and
 /// for undoing it.

@@ -1,10 +1,12 @@
 //! `butter run`, end to end: the real binary against a local server.
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// A server answering by path, on its own thread, for the whole test.
 fn server() -> String {
@@ -85,7 +87,7 @@ fn collection(base: &str) -> tempfile::TempDir {
 }
 
 fn butter(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .current_dir(dir)
         .args(args)
         .env_remove("NO_COLOR")
@@ -235,7 +237,7 @@ fn colour_follows_the_flag_and_no_color() {
         "{:?}",
         stdout(&output)
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_butter"))
+    let output = support::command()
         .current_dir(dir.path())
         .args(["run", "1-login.bru", "--env", "local"])
         .env("NO_COLOR", "1")
@@ -305,7 +307,7 @@ fn proxy() -> String {
 fn proxies_are_set_on_the_command_line_and_their_passwords_hidden() {
     let dir = collection("http://api.test");
     let proxy = proxy();
-    let output = Command::new(env!("CARGO_BIN_EXE_butter"))
+    let output = support::command()
         .current_dir(dir.path())
         .args([
             "run",
@@ -502,7 +504,7 @@ fn protect(dir: &Path, home: &Path) {
 
 /// As [`butter`], with its data folder under `home`.
 fn butter_at(home: &Path, dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .current_dir(dir)
         .args(args)
         .env("XDG_DATA_HOME", home)

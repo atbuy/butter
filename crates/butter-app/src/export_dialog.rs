@@ -9,7 +9,7 @@ use std::sync::Arc;
 use butter_core::collection::Collection;
 use butter_core::export::{self, Format, Options};
 use butter_core::import::Report;
-use butter_core::secrets::{self, MemoryStore, SecretStore};
+use butter_core::secrets::{MemoryStore, SecretStore};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -23,6 +23,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
 
 use crate::import_dialog::note_rows;
 use crate::paths::display_path;
+use crate::session::store_of;
 use crate::sidebar::sentence;
 use crate::theme;
 use crate::ui::{self, Inactive as _};
@@ -121,7 +122,7 @@ impl ExportForm {
     fn source_store(root: &Path, include: bool, stores: Option<&Stores>) -> Arc<dyn SecretStore> {
         match stores {
             Some((from, _)) => Arc::clone(from),
-            None if include => Arc::from(secrets::open(root)),
+            None if include => store_of(root),
             None => Arc::new(MemoryStore::new()),
         }
     }
@@ -297,7 +298,7 @@ fn write(
         std::fs::create_dir_all(path).map_err(|e| io(path, e))?;
         let to: Arc<dyn SecretStore> = match stores {
             Some((_, to)) => Arc::clone(to),
-            None => Arc::from(secrets::open(path)),
+            None => store_of(path),
         };
         let exported = export::export_folder(
             &collection,

@@ -1,16 +1,18 @@
 //! `butter import`, end to end.
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 fn butter(dir: &Path, args: &[&str], stdin: Option<&str>) -> Output {
     // Secrets never reach this computer's keyring: with no session bus to
     // find one, they go to the collection's encrypted file, with a key
     // kept in the test's folder.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_butter"))
+    let mut child = support::command()
         .args(args)
         .current_dir(dir)
         .env(

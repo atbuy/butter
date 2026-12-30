@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use butter_core::collection::{Collection, Conversion, Converted, Format, format_name};
-use butter_core::secrets::{self, SecretStore};
+use butter_core::secrets::SecretStore;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -22,6 +22,7 @@ use gpui_component::{
 
 use crate::import_dialog::note_rows;
 use crate::paths::display_path;
+use crate::session::store_of;
 use crate::sidebar::sentence;
 use crate::theme;
 use crate::ui::{self, Inactive as _};
@@ -307,12 +308,7 @@ fn apply(
         std::fs::create_dir_all(&plan.target)
             .map_err(|e| sentence(&format!("{}: {e}", plan.target.display())))?;
     }
-    let (from, to) = stores.unwrap_or_else(|| {
-        (
-            Arc::from(secrets::open(&plan.source)),
-            Arc::from(secrets::open(&plan.target)),
-        )
-    });
+    let (from, to) = stores.unwrap_or_else(|| (store_of(&plan.source), store_of(&plan.target)));
     plan.apply(from.as_ref(), to.as_ref())
         .map_err(|e| sentence(&e.to_string()))
 }

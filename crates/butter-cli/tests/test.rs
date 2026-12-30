@@ -1,11 +1,13 @@
 //! `butter test`: the real binary against a local server, with its reports,
 //! filters, rounds and secrets from the environment.
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// A server that answers with the method and path it got, as JSON; paths
 /// starting `/missing` get a 404.
@@ -61,7 +63,7 @@ fn write_files(dir: &Path, files: &[(&str, String)]) {
 }
 
 fn butter(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .current_dir(dir)
         .args(args)
         .env_remove("NO_COLOR")
@@ -379,7 +381,7 @@ fn secrets_come_from_the_environment_and_stay_hidden() {
         stderr(&output)
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_butter"))
+    let output = support::command()
         .current_dir(dir.path())
         .args([
             "test",
@@ -429,7 +431,7 @@ fn reports_are_checked_before_anything_is_sent() {
 /// `butter` with its settings and state in `home`, so answers it keeps
 /// stay there.
 fn butter_at_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_butter"))
+    support::command()
         .current_dir(dir)
         .args(args)
         .env("XDG_CONFIG_HOME", home.join("config"))
