@@ -119,6 +119,8 @@ struct Row {
     expanded: bool,
     /// Problems with this file, one per line.
     problems: Option<SharedString>,
+    /// Whether it is an API spec still to be added.
+    to_add: bool,
 }
 
 impl Row {
@@ -215,8 +217,9 @@ pub struct Sidebar {
     /// What Git says about the collection's files, when it is in a
     /// repository.
     git: Option<Arc<git::Status>>,
-    /// The API specs, each with a row in its folder.
-    specs: Vec<SpecPlace>,
+    /// The API specs, each with a row in its folder; `None` until they were
+    /// looked for.
+    specs: Option<Vec<SpecPlace>>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -247,25 +250,30 @@ impl Sidebar {
             events: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             git: None,
-            specs: Vec::new(),
+            specs: None,
             focus: cx.focus_handle().tab_stop(true),
         };
         this.rebuild_rows();
         this
     }
 
-    /// Shows a row for each of the collection's API specs.
+    /// Shows a row for each of the collection's API specs, and one to add
+    /// the collection's own while it has none.
     pub fn set_specs(&mut self, specs: &[SpecPlace], cx: &mut Context<Self>) {
-        if self.specs != specs {
-            self.specs = specs.to_vec();
+        if self.specs.as_deref() != Some(specs) {
+            self.specs = Some(specs.to_vec());
             self.rebuild_rows();
             cx.notify();
         }
     }
 
-    /// The row of the API spec named for `dir`, if one is.
+    /// The row of the API spec named for `dir`. The collection has one
+    /// without a spec too, to add it from; a folder doesn't.
     fn spec_row(&self, dir: &Path, depth: usize) -> Option<Row> {
-        let place = self.specs.iter().find(|place| place.dir == dir)?;
+        let place = self.specs.as_ref()?.iter().find(|place| place.dir == dir);
+        if place.is_none() && !dir.as_os_str().is_empty() {
+            return None;
+        }
         Some(Row {
             path: api_spec_view::tab_path(dir),
             depth,
@@ -273,12 +281,17 @@ impl Sidebar {
             name: "API spec".into(),
             method: None,
             status: None,
-            count: place.changes,
+            count: place.map_or(0, |place| place.changes),
             expanded: false,
-            problems: (!place.exists).then(|| match &place.address {
-                Some(address) => format!("{address} wasn’t synced yet").into(),
-                None => format!("{} isn’t there", crate::paths::display_path(&place.file)).into(),
-            }),
+            to_add: place.is_none(),
+            problems: place
+                .filter(|place| !place.exists)
+                .map(|place| match &place.address {
+                    Some(address) => format!("{address} wasn’t synced yet").into(),
+                    None => {
+                        format!("{} isn’t there", crate::paths::display_path(&place.file)).into()
+                    }
+                }),
         })
     }
 
@@ -392,6 +405,7 @@ impl Sidebar {
                         count: count_requests(&folder.items),
                         expanded,
                         problems: problems.on.get(&folder.path).map(|p| p.join("\n").into()),
+                        to_add: false,
                     });
                     if expanded {
                         self.walk(&folder.items, &folder.path, depth + 1, problems, rows);
@@ -410,6 +424,7 @@ impl Sidebar {
                         count,
                         expanded,
                         problems: problems.on.get(&entry.path).map(|p| p.join("\n").into()),
+                        to_add: false,
                     });
                     let shown = if expanded { &*entry.examples } else { &[] };
                     rows.extend(shown.iter().enumerate().map(|(ix, example)| Row {
@@ -422,6 +437,7 @@ impl Sidebar {
                         count: 0,
                         expanded: false,
                         problems: None,
+                        to_add: false,
                     }));
                 }
             }
@@ -441,6 +457,7 @@ impl Sidebar {
                     count: 0,
                     expanded: false,
                     problems: Some(messages.join("\n").into()),
+                    to_add: false,
                 });
             }
         }
@@ -1252,7 +1269,8 @@ impl Sidebar {
             && self.picked.is_empty()
         {
             if let Some(dir) = api_spec_view::dir_of(path) {
-                if let Some(place) = self.specs.iter().find(|place| place.dir == dir) {
+                let mut specs = self.specs.iter().flatten();
+                if let Some(place) = specs.find(|place| place.dir == dir) {
                     cx.reveal_path(&place.file);
                 }
                 return;
@@ -1573,7 +1591,7 @@ impl Sidebar {
         let element = self.draggable(element, row, cx);
 
         let focus = self.focus.clone();
-        let row_kind = row.kind;
+        let (row_kind, to_add) = (row.kind, row.to_add);
         let in_git = self.git.is_some();
         let together = if picked { self.picked.len() } else { 0 };
         element
@@ -1589,7 +1607,7 @@ impl Sidebar {
                         .action(Box::new(SendRequest)),
                     );
                 }
-                row_menu(menu, &focus, row_kind, in_git, window, cx)
+                row_menu(menu, &focus, row_kind, to_add, in_git, window, cx)
             })
             .into_any_element()
     }
@@ -1819,6 +1837,7 @@ fn tree_item(
 /// wrong with its file.
 fn row_description(row: &Row) -> Option<SharedString> {
     match (row.kind, row.method) {
+        (RowKind::Spec, _) if row.to_add => Some("Not added yet".into()),
         (RowKind::Spec, _) => row.problems.clone().or_else(|| {
             (row.count > 0).then(|| crate::workspace::plural(row.count, "change", "changes").into())
         }),
@@ -1972,6 +1991,14 @@ fn row_trailing(ix: usize, row: &Row, muted: Hsla, cx: &App) -> Option<AnyElemen
                 .child(row.count.to_string())
                 .into_any_element(),
         )
+    } else if row.to_add {
+        Some(
+            Icon::new(IconName::Plus)
+                .xsmall()
+                .flex_none()
+                .text_color(muted)
+                .into_any_element(),
+        )
     } else if row.kind == RowKind::Spec && row.count > 0 {
         // Not how many it holds, but how many wait to be looked at.
         Some(
@@ -2032,11 +2059,19 @@ fn row_menu(
     menu: PopupMenu,
     focus: &FocusHandle,
     kind: RowKind,
+    to_add: bool,
     in_git: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let menu = menu.action_context(focus.clone());
+    if to_add {
+        return menu.item(
+            PopupMenuItem::new("Add API spec…")
+                .icon(IconName::Plus)
+                .action(Box::new(ToggleFolder)),
+        );
+    }
     let reveal = PopupMenuItem::new("Show in file manager")
         .icon(IconName::FolderOpen)
         .action(Box::new(RevealItem));

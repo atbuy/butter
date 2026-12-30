@@ -1067,7 +1067,7 @@ fn every_control_has_a_name(cx: &mut TestAppContext) {
 
     cx.executor().allow_parking();
     focus_tree(&w, cx);
-    cx.simulate_keystrokes("down right enter");
+    cx.simulate_keystrokes("down down right enter");
     let view = shown(&w, cx).expect("no request shown");
     for section in Section::ALL {
         view.update_in(cx, |v, _, cx| v.show_section(section, cx));
@@ -1145,7 +1145,7 @@ fn the_tree_reads_as_a_tree_and_follows_the_selection(cx: &mut TestAppContext) {
     let f = fixture(cx);
     let (w, cx) = window(Some(f.root.clone()), cx);
     focus_tree(&w, cx);
-    cx.simulate_keystrokes("down down");
+    cx.simulate_keystrokes("down down down");
     let tree = a11y_tree(cx);
     let items: Vec<_> = nodes(&tree)
         .filter(|n| role(n) == "TreeItem")
@@ -1164,6 +1164,7 @@ fn the_tree_reads_as_a_tree_and_follows_the_selection(cx: &mut TestAppContext) {
     assert_eq!(
         items,
         [
+            "1 API spec Not added yet null false",
             "1 Authentication - true false",
             "2 Log in POST null true",
             "1 Orders - true false",

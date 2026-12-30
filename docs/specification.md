@@ -137,7 +137,9 @@ A field marked `writeOnly`, such as a password, mustn't be in a response. Fields
 
 ### In the app
 
-A collection with a specification has an **API spec** row above its requests, and so has a folder with its own. It opens a tab with every operation, what your requests and tests cover of it, and its parameters, body and responses. **Not tested** and **No request** narrow the list to what is left to do. **Add request** adds a missing one the way an import would. The specification is only read here; **Open in editor** opens its file.
+**API spec** is the first row above a collection's requests. Without a specification, open it to add one: choose a **File**, or enter the **Address** the API serves it at and press **Sync**. Your requests stay as they are, and **Changes** lists what the specification has and they don't. A folder has a row when it has a specification of its own.
+
+With a specification, the row opens a tab with every operation, what your requests and tests cover of it, and its parameters, body and responses. **Not tested** and **No request** narrow the list to what is left to do. **Add request** adds a missing one the way an import would. The specification is only read here; **Open in editor** opens its file.
 
 When the file isn't there, **Choose file…** points to where it is now, and **Remove link** keeps the requests without a specification.
 
@@ -145,7 +147,7 @@ The app compares every response with the API spec, of a single request and in a 
 
 When the spec comes from an address, **Sync** fetches it again with the environment you have chosen, and the tab shows that environment's spec. **Source** lists all environments with the version each has, and **Requests follow** picks the one your requests are made from. When the API can't be reached, the tab says so and the copy is used. Then it opens **Changes** when the requests differ from it.
 
-**Source** is also where you exchange a file for an address, or the other way around. A collection without a spec gets one by importing it: **Import** takes a file or an address.
+**Source** is also where you exchange a file for an address, or the other way around. **Import** takes either too, and makes the requests at the same time. That is also how a folder gets a spec of its own.
 
 A request the spec doesn't have is sent as usual, and so is every request when the file is missing. A run says once that the file can't be read.
 

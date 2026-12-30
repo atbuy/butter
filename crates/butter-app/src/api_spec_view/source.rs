@@ -569,10 +569,10 @@ impl ApiSpecView {
         self.kind.unwrap_or(of_link)
     }
 
-    pub(super) fn render_source(&self, cx: &mut Context<Self>) -> AnyElement {
-        let kind = self.kind();
+    /// The choice between a file and an address.
+    fn render_kinds(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
-        let kinds = ui::segments("spec-source", "Where the spec comes from", kind)
+        ui::segments("spec-source", "Where the spec comes from", self.kind())
             .choice(Kind::File, "File")
             .choice(Kind::Address, "Address")
             .on_pick(move |kind, _, cx| {
@@ -581,8 +581,61 @@ impl ApiSpecView {
                     cx.notify();
                 })
                 .ok();
-            });
-        let row = h_flex().gap_2().child(kinds);
+            })
+    }
+
+    /// Shown while the collection has no spec: where to take one from.
+    pub(super) fn render_add(&self, cx: &mut Context<Self>) -> AnyElement {
+        let from = match self.kind() {
+            Kind::File => h_flex().justify_center().child(
+                ui::button("choose-spec")
+                    .debug_selector(|| "choose-spec".to_owned())
+                    .primary()
+                    .label("Choose file…")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| Self::choose_file(cx))),
+            ),
+            Kind::Address => h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(ui::input(&self.address).mono()),
+                )
+                .child(
+                    ui::button("use-address")
+                        .debug_selector(|| "use-address".to_owned())
+                        .primary()
+                        .label("Use address")
+                        .inactive(!self.is_new_address(cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.use_address(cx))),
+                ),
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .p_4()
+            .child(
+                div()
+                    .id("add-spec")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label("Add an API spec")
+                    .text_size(px(15.0))
+                    .font_semibold()
+                    .child("Add an API spec"),
+            )
+            .child(self.render_kinds(cx))
+            // As high for both, so that nothing moves between them.
+            .child(from.w_full().max_w(px(480.0)).min_h(px(32.0)))
+            .into_any_element()
+    }
+
+    pub(super) fn render_source(&self, cx: &mut Context<Self>) -> AnyElement {
+        let kind = self.kind();
+        let row = h_flex().gap_2().child(self.render_kinds(cx));
         let row = match kind {
             Kind::File => {
                 let file = match self.source.as_ref().map(|s| &s.link) {

@@ -158,9 +158,9 @@ fn commands_act_on_what_is_selected_in_the_list(cx: &mut TestAppContext) {
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert!(copied.contains("/health"), "{copied}");
 
-    // A folder.
+    // A folder, below the API spec.
     focus_tree(&w, cx);
-    cx.simulate_keystrokes("home");
+    cx.simulate_keystrokes("home down");
     cx.run_until_parked();
     let palette = open_palette(&w, cx);
     let all = rows(&palette, cx);

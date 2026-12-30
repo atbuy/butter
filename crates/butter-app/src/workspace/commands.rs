@@ -476,15 +476,10 @@ fn offer(
         "goBack" => (Area::App, back),
         "goForward" => (Area::App, forward),
         "newRequest" | "newFolder" | "exportCollection" | "convertCollection"
-        | "collectionSettings" | "runCollection" | "editEnvironments" | "switchCollection" => {
-            (Area::Collection, true)
-        }
+        | "collectionSettings" | "runCollection" | "editEnvironments" | "switchCollection"
+        | "showApiSpec" => (Area::Collection, true),
         "chooseEnvironment" => (Area::Collection, !open.collection.environments.is_empty()),
         "showGitPanel" => (Area::Collection, open.git.is_some()),
-        "showApiSpec" => {
-            let specs = open.session.read(cx).specs();
-            (Area::Collection, specs.is_some_and(|s| !s.is_empty()))
-        }
         "toggleSidebar" | "toggleHistory" | "focusSidebar" => (Area::App, true),
         id => {
             if let Some(section) = section(id) {

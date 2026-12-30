@@ -90,6 +90,8 @@ pub struct Wanted {
 
 enum State {
     Reading,
+    /// The collection has none yet.
+    Unlinked,
     /// It can't be used: the file isn't there, or why else.
     Failed {
         missing: bool,
@@ -368,7 +370,11 @@ impl ApiSpecView {
 
     fn take(&mut self, read: Option<Read>, cx: &mut Context<Self>) {
         let Some((source, read, changes)) = read else {
-            // Its link is gone, and this tab next.
+            // A folder's tab closes with its link; the collection's is where
+            // another is added.
+            if self.dir.as_os_str().is_empty() {
+                self.unlinked(cx);
+            }
             return;
         };
         self.state = read;
@@ -387,6 +393,19 @@ impl ApiSpecView {
             _ => self.select_first(cx),
         }
         cx.notify();
+    }
+
+    fn unlinked(&mut self, cx: &mut Context<Self>) {
+        self.refill |= self.source.is_some();
+        self.state = State::Unlinked;
+        self.source = None;
+        self.take_changes(None);
+        self.section = Section::Operations;
+        self.problem = None;
+        self.adding = None;
+        self.shown = None;
+        self.session.update(cx, Session::look_for_specs);
+        self.rebuild(cx);
     }
 
     fn spec(&self) -> Option<&Spec> {
@@ -1766,6 +1785,9 @@ impl Render for ApiSpecView {
         let (title, content) = match &self.state {
             // It takes a moment at most.
             State::Reading => return root.track_focus(&self.focus),
+            State::Unlinked => {
+                return root.track_focus(&self.focus).child(self.render_add(cx));
+            }
             // Without its file there is nothing else to see here.
             State::Failed { missing, why } if !from_address => {
                 return root
@@ -1830,6 +1852,11 @@ impl ApiSpecView {
             State::Failed { missing, why } => Some((*missing, why.to_string())),
             _ => None,
         }
+    }
+
+    /// Whether a spec can be added here, as there is none.
+    pub fn is_unlinked(&self) -> bool {
+        matches!(self.state, State::Unlinked)
     }
 
     pub fn shown_name(&self) -> Option<&str> {

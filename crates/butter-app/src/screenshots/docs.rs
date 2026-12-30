@@ -843,6 +843,39 @@ fn api_spec_tab() {
     }
 }
 
+/// Renders the API spec's tab of a collection that has none: a file, then
+/// an address.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn api_spec_add() {
+    /// Where **Address** is.
+    const ADDRESS: (f32, f32) = (750.0, 398.0);
+
+    let (_home, root, dir) = prepare();
+    let link = "specification = \"openapi.yaml\"\n";
+    std::fs::write(
+        root.join("collection.butter"),
+        changed(FILES[0].1, &[(link, "")]),
+    )
+    .unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        let keep = |stage: &mut Stage, what: &str| {
+            let path = dir.join(format!("api-spec-add-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        };
+        stage.wait(900);
+        keep(&mut stage, "row");
+        stage.act(actions::ShowApiSpec);
+        stage.wait(900);
+        keep(&mut stage, "file");
+        stage.click(ADDRESS.0, ADDRESS.1);
+        stage.wait(300);
+        keep(&mut stage, "address");
+    }
+}
+
 /// Renders the API spec's tab when the spec comes from an address: its
 /// environments, a sync that failed, before the first sync, and importing
 /// from one.

@@ -270,8 +270,14 @@ fn api_specs_have_rows_that_only_open(cx: &mut TestAppContext) {
     sidebar.update(cx, |s, cx| s.show(&tab, cx));
     assert_eq!(f.rows(cx), rows);
 
+    // Without any, the collection's is there to add one.
     sidebar.update(cx, |s, cx| s.set_specs(&[], cx));
-    assert_eq!(f.rows(cx), START);
+    let mut rows = START.to_vec();
+    rows.insert(0, "API spec");
+    assert_eq!(f.rows(cx), rows);
+    f.events(cx);
+    cx.simulate_click(row_point(0, 0.5), Modifiers::none());
+    assert_eq!(f.events(cx).last().map(String::as_str), Some("spec "));
 }
 
 #[gpui::test]

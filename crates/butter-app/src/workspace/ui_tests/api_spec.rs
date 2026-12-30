@@ -353,15 +353,19 @@ fn a_missing_file_can_be_chosen_again_or_its_link_removed(cx: &mut TestAppContex
     view.update(cx, ApiSpecView::refresh);
     cx.run_until_parked();
     click("remove-spec", cx);
-    wait_until(cx, |cx| active_spec(&w, cx).is_none());
-    assert!(active_spec(&w, cx).is_none(), "its tab is still open");
+    // Its tab stays, to add another.
+    wait_until(cx, |cx| view.read_with(cx, |v, _| v.is_unlinked()));
+    assert!(view.read_with(cx, |v, _| v.is_unlinked()));
+    assert_eq!(active_spec(&w, cx).as_ref(), Some(&view));
     let settings = fs::read_to_string(f.root.join("collection.butter")).unwrap();
     assert!(!settings.contains("specification"), "{settings}");
-    // Nor is there a row for it.
+    // So does its row.
+    open_health(&w, cx);
+    assert!(active_spec(&w, cx).is_none());
     focus_tree(&w, cx);
     cx.simulate_keystrokes("home enter");
     cx.run_until_parked();
-    assert!(active_spec(&w, cx).is_none());
+    assert_eq!(active_spec(&w, cx), Some(view));
 }
 
 #[gpui::test]
@@ -490,19 +494,76 @@ fn the_tab_has_names_for_screen_readers(cx: &mut TestAppContext) {
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
+/// Opens the row at the top of the tree, of a collection without a spec.
+fn open_to_add(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<ApiSpecView> {
+    cx.run_until_parked();
+    focus_tree(w, cx);
+    cx.simulate_keystrokes("home enter");
+    cx.run_until_parked();
+    let view = active_spec(w, cx).expect("a row to add a spec from");
+    assert!(view.read_with(cx, |v, _| v.is_unlinked()));
+    view
+}
+
 #[gpui::test]
-fn without_a_spec_there_is_no_row_and_the_command_says_so(cx: &mut TestAppContext) {
+fn without_a_spec_the_row_and_the_command_lead_to_adding_one(cx: &mut TestAppContext) {
     let f = fixture(cx);
     let (w, cx) = window(Some(f.root.clone()), cx);
-    cx.run_until_parked();
-    let session = session(&w, cx);
-    assert!(session.read_with(cx, |s, _| s.specs().is_some_and(<[_]>::is_empty)));
+    let view = open_to_add(&w, cx);
+    let missing = unnamed("no API spec", &a11y_tree(cx));
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+    open_health(&w, cx);
     cx.update(|window, cx| {
         window.dispatch_action(Box::new(crate::actions::ShowApiSpec), cx);
     });
     cx.run_until_parked();
-    assert!(active_spec(&w, cx).is_none());
-    assert_eq!(toasts(cx), ["This collection has no API spec"]);
+    assert_eq!(active_spec(&w, cx).as_ref(), Some(&view));
+
+    // Not from a file that isn't one.
+    let other = f.root.join("README.txt");
+    view.update(cx, |v, cx| v.use_file_for_test(other, cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.is_unlinked()));
+
+    let file = f.root.join("openapi.yaml");
+    fs::write(&file, SPEC).unwrap();
+    let before = fs::read(f.root.join("health.butter")).ok();
+    view.update(cx, |v, cx| v.use_file_for_test(file, cx));
+    wait_until(cx, |cx| spec_title(&view, cx).is_some());
+    assert_eq!(spec_title(&view, cx).as_deref(), Some("Shop 1"));
+    // The requests stay as they are.
+    assert_eq!(fs::read(f.root.join("health.butter")).ok(), before);
+    let settings = fs::read_to_string(f.root.join("collection.butter")).unwrap();
+    assert!(
+        settings.contains("specification = \"openapi.yaml\""),
+        "{settings}"
+    );
+}
+
+#[gpui::test]
+fn an_opencollection_gets_a_spec_from_an_address(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let root = f.root.with_file_name("open");
+    fs::create_dir(&root).unwrap();
+    let text = "opencollection: 1.0.0\n\ninfo:\n  name: test\n";
+    fs::write(root.join("opencollection.yml"), text).unwrap();
+    let server = described_by(Some(served("2", "integer")));
+    let (w, cx) = window(Some(root.clone()), cx);
+    // The engine answers from threads of its own.
+    cx.executor().allow_parking();
+    let view = open_to_add(&w, cx);
+    let url = format!("http://127.0.0.1:{}/openapi.json", server.port);
+    view.update_in(cx, |v, window, cx| v.type_address(&url, window, cx));
+    click("use-address", cx);
+    wait_until(cx, |cx| !view.read_with(cx, |v, _| v.is_unlinked()));
+    // Nothing is fetched before it is asked for.
+    assert!(server.requests.lock().unwrap().is_empty());
+    sync(&view, cx);
+    assert_eq!(spec_title(&view, cx).as_deref(), Some("Shop 2"));
+    let link = fs::read_to_string(root.join("spec-sync.json")).unwrap();
+    assert!(link.contains("/openapi.json"), "{link}");
+    let kept = fs::read_to_string(root.join("opencollection.yml")).unwrap();
+    assert_eq!(kept, text);
 }
 
 // ----- From an address -----

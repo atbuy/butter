@@ -362,7 +362,8 @@ impl Editor {
     }
 
     /// Closes the tabs of sent requests removed from the history, and of
-    /// API specs the collection no longer names.
+    /// folders' API specs the collection no longer names. The collection's
+    /// own stays: another is added there.
     fn close_forgotten(&mut self, cx: &mut Context<Self>) {
         let history = self.session.read(cx).history();
         let specs = self.session.read(cx).specs();
@@ -380,7 +381,8 @@ impl Editor {
                     .is_some_and(|id| !self.session.read(cx).runs().iter().any(|r| r.id == id)),
                 TabView::Spec(view) => {
                     let dir = view.read(cx).dir();
-                    specs.is_some_and(|specs| !specs.iter().any(|place| place.dir == dir))
+                    !dir.as_os_str().is_empty()
+                        && specs.is_some_and(|specs| !specs.iter().any(|place| place.dir == dir))
                 }
                 _ => false,
             })
@@ -536,7 +538,8 @@ impl Editor {
         }
         if let Some(dir) = api_spec_view::dir_of(path) {
             let specs = self.session.read(cx).specs();
-            return specs.is_some_and(|specs| specs.iter().any(|place| place.dir == dir));
+            return dir.as_os_str().is_empty()
+                || specs.is_some_and(|specs| specs.iter().any(|place| place.dir == dir));
         }
         if examples::parse(path).is_some() {
             return examples::find(&self.collection, path).is_some();

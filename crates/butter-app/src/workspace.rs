@@ -702,7 +702,7 @@ impl Workspace {
     }
 
     /// Shows the API spec of the request or folder shown, or else the first
-    /// there is.
+    /// there is. Without any, the collection's is where one is added.
     fn on_show_api_spec(&mut self, _: &ShowApiSpec, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Collection(open) = &self.screen else {
             return;
@@ -711,16 +711,9 @@ impl Workspace {
         let shown = open.editor.read(cx).shown_in_tree(cx).unwrap_or_default();
         let place = session
             .spec_for(&shown)
-            .or_else(|| session.specs()?.first())
-            .map(|place| place.dir.clone());
-        if let Some(dir) = place {
-            self.with_editor(cx, |editor, cx| editor.open_spec(&dir, None, window, cx));
-        } else {
-            let toast = crate::toast::Toast::info("This collection has no API spec")
-                .detail("Import an OpenAPI or Swagger file to add one.");
-            crate::toast::show(toast, cx);
-            cx.notify();
-        }
+            .or_else(|| session.specs()?.first());
+        let dir = place.map_or_else(PathBuf::new, |place| place.dir.clone());
+        self.with_editor(cx, |editor, cx| editor.open_spec(&dir, None, window, cx));
     }
 
     /// Shows the Git history of the request at `path`, or of the request in
