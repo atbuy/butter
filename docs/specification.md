@@ -143,7 +143,7 @@ When the file isn't there, **Choose file…** points to where it is now, and **R
 
 The app compares every response with the API spec, of a single request and in a run. The differences are under **API spec** in the response's **Tests** tab and count as failed tests. In a JSON body the values are underlined too: point at one to see what is wrong. When something is missing, the bracket that opens its object is underlined. **Show operation** goes to what the specification says about the operation.
 
-When the spec comes from an address, **Sync** fetches it again with the environment you have chosen, and the tab shows that environment's spec. **Source** lists all environments with the version each has, and **Requests follow** picks the one your requests are made from. When the API can't be reached, the tab says so and the copy is used. Syncing changes no request: that takes `butter spec sync`.
+When the spec comes from an address, **Sync** fetches it again with the environment you have chosen, and the tab shows that environment's spec. **Source** lists all environments with the version each has, and **Requests follow** picks the one your requests are made from. When the API can't be reached, the tab says so and the copy is used. Then it opens **Changes** when the requests differ from it.
 
 **Source** is also where you exchange a file for an address, or the other way around. A collection without a spec gets one by importing it: **Import** takes a file or an address.
 
@@ -217,6 +217,18 @@ This makes the changes:
 - Tests, scripts, examples and anything you added aren't touched.
 
 If a file can't be written, everything is put back as it was.
+
+### Choosing in the app
+
+The **API spec** row in the sidebar counts the operations that differ, and the tab lists them under **Changes**. The same choices are made for you as with `butter spec sync`, and you can change each one:
+
+- Untick a new or changed operation to leave it for later. It stays in the list.
+- For each value of a changed one, pick **Yours** or **Spec**.
+- Tick one that was removed to delete its request.
+
+The button says what it will do, such as **Add 1, update 2, keep 1**, and nothing changes before you press it. **Undo** in the message that follows puts every file back, unless you edited one of them since.
+
+With an address, **Changes** is always about the environment your requests follow, whichever one is chosen.
 
 ### The sync file
 

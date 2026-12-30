@@ -17,6 +17,7 @@ use butter_core::collection::{Collection, Node, RequestFile};
 use butter_core::git::Repo;
 use butter_core::model::{ExampleRequest, Method, Request};
 use butter_core::sending::{Owner, Spot};
+use butter_core::specification::sync::Undo;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -46,8 +47,9 @@ use crate::settings::TabMode;
 use crate::settings_view::{
     Section, SettingsView, SettingsViewEvent, settings_dir, settings_of, settings_path,
 };
-use crate::sidebar::method_label;
+use crate::sidebar::{method_label, sentence};
 use crate::theme;
+use crate::toast::Toast;
 use crate::together_view::{Group, LastTwo, TogetherEvent, TogetherView};
 use crate::ui;
 use crate::var_scope::{CollectionVars, VarScope};
@@ -1155,6 +1157,29 @@ impl Editor {
         self.activate(ix, true, cx);
     }
 
+    /// Says that the requests were updated from the API spec, with a button
+    /// that undoes it. That works after the spec's tab was closed too.
+    fn offer_undo(said: SharedString, undo: Arc<Undo>, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let toast = Toast::success(said).action("Undo", move |_, cx| {
+            let (this, undo) = (this.clone(), Arc::clone(&undo));
+            cx.spawn(async move |cx| {
+                let undone = cx.background_spawn(async move { undo.undo() }).await;
+                cx.update(|cx| {
+                    let toast = match undone {
+                        Ok(()) => Toast::success("Update undone"),
+                        Err(why) => Toast::error("Couldn't undo the update").detail(sentence(&why)),
+                    };
+                    crate::toast::show(toast, cx);
+                    this.update(cx, |_, cx| cx.emit(EditorEvent::FilesChanged))
+                        .ok();
+                });
+            })
+            .detach();
+        });
+        crate::toast::show(toast, cx);
+    }
+
     /// Shows the API spec named for `dir`, at an operation when one is
     /// wanted.
     pub fn open_spec(
@@ -1175,6 +1200,9 @@ impl Editor {
                 cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                     ApiSpecEvent::Open(path) => this.open(path, true, window, cx),
                     ApiSpecEvent::Changed => cx.emit(EditorEvent::FilesChanged),
+                    ApiSpecEvent::Updated { said, undo } => {
+                        Self::offer_undo(said.clone(), Arc::clone(undo), cx);
+                    }
                     ApiSpecEvent::Notice(message) => {
                         cx.emit(EditorEvent::Notice(message.clone()));
                     }

@@ -746,3 +746,233 @@ fn requests_are_imported_from_an_address(cx: &mut TestAppContext) {
     wait_until(cx, |_| remembered());
     assert!(remembered());
 }
+
+// ----- What changed -----
+
+const BEFORE: &str = r"openapi: 3.0.3
+info: { title: Parcels, version: '1' }
+servers: [{ url: 'https://parcels.test' }]
+paths:
+  /parcels:
+    get:
+      tags: [Parcels]
+      summary: List parcels
+      parameters:
+        - { name: limit, in: query, required: true, schema: { type: integer, default: 20 } }
+        - { name: sort, in: query, required: true, schema: { type: string, default: newest } }
+      responses: { '200': { description: OK } }
+  /parcels/{id}/label:
+    put:
+      tags: [Parcels]
+      summary: Print label
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK } }
+";
+
+const AFTER: &str = r"openapi: 3.0.3
+info: { title: Parcels, version: '2' }
+servers: [{ url: 'https://parcels.test' }]
+paths:
+  /parcels:
+    get:
+      tags: [Parcels]
+      summary: List parcels
+      parameters:
+        - { name: limit, in: query, required: true, schema: { type: integer, default: 50 } }
+        - { name: sort, in: query, required: true, schema: { type: string, default: oldest } }
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Parcels]
+      summary: Send parcel
+      responses: { '201': { description: Sent } }
+";
+
+/// A folder with the requests of [`BEFORE`], in which the user edited
+/// `limit`, and a spec that says [`AFTER`] since.
+fn outdated<'a>(
+    f: &Fixture,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    use butter_core::collection::{Collection, ImportSettings};
+    use butter_core::import::{Options, read};
+
+    let dir = f.root.join("parcels");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("folder.butter"), "name = \"Parcels\"\n").unwrap();
+    let spec = f.root.join("parcels.yaml");
+    fs::write(&spec, BEFORE).unwrap();
+    let import = read(BEFORE, &Options::default()).unwrap();
+    let store = butter_core::secrets::MemoryStore::default();
+    Collection::open(&f.root)
+        .unwrap()
+        .add_import(
+            Path::new("parcels"),
+            &import,
+            ImportSettings::Collection,
+            &store,
+        )
+        .unwrap();
+    let collection = Collection::open(&f.root).unwrap();
+    butter_core::specification::remember(&collection, Path::new("parcels"), &spec).unwrap();
+    let list = parcel(&f.root, "List parcels");
+    let text = fs::read_to_string(&list).unwrap();
+    assert!(text.contains("20"), "{text}");
+    fs::write(&list, text.replace("20", "3")).unwrap();
+    fs::write(&spec, AFTER).unwrap();
+
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    cx.executor().allow_parking();
+    cx.run_until_parked();
+    (w, cx)
+}
+
+/// The file of a request in the `parcels` folder.
+fn parcel(root: &Path, name: &str) -> PathBuf {
+    let collection = butter_core::collection::Collection::open(root).unwrap();
+    let requests = collection.requests();
+    let found = requests.iter().find(|(_, e)| e.request.name == name);
+    root.join(&found.unwrap_or_else(|| panic!("no {name}")).1.path)
+}
+
+fn changes(view: &Entity<ApiSpecView>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |v, _| v.changes_shown())
+}
+
+fn button(view: &Entity<ApiSpecView>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |v, _| v.changes_button())
+}
+
+fn open_changes(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<ApiSpecView> {
+    let view = open_spec(w, cx);
+    view.update_in(cx, ApiSpecView::show_changes);
+    cx.run_until_parked();
+    view
+}
+
+#[gpui::test]
+fn a_changed_spec_is_reviewed_then_updates_the_requests(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = outdated(&f, cx);
+    let counted = session(&w, cx).read_with(cx, |s, _| s.specs().unwrap()[0].changes);
+    assert_eq!(counted, 3);
+    let view = open_changes(&w, cx);
+    // An edit stays, and nothing is deleted, unless it is asked for.
+    assert_eq!(
+        changes(&view, cx),
+        [
+            "# New",
+            "+ POST /parcels",
+            "# Changed",
+            "+ GET /parcels limit=yours sort=spec",
+            "# Removed",
+            "- PUT /parcels/{id}/label",
+        ]
+    );
+    assert_eq!(
+        button(&view, cx).as_deref(),
+        Some("Add 1, update 1, keep 1")
+    );
+
+    let list = parcel(&f.root, "List parcels");
+    let label = parcel(&f.root, "Print label");
+    let before = fs::read_to_string(&list).unwrap();
+    click("apply-changes", cx);
+    wait_until(cx, |cx| {
+        view.read_with(cx, |v, _| v.changes_shown().is_empty())
+    });
+    assert!(toasts(cx).contains(&"Added 1, updated 1, kept 1".to_owned()));
+    let after = fs::read_to_string(&list).unwrap();
+    assert!(after.contains("oldest") && !after.contains("50"), "{after}");
+    assert!(label.is_file());
+    let added = parcel(&f.root, "Send parcel");
+    assert_eq!(
+        session(&w, cx).read_with(cx, |s, _| s.specs().unwrap()[0].changes),
+        0
+    );
+
+    // Undo works without the tab too.
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(active_spec(&w, cx).is_none());
+    click("toast-action", cx);
+    wait_until(cx, |cx| toasts(cx).contains(&"Update undone".to_owned()));
+    assert_eq!(fs::read_to_string(&list).unwrap(), before);
+    assert!(!added.exists());
+    let view = open_changes(&w, cx);
+    assert_eq!(changes(&view, cx).len(), 6);
+}
+
+#[gpui::test]
+fn what_is_picked_is_what_is_done(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = outdated(&f, cx);
+    let view = open_changes(&w, cx);
+    let label = parcel(&f.root, "Print label");
+    let list = parcel(&f.root, "List parcels");
+
+    // With the keyboard: leave the new one, take the spec's limit, delete
+    // the one that is gone.
+    let focus = view.read_with(cx, |v, _| v.change_focus.clone());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space down");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.shown_change_name()).as_deref(),
+        Some("GET /parcels")
+    );
+    cx.run_until_parked();
+    click("side-0-1", cx);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.simulate_keystrokes("end space");
+    cx.run_until_parked();
+    assert_eq!(button(&view, cx).as_deref(), Some("Update 1, delete 1"));
+    // What was picked stays when the files are read again.
+    view.update(cx, ApiSpecView::refresh);
+    cx.run_until_parked();
+    assert_eq!(button(&view, cx).as_deref(), Some("Update 1, delete 1"));
+
+    click("apply-changes", cx);
+    wait_until(cx, |cx| changes(&view, cx).len() == 2);
+    assert!(!label.exists());
+    assert!(fs::read_to_string(&list).unwrap().contains("50"));
+    // What wasn't ticked is asked about again.
+    assert_eq!(changes(&view, cx), ["# New", "- POST /parcels"]);
+    assert_eq!(button(&view, cx), None);
+}
+
+#[gpui::test]
+fn nothing_is_written_when_it_isnt_what_was_reviewed(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = outdated(&f, cx);
+    let view = open_changes(&w, cx);
+    let list = parcel(&f.root, "List parcels");
+    let text = fs::read_to_string(&list).unwrap().replace("newest", "mine");
+    fs::write(&list, &text).unwrap();
+    click("apply-changes", cx);
+    wait_until(cx, |cx| !toasts(cx).is_empty());
+    assert_eq!(fs::read_to_string(&list).unwrap(), text);
+    let said = toasts(cx);
+    assert!(!said.iter().any(|t| t.starts_with("Added")), "{said:?}");
+    // The edit is seen now, and stays by default.
+    wait_until(cx, |cx| {
+        changes(&view, cx).contains(&"+ GET /parcels limit=yours sort=yours".to_owned())
+    });
+}
+
+#[gpui::test]
+fn a_sync_with_changes_shows_them(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let local = described_by(Some(served("2", "integer")));
+    let staging = described_by(Some(served("1", "string")));
+    let (w, cx) = addressed(&f, &local, &staging, cx);
+    let view = open_spec(&w, cx);
+    sync(&view, cx);
+    let any = !changes(&view, cx).is_empty();
+    assert_eq!(view.read_with(cx, |v, _| v.is_showing_changes()), any);
+    // Another environment's spec changes nothing for the requests.
+    view.update_in(cx, ApiSpecView::show_source);
+    choose("Staging", &w, cx);
+    sync(&view, cx);
+    assert!(!view.read_with(cx, |v, _| v.is_showing_changes()));
+}

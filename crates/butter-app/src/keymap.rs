@@ -36,7 +36,7 @@ use crate::actions::{
     RunCollection, RunFolder, SaveAsExample, SaveRequest, SelectAllText, SelectFirst, SelectLast,
     SelectNext, SelectPrevious, SendRequest, SendSeveral, ShowApiSpec, ShowAuth, ShowBody,
     ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders,
-    ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars, SwitchCollection,
+    ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars, SwitchCollection, ToggleChange,
     ToggleCopySecrets, ToggleCopyVariables, ToggleFolder, ToggleHistory, ToggleSidebar,
 };
 use gpui_component::input::ShowCompletions;
@@ -708,6 +708,7 @@ pub(crate) fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("home", SelectFirst, Some(actions::API_SPEC)),
         KeyBinding::new("end", SelectLast, Some(actions::API_SPEC)),
         KeyBinding::new("enter", ToggleFolder, Some(actions::API_SPEC)),
+        KeyBinding::new("space", ToggleChange, Some(actions::API_SPEC)),
         KeyBinding::new("up", SelectPrevious, Some(actions::TOGETHER)),
         KeyBinding::new("down", SelectNext, Some(actions::TOGETHER)),
         // In a dialog, Enter runs its action, but presses a button that has

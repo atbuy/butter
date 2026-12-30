@@ -811,3 +811,78 @@ fn api_spec_address() {
         keep(&mut stage, "import");
     }
 }
+
+/// Renders what changed in an API spec: a value the user edited too, a new
+/// request, one that is gone, and nothing left to do.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn api_spec_changes() {
+    use butter_core::collection::Collection;
+    use butter_core::specification::Specification;
+    use butter_core::specification::sync::{Changes, Choice};
+    use std::path::Path;
+
+    /// Where the Changes tab, rows of its list, a card, and the button are.
+    const CHANGES: (f32, f32) = (380.0, 143.0);
+    const LIST: f32 = 420.0;
+    const APPLY: (f32, f32) = (1120.0, 698.0);
+
+    let spec = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/screenshots/openapi.yaml"),
+    )
+    .unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let (_home, root, dir) = prepare();
+        let file = root.join("openapi.yaml");
+        std::fs::write(&file, &spec).unwrap();
+        std::fs::write(
+            root.join("collection.butter"),
+            format!("{}specification = \"openapi.yaml\"\n", FILES[0].1),
+        )
+        .unwrap();
+        // In step with it once, then both the spec and a request changed.
+        let was = spec
+            .replace(
+                "schema: { type: integer } }\n      responses",
+                "required: true, schema: { type: integer, default: 20 } }\n      responses",
+            )
+            .replace(
+                "      summary: Get order\n",
+                "      summary: Get order\n      operationId: getOrder\n",
+            );
+        std::fs::write(&file, &was).unwrap();
+        let open = || Collection::open(&root).unwrap();
+        let changes = Changes::of(&open(), Path::new(""), &Specification::read(&file).unwrap());
+        let changes = changes.unwrap();
+        let choices: Vec<Choice> = changes.list.iter().map(|_| Choice::Do).collect();
+        changes.apply(&open(), &choices).unwrap();
+        let list = root.join("orders/list-orders.butter");
+        let text = std::fs::read_to_string(&list).unwrap();
+        std::fs::write(&list, text.replace("20", "5")).unwrap();
+        let now = was
+            .replace("default: 20", "default: 50")
+            .replace("  /orders/{id}:", "  /customers/orders/{id}:")
+            .replace("  /products/{sku}:\n    get:", "  /returns:\n    post:")
+            .replace("Get product", "Return an order");
+        std::fs::write(&file, now).unwrap();
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        let keep = |stage: &mut Stage, what: &str| {
+            let path = dir.join(format!("api-spec-changes-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        };
+        stage.act(actions::ShowApiSpec);
+        stage.wait(900);
+        stage.click(CHANGES.0, CHANGES.1);
+        stage.wait(400);
+        keep(&mut stage, "new");
+        for (ix, what) in [(2.0, "moved"), (3.0, "edited"), (5.0, "removed")] {
+            stage.click(LIST, 176.0 + 28.0 * ix);
+            stage.wait(300);
+            keep(&mut stage, what);
+        }
+        stage.click(APPLY.0, APPLY.1);
+        stage.wait(900);
+        keep(&mut stage, "done");
+    }
+}

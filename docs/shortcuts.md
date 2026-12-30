@@ -130,6 +130,7 @@ Your own keys are kept in `~/.config/butter/keybindings.json`, which holds only 
 | `Up` or `Down`             | Go to the operation above or below              | API spec               |
 | `Home` or `End`            | Go to the first or last operation               | API spec               |
 | `Enter`                    | Open the operation's request                    | API spec               |
+| `Space`                    | Tick or untick the change                       | API spec               |
 | `Up` or `Down`             | Go to the result above or below                 | Requests sent together |
 | `Shift+Up` or `Shift+Down` | Select several results                          | Requests sent together |
 | `Home` or `End`            | Go to the first or last result                  | Requests sent together |

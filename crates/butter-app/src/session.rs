@@ -17,6 +17,7 @@ use butter_core::protect::Protection;
 use butter_core::python;
 use butter_core::secrets::SecretStore;
 use butter_core::sending::{Memory, Report};
+use butter_core::specification::sync::Changes;
 use butter_core::specification::{self, Link};
 use gpui::{AppContext as _, Context, EventEmitter, Task};
 
@@ -41,6 +42,38 @@ pub struct SpecPlace {
     pub exists: bool,
     /// The address it comes from, when `file` is a copy.
     pub address: Option<String>,
+    /// How many operations differ from their requests.
+    pub changes: usize,
+}
+
+/// The API specs the collection names, with the changes counted `before`.
+fn places(collection: &Collection, before: &[SpecPlace]) -> Vec<SpecPlace> {
+    specification::links(collection)
+        .into_iter()
+        .map(|(dir, link)| {
+            let file = link.file(None);
+            let known = before.iter().find(|place| place.dir == dir);
+            SpecPlace {
+                exists: file.is_file(),
+                changes: known.map_or(0, |place| place.changes),
+                dir,
+                file,
+                address: match link {
+                    Link::Address(address) => Some(address.text),
+                    Link::File(_) => None,
+                },
+            }
+        })
+        .collect()
+}
+
+/// How many operations of the spec for `dir` differ from their requests.
+fn changes(collection: &Collection, dir: &Path) -> usize {
+    let specs = crate::api_spec::of(collection, None);
+    let specification = specs.at(dir).and_then(Result::ok);
+    specification
+        .and_then(|specification| Changes::of(collection, dir, specification).ok())
+        .map_or(0, |changes| changes.list.len())
 }
 
 /// How long an environment stays unlocked.
@@ -622,37 +655,39 @@ impl Session {
         }
     }
 
-    /// Finds out which API specs there are, off the UI thread.
+    /// Finds out which API specs there are, then how many changes each has,
+    /// off the UI thread.
     pub fn look_for_specs(&mut self, cx: &mut Context<Self>) {
         let collection = Arc::clone(&self.collection);
+        let before = self.specs.clone().unwrap_or_default();
         self.looking = cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move {
-                    specification::links(&collection)
-                        .into_iter()
-                        .map(|(dir, link)| {
-                            let file = link.file(None);
-                            SpecPlace {
-                                exists: file.is_file(),
-                                dir,
-                                file,
-                                address: match link {
-                                    Link::Address(address) => Some(address.text),
-                                    Link::File(_) => None,
-                                },
-                            }
-                        })
-                        .collect()
+            let mut found = cx
+                .background_spawn({
+                    let collection = Arc::clone(&collection);
+                    async move { places(&collection, &before) }
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                if this.specs.as_ref() != Some(&found) {
-                    this.specs = Some(found);
-                    cx.notify();
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.found_specs(&found, cx))
+                .ok();
+            // A long spec takes a while to compare; its row doesn't wait.
+            let counted = cx
+                .background_spawn(async move {
+                    for place in &mut found {
+                        place.changes = changes(&collection, &place.dir);
+                    }
+                    found
+                })
+                .await;
+            this.update(cx, |this, cx| this.found_specs(&counted, cx))
+                .ok();
         });
+    }
+
+    fn found_specs(&mut self, found: &[SpecPlace], cx: &mut Context<Self>) {
+        if self.specs.as_deref() != Some(found) {
+            self.specs = Some(found.to_vec());
+            cx.notify();
+        }
     }
 
     pub fn captured(&self) -> &BTreeMap<String, String> {

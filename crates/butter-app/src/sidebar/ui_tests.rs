@@ -240,6 +240,7 @@ fn api_specs_have_rows_that_only_open(cx: &mut TestAppContext) {
         file: f.root.join("openapi.yaml"),
         exists: true,
         address: None,
+        changes: 0,
     };
     let specs = [place(""), place("orders")];
     sidebar.update(cx, |s, cx| s.set_specs(&specs, cx));

@@ -109,7 +109,7 @@ struct Open {
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 8],
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
@@ -370,6 +370,14 @@ impl Workspace {
                         {
                             open.sidebar
                                 .update(cx, |sidebar, cx| sidebar.set_specs(&specs, cx));
+                        }
+                    }),
+                    // An API spec outside the collection isn't watched.
+                    cx.observe_window_activation(window, |this, window, cx| {
+                        if window.is_window_active()
+                            && let Screen::Collection(open) = &this.screen
+                        {
+                            open.session.update(cx, Session::look_for_specs);
                         }
                     }),
                     cx.subscribe_in(&history, window, Self::on_history_event),

@@ -5,8 +5,8 @@
 //! - A title and an optional detail line, at most three lines of it shown.
 //!   An error whose detail doesn't fit offers "Show error", which opens the
 //!   whole text.
-//! - They close themselves after four seconds, except errors, which stay
-//!   until closed. The pointer over any toast pauses every timer.
+//! - They close themselves after four seconds, ten with something to press
+//!   such as "Undo", except errors, which stay until closed. The pointer over any toast pauses every timer.
 //! - At most three at a time: a fourth takes the place of the oldest. New
 //!   ones join at the bottom, so nothing moves when one arrives.
 //! - A toast fades in sliding down a few pixels, and fades out when it
@@ -29,6 +29,9 @@ use crate::ui::{self, motion};
 
 /// How long a toast stays, pointer away, unless it is an error.
 pub const LIFE: Duration = Duration::from_secs(4);
+
+/// How long one with something to press stays.
+pub const LIFE_WITH_ACTION: Duration = Duration::from_secs(10);
 
 /// How often the timers move on.
 const TICK: Duration = Duration::from_millis(100);
@@ -64,6 +67,7 @@ pub struct Toast {
     kind: Kind,
     title: SharedString,
     detail: Option<SharedString>,
+    action: Option<(SharedString, Action)>,
 }
 
 impl Toast {
@@ -72,6 +76,7 @@ impl Toast {
             kind,
             title: title.into(),
             detail: None,
+            action: None,
         }
     }
 
@@ -114,6 +119,25 @@ impl Toast {
         self.detail =
             Some(detail.trim().to_owned().into()).filter(|d: &SharedString| !d.is_empty());
         self
+    }
+
+    /// A button beside the text, which closes the toast too. It stays for
+    /// longer, to leave time to press it.
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some((label.into(), Rc::new(run)));
+        self
+    }
+
+    fn life(&self) -> Duration {
+        if self.action.is_some() {
+            LIFE_WITH_ACTION
+        } else {
+            LIFE
+        }
     }
 
     #[cfg(test)]
@@ -297,7 +321,7 @@ impl ToastStack {
                 .filter(|e| Self::times_out(e))
                 .filter_map(|e| {
                     e.shown += TICK;
-                    (e.shown >= LIFE).then_some(e.id)
+                    (e.shown >= e.toast.life()).then_some(e.id)
                 })
                 .collect();
             for id in due {
@@ -374,7 +398,7 @@ impl ToastStack {
         };
         let tint = if theme.mode.is_dark() { 0.16 } else { 0.12 };
         // A long error offers its whole text.
-        let action = (toast.kind == Kind::Error && toast.long()).then(|| {
+        let whole = (toast.kind == Kind::Error && toast.long()).then(|| {
             let title = toast.title.clone();
             let detail = toast.detail.clone().unwrap_or_default();
             let show: Action = Rc::new(move |window, cx| {
@@ -382,6 +406,7 @@ impl ToastStack {
             });
             (SharedString::from("Show error"), show)
         });
+        let action = toast.action.clone().or(whole);
         let card = h_flex()
             .id(("toast", id))
             .occlude()
@@ -437,6 +462,7 @@ impl ToastStack {
             .when_some(action, |d, (label, run)| {
                 d.child(
                     ui::button(("toast-action", id))
+                        .debug_selector(|| "toast-action".to_owned())
                         .ghost()
                         .xsmall()
                         .label(label)
@@ -585,6 +611,22 @@ mod tests {
         let titles: Vec<String> =
             cx.update(|cx| shown(cx).iter().map(|t| t.title().to_owned()).collect());
         assert_eq!(titles, ["Couldn't pull"]);
+    }
+
+    #[gpui::test]
+    fn one_with_something_to_press_stays_longer(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::init(cx).unwrap();
+            cx.set_reduce_motion(true);
+            show(Toast::success("Updated").action("Undo", |_, _| {}), cx);
+        });
+        cx.executor().advance_clock(LIFE * 2);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| shown(cx).len()), 1);
+        cx.executor().advance_clock(LIFE);
+        cx.run_until_parked();
+        assert!(cx.update(|cx| shown(cx).is_empty()));
     }
 
     #[gpui::test]

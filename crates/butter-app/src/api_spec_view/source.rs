@@ -26,6 +26,7 @@ use jiff::{Timestamp, Zoned};
 
 use super::{ApiSpecEvent, ApiSpecView, State};
 use crate::history_list::day_label;
+use crate::request_view::section_tab;
 use crate::sidebar::sentence;
 use crate::ui::{self, Inactive as _};
 use crate::{api_spec, engine, env_color, theme};
@@ -34,11 +35,12 @@ use crate::{api_spec, engine, env_color, theme};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
     Operations,
+    Changes,
     Source,
 }
 
 impl Section {
-    const ALL: [Section; 2] = [Section::Operations, Section::Source];
+    const ALL: [Section; 3] = [Section::Operations, Section::Changes, Section::Source];
 }
 
 /// What a spec can come from.
@@ -130,6 +132,28 @@ impl Source {
             Link::Address(address) => Some(address),
             Link::File(_) => None,
         }
+    }
+
+    /// Whose spec the requests follow, when each environment has its own:
+    /// `Local, 2.4`.
+    pub fn followed(&self, cx: &App) -> Option<AnyElement> {
+        let place = self.places.iter().find(|p| p.follows)?;
+        let name = place.environment.as_ref()?;
+        let version = place.version.as_ref().filter(|v| !v.is_empty());
+        let text = match version {
+            Some(version) => format!("Spec of {name}, {version}"),
+            None => format!("Spec of {name}"),
+        };
+        Some(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.0))
+                .text_color(theme::colors(cx).text_secondary)
+                .child(dot(place.color, cx))
+                .child(div().truncate().child(text))
+                .into_any_element(),
+        )
     }
 
     fn shown(&self) -> Option<&Place> {
@@ -346,6 +370,9 @@ impl ApiSpecView {
                 };
                 let toast = crate::toast::Toast::success(format!("Synced {what}{news}"));
                 crate::toast::show(toast, cx);
+                if synced.differences.is_some_and(|n| n > 0) {
+                    self.section = Section::Changes;
+                }
                 cx.emit(ApiSpecEvent::Changed);
                 self.refresh(cx);
             }
@@ -503,11 +530,10 @@ impl ApiSpecView {
             .large()
             .px_3()
             .selected_index(selected.unwrap_or(0))
-            .children(Section::ALL.map(|section| {
-                ui::tab().label(match section {
-                    Section::Operations => "Operations",
-                    Section::Source => "Source",
-                })
+            .children(Section::ALL.map(|section| match section {
+                Section::Operations => section_tab("Operations", 0, false, cx),
+                Section::Changes => section_tab("Changes", self.changes_count(), false, cx),
+                Section::Source => section_tab("Source", 0, false, cx),
             }))
             .on_click(cx.listener(|this, ix: &usize, window, cx| {
                 this.show_section(Section::ALL[*ix], window, cx);

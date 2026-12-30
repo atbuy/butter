@@ -113,7 +113,8 @@ struct Row {
     method: Option<Method>,
     /// An example's.
     status: Option<u16>,
-    /// Requests inside a folder, at any depth, or a request's examples.
+    /// Requests inside a folder, at any depth, a request's examples, or an
+    /// API spec's changes.
     count: usize,
     expanded: bool,
     /// Problems with this file, one per line.
@@ -272,7 +273,7 @@ impl Sidebar {
             name: "API spec".into(),
             method: None,
             status: None,
-            count: 0,
+            count: place.changes,
             expanded: false,
             problems: (!place.exists).then(|| match &place.address {
                 Some(address) => format!("{address} wasn’t synced yet").into(),
@@ -1508,7 +1509,7 @@ impl Sidebar {
         let indent = px(6.0 + row.depth as f32 * INDENT);
         let leading = row_leading(ix, row, self.turn(row), theme.muted_foreground, cx);
 
-        let trailing = row_trailing(ix, row, theme.muted_foreground, colors);
+        let trailing = row_trailing(ix, row, theme.muted_foreground, cx);
         let git_state = self.git_state(row);
         let git_mark = git_state.map(|state| git_mark(ix, row.kind, state, theme.warning, colors));
 
@@ -1818,7 +1819,9 @@ fn tree_item(
 /// wrong with its file.
 fn row_description(row: &Row) -> Option<SharedString> {
     match (row.kind, row.method) {
-        (RowKind::Spec, _) => row.problems.clone(),
+        (RowKind::Spec, _) => row.problems.clone().or_else(|| {
+            (row.count > 0).then(|| crate::workspace::plural(row.count, "change", "changes").into())
+        }),
         (RowKind::Broken, _) => Some(
             row.problems
                 .clone()
@@ -1946,7 +1949,8 @@ struct Turn {
 }
 
 /// A problem marker, or a folder's request count.
-fn row_trailing(ix: usize, row: &Row, muted: Hsla, colors: &Colors) -> Option<AnyElement> {
+fn row_trailing(ix: usize, row: &Row, muted: Hsla, cx: &App) -> Option<AnyElement> {
+    let colors = theme::colors(cx);
     // A missing API spec has an icon of its own: the requests work without.
     let problems = row.problems.clone().filter(|_| row.kind != RowKind::Spec);
     if let Some(problems) = problems {
@@ -1965,6 +1969,25 @@ fn row_trailing(ix: usize, row: &Row, muted: Hsla, colors: &Colors) -> Option<An
                 .flex_none()
                 .text_size(px(11.5))
                 .text_color(muted)
+                .child(row.count.to_string())
+                .into_any_element(),
+        )
+    } else if row.kind == RowKind::Spec && row.count > 0 {
+        // Not how many it holds, but how many wait to be looked at.
+        Some(
+            div()
+                .flex_none()
+                .min_w(px(18.0))
+                .h(px(18.0))
+                .px(px(5.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(cx.theme().primary)
+                .text_size(px(11.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(cx.theme().primary_foreground)
                 .child(row.count.to_string())
                 .into_any_element(),
         )

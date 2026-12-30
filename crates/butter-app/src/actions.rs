@@ -83,6 +83,8 @@ actions!(
         ExpandOrChild,
         /// Open or close the selected folder, or open the selected request.
         ToggleFolder,
+        /// Tick or untick the selected change of an API spec.
+        ToggleChange,
         /// Save the request in the active tab.
         SaveRequest,
         /// Close the active tab.

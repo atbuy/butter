@@ -1,7 +1,9 @@
 //! The API spec the requests come from, in a tab: its operations, what the
-//! requests and tests cover of them, and what each takes and answers with.
-//! It is only read here; the file is edited elsewhere.
+//! requests and tests cover of them, what each takes and answers with, and
+//! what changed since the requests were last in step with it. It is only
+//! read here; the file is edited elsewhere.
 
+mod changes;
 mod source;
 
 use std::collections::{HashMap, HashSet};
@@ -10,7 +12,7 @@ use std::sync::Arc;
 
 use butter_core::collection::{Collection, Node};
 use butter_core::model::Method;
-use butter_core::specification::sync::Changes;
+use butter_core::specification::sync::{Changes, Undo};
 use butter_core::specification::{
     self, Answer, Content, CoveredOperation, Field, Missing, Outline, Specifications,
 };
@@ -42,6 +44,7 @@ use crate::sidebar::{ROW_HEIGHT, method_label, sentence};
 use crate::theme;
 use crate::ui::{self, Inactive as _};
 
+use changes::Review;
 use source::{Kind, Problem, Section, Source};
 
 /// Where these tabs sit among the collection's files: a folder no request
@@ -69,6 +72,12 @@ pub enum ApiSpecEvent {
     Open(PathBuf),
     /// Files of the collection were written.
     Changed,
+    /// The requests were updated from the spec: what to say, and what undoes
+    /// it.
+    Updated {
+        said: SharedString,
+        undo: Arc<Undo>,
+    },
     Notice(String),
 }
 
@@ -88,6 +97,9 @@ enum State {
     },
     Ready(Box<Spec>),
 }
+
+/// Where the spec comes from, what is in it, and how the requests differ.
+type Read = (Source, State, Option<Result<Changes, String>>);
 
 /// What was read, for one version of the file and the collection.
 struct Spec {
@@ -198,6 +210,16 @@ pub struct ApiSpecView {
     wanted: Option<Wanted>,
     /// The operation whose request is being added.
     adding: Option<String>,
+    /// How the requests differ from the spec they follow, or why that can't
+    /// be told; `None` before it is read.
+    review: Option<Result<Review, String>>,
+    /// The operation whose change is shown, once one was picked.
+    change: Option<String>,
+    /// Whether what was picked is being written.
+    applying: bool,
+    change_list: UniformListScrollHandle,
+    change_detail: ScrollHandle,
+    pub(crate) change_focus: FocusHandle,
     reading: Task<()>,
     list: UniformListScrollHandle,
     detail: ScrollHandle,
@@ -273,6 +295,12 @@ impl ApiSpecView {
             environment,
             wanted: None,
             adding: None,
+            review: None,
+            change: None,
+            applying: false,
+            change_list: UniformListScrollHandle::new(),
+            change_detail: ScrollHandle::new(),
+            change_focus: cx.focus_handle().tab_stop(true),
             reading: Task::ready(()),
             list: UniformListScrollHandle::new(),
             detail: ScrollHandle::new(),
@@ -330,19 +358,21 @@ impl ApiSpecView {
                 .background_spawn(async move {
                     let environment = environment.as_deref();
                     let source = Source::read(&collection, &dir, environment)?;
-                    Some((source, read(&collection, &dir, environment)?))
+                    let state = read(&collection, &dir, environment)?;
+                    Some((source, state, changes::read(&collection, &dir)))
                 })
                 .await;
             this.update(cx, |this, cx| this.take(read, cx)).ok();
         });
     }
 
-    fn take(&mut self, read: Option<(Source, State)>, cx: &mut Context<Self>) {
-        let Some((source, read)) = read else {
+    fn take(&mut self, read: Option<Read>, cx: &mut Context<Self>) {
+        let Some((source, read, changes)) = read else {
             // Its link is gone, and this tab next.
             return;
         };
         self.state = read;
+        self.take_changes(changes);
         let used = |source: &Source| source.address().map(|a| a.text.clone());
         self.refill |= self.source.as_ref().map(used) != Some(used(&source));
         self.source = Some(source);
@@ -634,6 +664,9 @@ impl ApiSpecView {
                     }
                     Err(why) => {
                         this.adding = None;
+                        this.applying = false;
+                        // It may be about something that changed since.
+                        this.refresh(cx);
                         cx.emit(ApiSpecEvent::Notice(sentence(&why)));
                     }
                 }
@@ -1742,6 +1775,7 @@ impl Render for ApiSpecView {
             State::Failed { why, .. } => {
                 let content = match self.section {
                     Section::Source => self.render_source(cx),
+                    Section::Changes => self.render_changes(window, cx),
                     Section::Operations if self.is_unsynced() => self.render_unsynced(cx),
                     Section::Operations => self.render_failed(false, why, cx),
                 };
@@ -1751,6 +1785,7 @@ impl Render for ApiSpecView {
             State::Ready(spec) => {
                 let content = match self.section {
                     Section::Source => self.render_source(cx),
+                    Section::Changes => self.render_changes(window, cx),
                     Section::Operations => self.render_operations(spec, window, cx),
                 };
                 (spec.title.clone(), content)
