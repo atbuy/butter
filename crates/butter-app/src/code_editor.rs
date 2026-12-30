@@ -96,7 +96,10 @@ impl CodeEditor {
             }
         });
         // The caret moving re-renders the editor: look for brackets then.
-        let caret = cx.observe(&state, |this: &mut Self, _, cx| this.frame_brackets(cx));
+        let caret = cx.observe_in(&state, window, |this: &mut Self, _, window, cx| {
+            this.frame_brackets(cx);
+            this.vim_follows(window, cx);
+        });
         let mut subscriptions = vec![edits, caret];
         let vars = scope.map(|scope| {
             state.update(cx, |state, _| {
@@ -184,6 +187,10 @@ impl CodeEditor {
         };
         let mut buf = Buffer::new(text.clone(), cursor);
         if !selected.is_empty() {
+            if key == Key::Backspace && matches!(vim.vim.mode(), Mode::Insert) {
+                // Removes what is selected.
+                return false;
+            }
             vim.vim.select(&mut buf, selected);
         }
         let mut host = EditorHost {
@@ -198,12 +205,7 @@ impl CodeEditor {
         }
         let typing = matches!(vim.vim.mode(), Mode::Insert | Mode::Replace);
         self.state.update(cx, |state, cx| {
-            if buf.text != text {
-                let (start, old_end, new_end) = butter_vim::diff(&text, &buf.text);
-                state.set_selected_range(start..old_end, cx);
-                state.replace(buf.text[start..new_end].to_owned(), window, cx);
-            }
-            state.set_selected_range(buf.cursor..buf.cursor, cx);
+            show_edit(state, &text, &buf, window, cx);
             if !typing {
                 state.dismiss_completion_overlay(cx);
             }
@@ -222,6 +224,25 @@ impl CodeEditor {
         }
         self.show_vim(window, cx);
         true
+    }
+
+    /// Tells Vim what the editor did while typing: a click or an arrow key
+    /// between two words typed makes them two steps to undo.
+    fn vim_follows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !vim_mode::is_on(cx) || !self.is_typing(cx) {
+            return;
+        }
+        let Some(vim) = &mut self.vim else { return };
+        let (text, cursor) = {
+            let state = self.state.read(cx);
+            (state.value().to_string(), state.cursor())
+        };
+        let mut buf = Buffer::new(text.clone(), cursor);
+        vim.vim.follow(&mut buf);
+        if buf.text != text {
+            self.state
+                .update(cx, |state, cx| show_edit(state, &text, &buf, window, cx));
+        }
     }
 
     /// Ends typing when the editor loses focus, so what was typed is one
@@ -492,6 +513,22 @@ fn fill(range: Range<usize>, color: Hsla) -> RangeDecoration {
     RangeDecoration::new(range)
         .with_style(RangeDecorationStyle::Fill)
         .with_color(color)
+}
+
+/// Puts Vim's text and cursor in the editor, as one edit to what was there.
+fn show_edit(
+    state: &mut EditorState,
+    text: &str,
+    buf: &Buffer,
+    window: &mut Window,
+    cx: &mut Context<EditorState>,
+) {
+    if buf.text != text {
+        let (start, old_end, new_end) = butter_vim::diff(text, &buf.text);
+        state.set_selected_range(start..old_end, cx);
+        state.replace(buf.text[start..new_end].to_owned(), window, cx);
+    }
+    state.set_selected_range(buf.cursor..buf.cursor, cx);
 }
 
 /// Scrolling Vim asked for.

@@ -15,8 +15,8 @@ use crate::motion::{self, Kind};
 use crate::parse::{self, Cmd, Command, InsertAt, Motion, Object, Op, Parse, Scroll, Target};
 use crate::pattern::Pattern;
 use crate::text::{
-    at_column, char_at, clamp_normal, column, first_non_blank, indent, is_blank, last_char,
-    line_count, line_end, line_of, line_start, next, prev, start_of_line,
+    at_column, char_at, clamp_normal, column, first_non_blank, indent, is_blank, is_last_line,
+    last_char, line_count, line_end, line_of, line_start, next, prev, start_of_line,
 };
 
 /// The text being edited and the cursor, a byte offset in it.
@@ -117,13 +117,14 @@ struct UndoEntry {
 /// Where redoing a change that turned `before` into `after` puts the cursor:
 /// where it was when the change began, if that is at most a line away from
 /// the changed lines, and otherwise on the first of them, in the same column.
-fn redone_at(before: &str, after: &str, began: usize, cursor: usize) -> usize {
+fn redone_at(before: &str, after: &str, at: usize, began: usize, cursor: usize) -> usize {
     let same = |(a, b): &(&str, &str)| a == b;
     let first = before
         .split('\n')
         .zip(after.split('\n'))
         .take_while(same)
-        .count();
+        .count()
+        .min(line_of(before, at));
     let left = line_count(before).min(line_count(after)) - first;
     let below = before
         .rsplit('\n')
@@ -163,15 +164,34 @@ enum Extent {
     Span(usize, usize),
 }
 
+/// What was typed, in pieces when the cursor moved in between.
 #[derive(Clone, Debug)]
 struct Inserted {
-    /// Characters removed before where typing started, with Backspace.
-    deleted_before: usize,
-    text: String,
+    pieces: Vec<Piece>,
+    replace: bool,
+}
+
+#[derive(Clone, Debug)]
+enum Piece {
+    Text {
+        /// How often Backspace went back past where typing started.
+        deleted_before: usize,
+        text: String,
+    },
+    /// An arrow key, Home or End.
+    Move(Key),
+}
+
+#[derive(Clone, Copy)]
+struct OneCommand {
+    /// The line the cursor was on, if it was at its end.
+    at_end_of: Option<usize>,
     replace: bool,
 }
 
 struct InsertSession {
+    /// The line and column where typing began, before any move.
+    began: (usize, usize),
     start_text: String,
     start_cursor: usize,
     count: usize,
@@ -183,8 +203,54 @@ struct InsertSession {
     /// In replace mode, what each typed character replaced.
     replaced: Vec<Option<char>>,
     replace: bool,
+    /// What was typed before the cursor last moved.
+    pieces: Vec<Piece>,
     /// The change being made, completed when insert mode ends.
     dot: Option<Change>,
+    /// Typing goes on after a click or a command: the change is only one to
+    /// repeat when something is typed.
+    resumed: bool,
+}
+
+impl InsertSession {
+    /// What was typed since the cursor last moved, and its text alone.
+    fn piece(&self, text: &str, width: usize) -> (Piece, String) {
+        let (from, _, to) = diff(&self.start_text, text);
+        let mut deleted_before = 0;
+        let mut at = self.start_cursor;
+        while at > from {
+            at = if self.replace {
+                prev(&self.start_text, at)
+            } else {
+                back_from(&self.start_text, at, width)
+            };
+            deleted_before += 1;
+        }
+        let text = text[from..to].to_owned();
+        let piece = Piece::Text {
+            deleted_before,
+            text: text.clone(),
+        };
+        (piece, text)
+    }
+
+    /// The change for `.` to repeat, unless there is nothing to it.
+    fn finished_change(&mut self) -> Option<Change> {
+        let pieces = std::mem::take(&mut self.pieces);
+        let nothing = pieces.iter().all(
+            |piece| matches!(piece, Piece::Text { deleted_before: 0, text } if text.is_empty()),
+        );
+        let mut change = self.dot.take()?;
+        if self.resumed && nothing {
+            return None;
+        }
+        change.insert = Some(Inserted {
+            pieces,
+            // After Control-O, `.` inserts, in replace mode as well.
+            replace: self.replace && !self.resumed,
+        });
+        Some(change)
+    }
 }
 
 /// The last `:s`, for `:s`, `:&`, `&` and `~` in a replacement.
@@ -228,6 +294,11 @@ pub struct Vim {
     insert: Option<InsertSession>,
     /// The text and cursor before the change that is still being made.
     change_start: Option<(String, usize)>,
+    /// A command or typing changed the text since the last undo step, maybe
+    /// to what it was.
+    changed: bool,
+    /// A key passed on while typing, until its effect is seen.
+    passed: Option<Key>,
     last_text: String,
     message: Option<String>,
     failed: bool,
@@ -240,9 +311,8 @@ pub struct Vim {
     last_inserted: String,
     last_ex: Option<String>,
     last_substitution: Option<Substitution>,
-    /// After Control-O in insert mode: whether the cursor was at the end of
-    /// its line.
-    one_command: Option<(bool, usize)>,
+    /// The one command after Control-O while typing.
+    one_command: Option<OneCommand>,
     /// Control-R was typed in insert mode; the register comes next.
     insert_register: bool,
     request: Option<Request>,
@@ -279,6 +349,8 @@ impl Vim {
             redo: Vec::new(),
             insert: None,
             change_start: None,
+            changed: false,
+            passed: None,
             last_text: String::new(),
             message: None,
             failed: false,
@@ -388,25 +460,62 @@ impl Vim {
             keys.push(key);
         }
         self.sync(buf);
+        self.passed = None;
+        let typing = self.is_typing();
         let pass_through = self.feed(key, buf, host);
-        self.last_text.clone_from(&buf.text);
-        self.left_at = buf.cursor;
+        if pass_through {
+            self.passed = Some(key);
+        } else if typing && self.is_typing() && buf.text != self.last_text {
+            self.changed = true;
+        }
+        self.keep_up(buf);
         Response {
             pass_through,
             request: self.request.take(),
         }
     }
 
+    /// Takes in what the editor did while typing: call it when the text or
+    /// the cursor changed, so a click between two words typed is noticed.
+    pub fn follow(&mut self, buf: &mut Buffer) {
+        if self.is_typing() {
+            self.sync(buf);
+            self.keep_up(buf);
+        }
+    }
+
+    fn keep_up(&mut self, buf: &Buffer) {
+        self.last_text.clone_from(&buf.text);
+        self.left_at = buf.cursor;
+    }
+
+    fn is_typing(&self) -> bool {
+        matches!(self.mode, Mode::Insert | Mode::Replace)
+    }
+
     /// Takes in what changed outside: an edit (paste with the mouse, text
     /// reloaded from disk) becomes its own undo step; a cursor moved with
-    /// the mouse forgets the column `j` and `k` aimed for.
+    /// the mouse forgets the column `j` and `k` aimed for, and while typing
+    /// starts a new piece.
     fn sync(&mut self, buf: &mut Buffer) {
         buf.cursor = buf.cursor.min(buf.text.len());
-        let typing =
-            matches!(self.mode, Mode::Insert | Mode::Replace) || self.one_command.is_some();
-        if !typing && buf.text != self.last_text {
+        if self.is_typing() {
+            if buf.text != self.last_text {
+                self.changed = true;
+                self.passed = None;
+            } else if buf.cursor != self.left_at {
+                match self.passed.take() {
+                    Some(key) if is_move(key) => self.split_insert(self.left_at, Some(key), buf),
+                    None | Some(Key::PageUp | Key::PageDown) => {
+                        self.split_insert(self.left_at, None, buf);
+                    }
+                    // Typed over a bracket that was closed already.
+                    Some(_) => {}
+                }
+            }
+        } else if buf.text != self.last_text {
             let before = std::mem::take(&mut self.last_text);
-            self.record(&before, &buf.text, self.left_at);
+            self.record(&before, buf, self.left_at);
             self.last_text.clone_from(&buf.text);
         }
         if buf.cursor != self.left_at {
@@ -476,17 +585,49 @@ impl Vim {
 
     /// Back to insert mode after the one command Control-O allowed.
     fn end_one_command(&mut self, buf: &mut Buffer) {
+        if self.is_typing() {
+            self.one_command = None;
+        }
         if self.mode != Mode::Normal || !self.pending.is_empty() {
             return;
         }
-        if let Some((at_end, left_at)) = self.one_command.take() {
-            self.mode = Mode::Insert;
-            // Back past the end of the line if the command didn't move the
-            // cursor from there, or moved it to the end with `$`.
-            let to_end = (at_end && buf.cursor == left_at) || self.curswant == Some(usize::MAX);
-            if to_end && char_at(&buf.text, buf.cursor).is_some() {
-                buf.cursor = line_end(&buf.text, buf.cursor);
+        if let Some(one) = self.one_command.take() {
+            let s = &buf.text;
+            let at = buf.cursor;
+            let on_last = char_at(s, at).is_some() && char_at(s, next(s, at)).is_none();
+            // Back past the end of the line if typing was there, or the
+            // command aimed for there, as `$` does.
+            if on_last
+                && (one.at_end_of == Some(line_of(s, at))
+                    || self.curswant.is_some_and(|want| want > column(s, at)))
+            {
+                buf.cursor = line_end(s, at);
             }
+            self.begin_insert(buf, 1, None, one.replace);
+            self.mode = if one.replace {
+                Mode::Replace
+            } else {
+                Mode::Insert
+            };
+            self.resume(buf);
+        }
+    }
+
+    /// Goes on typing where the cursor is now, as a change of its own.
+    fn resume(&mut self, buf: &Buffer) {
+        if let Some(session) = &mut self.insert {
+            session.resumed = true;
+            session.pieces.clear();
+            session.dot = Some(Change {
+                register: None,
+                count: None,
+                command: Command::Insert(InsertAt::Cursor),
+                visual: None,
+                insert: None,
+            });
+        }
+        if self.depth == 0 {
+            self.change_start = Some((buf.text.clone(), buf.cursor));
         }
     }
 
@@ -495,7 +636,6 @@ impl Vim {
             Some(from) if self.is_visual() => from,
             _ => buf.cursor,
         };
-        let in_one_command = self.one_command.is_some();
         let undoing = matches!(cmd.command, Command::Undo | Command::Redo);
         let dot = is_change(&cmd.command).then(|| Change {
             register: cmd.register,
@@ -508,11 +648,16 @@ impl Vim {
             },
             insert: None,
         });
+        let changes = dot.is_some()
+            && !matches!(
+                cmd.command,
+                Command::Insert(_) | Command::ReplaceMode | Command::VisualInsert { .. }
+            );
         self.run(cmd, buf, host);
+        self.changed |= changes && !self.failed;
 
-        let typing = matches!(self.mode, Mode::Insert | Mode::Replace);
+        let typing = self.is_typing();
         if !self.repeating
-            && !in_one_command
             && let Some(change) = dot
         {
             if typing {
@@ -528,9 +673,9 @@ impl Vim {
                 if self.change_start.is_none() {
                     self.change_start = Some((self.last_text.clone(), cursor_before));
                 }
-            } else if self.one_command.is_none() && !in_one_command && !undoing {
+            } else if !undoing {
                 let before = self.last_text.clone();
-                self.record(&before, &buf.text, cursor_before);
+                self.record(&before, buf, cursor_before);
             }
         }
         if self.mode == Mode::Normal {
@@ -545,10 +690,12 @@ impl Vim {
         match cmd.command {
             Command::Move(motion) => self.move_cursor(&motion, cmd.count, buf, host),
             Command::Operate { op, target } => {
-                let Some(region) = self.target_region(op, &target, cmd.count, buf, host) else {
+                let Some((region, began)) = self.target_region(op, &target, cmd.count, buf, host)
+                else {
                     self.fail();
                     return;
                 };
+                let began = (line_of(&buf.text, began), column(&buf.text, began));
                 let special = matches!(
                     target,
                     Target::Motion(
@@ -566,6 +713,9 @@ impl Vim {
                 };
                 let _ = times;
                 self.operate(op, region, reg, special, 1, buf, host);
+                if changes_case(op) {
+                    buf.cursor = on_line(buf, began.0, began.1);
+                }
             }
             Command::Insert(at) => self.start_insert(at, count, buf),
             Command::ReplaceMode => {
@@ -629,7 +779,8 @@ impl Vim {
             }
             Command::ToEnd(op) => {
                 let target = Target::Motion(Motion::LineEnd);
-                let Some(region) = self.target_region(op, &target, cmd.count, buf, host) else {
+                let Some((region, _)) = self.target_region(op, &target, cmd.count, buf, host)
+                else {
                     return self.fail();
                 };
                 self.operate(op, region, reg, false, 1, buf, host);
@@ -700,13 +851,21 @@ impl Vim {
                 let Some(region) = self.visual_region(buf) else {
                     return;
                 };
+                let upwards = buf.cursor < self.anchor;
                 self.leave_visual(buf);
                 let times = if matches!(op, Op::Indent | Op::Outdent) {
                     count
                 } else {
                     1
                 };
+                let began = (
+                    line_of(&buf.text, buf.cursor),
+                    column(&buf.text, buf.cursor),
+                );
                 self.operate(op, region, reg, false, times, buf, host);
+                if changes_case(op) && region.linewise && upwards {
+                    buf.cursor = on_line(buf, began.0, began.1);
+                }
             }
             Command::VisualLinesOp(op) => {
                 let Some(mut region) = self.visual_region(buf) else {
@@ -714,10 +873,7 @@ impl Vim {
                 };
                 region = Region {
                     start: line_start(&buf.text, region.start),
-                    end: line_end(
-                        &buf.text,
-                        prev(&buf.text, region.end.max(region.start + 1)).max(region.start),
-                    ),
+                    end: line_end(&buf.text, prev(&buf.text, region.end).max(region.start)),
                     linewise: true,
                 };
                 self.leave_visual(buf);
@@ -748,10 +904,8 @@ impl Vim {
                 };
                 self.leave_visual(buf);
                 buf.cursor = if append {
-                    region.end.min(line_end(
-                        &buf.text,
-                        region.start.max(region.end.saturating_sub(1)),
-                    ))
+                    let last = prev(&buf.text, region.end).max(region.start);
+                    region.end.min(line_end(&buf.text, last))
                 } else {
                     region.start
                 };
@@ -1106,6 +1260,8 @@ impl Vim {
     // ----- Operators -----
 
     /// What an operator acts on.
+    /// What an operator covers, and where it begins: for whole lines, that
+    /// isn't the start of the first one.
     fn target_region(
         &mut self,
         op: Op,
@@ -1113,34 +1269,43 @@ impl Vim {
         count: Option<usize>,
         buf: &Buffer,
         host: &mut dyn Host,
-    ) -> Option<Region> {
+    ) -> Option<(Region, usize)> {
         let s = buf.text.as_str();
         let at = buf.cursor;
         let n = count.unwrap_or(1).max(1);
         match target {
             Target::Lines => {
+                if n > 1 && is_last_line(s, at) {
+                    return None;
+                }
                 let first = line_of(s, at);
                 let last = (first + n - 1).min(line_count(s) - 1);
-                Some(Region {
+                let region = Region {
                     start: line_start(s, at),
                     end: line_end(s, start_of_line(s, last)),
                     linewise: true,
-                })
+                };
+                let began = if n == 1 {
+                    at.min(first_non_blank(s, at))
+                } else {
+                    at
+                };
+                Some((region, began))
             }
             Target::Motion(Motion::WordFwd { big })
                 if op == Op::Change && char_at(s, at).is_some_and(|c| !c.is_whitespace()) =>
             {
                 // `cw` changes to the end of the word, like `ce`.
                 let (end, _) = motion::word_end(s, at, n, *big, true, false);
-                Some(region_between(s, at, end, Kind::Inclusive))
+                Some((region_between(s, at, end, Kind::Inclusive), at))
             }
             Target::Motion(m) => {
                 let (to, kind) = self.motion(m, count, Some(op), buf, host)?;
-                Some(region_between(s, at, to, kind))
+                Some((region_between(s, at, to, kind), at.min(to)))
             }
             Target::Object { object, around } => {
                 let (start, end, kind) = Self::object(*object, *around, n, buf)?;
-                Some(region_between(s, start, end, kind))
+                Some((region_between(s, start, end, kind), start))
             }
         }
     }
@@ -1274,14 +1439,7 @@ impl Vim {
             Op::Lower | Op::Upper | Op::Toggle | Op::Rot13 => {
                 let mapped = map_case(&s[start..end], op);
                 buf.text.replace_range(start..end, &mapped);
-                buf.cursor = if linewise {
-                    buf.cursor.min(buf.text.len())
-                } else {
-                    start
-                };
-                if linewise && line_of(&buf.text, buf.cursor) != line_of(&buf.text, start) {
-                    buf.cursor = start;
-                }
+                buf.cursor = start;
             }
         }
         if op != Op::Change {
@@ -1359,6 +1517,7 @@ impl Vim {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "over a selection and without one")]
     fn paste(
         &mut self,
         reg: Option<char>,
@@ -1403,6 +1562,10 @@ impl Vim {
             } else {
                 (region.start, region.end)
             };
+            // The last line has no line break to replace.
+            if region.linewise && to == region.end && text.ends_with('\n') {
+                text.pop();
+            }
             buf.text.replace_range(from..to, &text);
             buf.cursor = if value.linewise || region.linewise {
                 first_non_blank(
@@ -1410,7 +1573,7 @@ impl Vim {
                     from + usize::from(!region.linewise && value.linewise),
                 )
             } else {
-                clamp_normal(&buf.text, (from + text.len()).saturating_sub(1).max(from))
+                clamp_normal(&buf.text, prev(&buf.text, from + text.len()).max(from))
             };
             buf.cursor = clamp_normal(&buf.text, line_start(&buf.text, buf.cursor).max(buf.cursor));
             if !before {
@@ -1594,6 +1757,10 @@ impl Vim {
         replace: bool,
     ) {
         self.insert = Some(InsertSession {
+            began: (
+                line_of(&buf.text, buf.cursor),
+                column(&buf.text, buf.cursor),
+            ),
             start_text: buf.text.clone(),
             start_cursor: buf.cursor,
             count,
@@ -1601,7 +1768,9 @@ impl Vim {
             auto_indent: None,
             replaced: Vec::new(),
             replace,
+            pieces: Vec::new(),
             dot: None,
+            resumed: false,
         });
         self.curswant = None;
     }
@@ -1627,9 +1796,19 @@ impl Vim {
         match key {
             Key::Ctrl('o') => {
                 let at_end = char_at(s, at).is_none() && at != line_start(s, at);
-                buf.cursor = clamp_normal(s, at);
-                self.one_command = Some((at_end, buf.cursor));
-                self.mode = Mode::Normal;
+                let length = s.len();
+                let replace = self.mode == Mode::Replace;
+                if let Some(session) = &mut self.insert {
+                    session.count = 1;
+                }
+                self.finish_insert(buf, false);
+                // Less an indent nothing was typed after.
+                let at = at - (length - buf.text.len());
+                buf.cursor = clamp_normal(&buf.text, at);
+                self.one_command = Some(OneCommand {
+                    at_end_of: at_end.then(|| line_of(&buf.text, buf.cursor)),
+                    replace,
+                });
             }
             Key::Ctrl('w') => {
                 let start = line_start(s, at);
@@ -1661,8 +1840,9 @@ impl Vim {
                 let typed_from = self
                     .insert
                     .as_ref()
-                    .map(|i| i.start_cursor)
-                    .filter(|&p| p > start && p < at && line_of(s, p) == line_of(s, at));
+                    .filter(|i| i.began.0 == line_of(s, at))
+                    .map(|i| at_column(s, start, i.began.1))
+                    .filter(|&p| p > start && p < at);
                 let from = typed_from.unwrap_or_else(|| {
                     let ind = start + indent(s, at).len();
                     if at > ind { ind } else { start }
@@ -1675,7 +1855,11 @@ impl Vim {
                     buf.cursor = at - 1;
                 }
             }
-            Key::Ctrl('h') | Key::Backspace if own || key == Key::Ctrl('h') => self.backspace(buf),
+            Key::Ctrl('h') => self.backspace(buf),
+            // The editor's own removes one character.
+            Key::Backspace if own || back_from(s, at, self.shiftwidth) != prev(s, at) => {
+                self.backspace(buf);
+            }
             Key::Ctrl('r') => self.insert_register = true,
             Key::Ctrl('t' | 'd') => {
                 let start = line_start(s, at);
@@ -1722,35 +1906,17 @@ impl Vim {
                     session.auto_indent = Some(at + 1);
                 }
             }
-            Key::Backspace => self.backspace(buf),
             Key::Delete => {
                 if at < s.len() {
                     buf.text.replace_range(at..next(s, at).max(at + 1), "");
                 }
             }
-            Key::Left => {
-                if at > line_start(s, at) {
-                    buf.cursor = prev(s, at);
+            _ if is_move(key) => {
+                if let Some(to) = moved(s, at, key) {
+                    buf.cursor = to;
+                    self.split_insert(at, Some(key), buf);
                 }
             }
-            Key::Right => {
-                if char_at(s, at).is_some() {
-                    buf.cursor = next(s, at);
-                }
-            }
-            Key::Up | Key::Down => {
-                let line = line_of(s, at);
-                let target = if key == Key::Down {
-                    line + 1
-                } else {
-                    line.wrapping_sub(1)
-                };
-                if target < line_count(s) {
-                    buf.cursor = at_column(s, start_of_line(s, target), column(s, at));
-                }
-            }
-            Key::Home => buf.cursor = line_start(s, at),
-            Key::End => buf.cursor = line_end(s, at),
             _ => {}
         }
         false
@@ -1758,6 +1924,7 @@ impl Vim {
 
     fn type_char(&mut self, c: char, buf: &mut Buffer) {
         let at = buf.cursor;
+        self.changed = true;
         if self.mode == Mode::Replace && char_at(&buf.text, at).is_some() {
             let old = char_at(&buf.text, at);
             let end = next(&buf.text, at);
@@ -1808,26 +1975,68 @@ impl Vim {
             buf.cursor = from;
             return;
         }
-        let from = prev(&buf.text, at);
+        let from = back_from(&buf.text, at, self.shiftwidth);
         buf.text.replace_range(from..at, "");
         buf.cursor = from;
     }
 
+    /// The cursor moved from `from` while typing: what was typed until now is a step to
+    /// undo, and typing goes on where the cursor is. `.` moves the same way
+    /// for a key, and otherwise repeats only what comes next.
+    fn split_insert(&mut self, from: usize, key: Option<Key>, buf: &mut Buffer) {
+        let Some(session) = &mut self.insert else {
+            return;
+        };
+        let (piece, typed) = session.piece(&buf.text, self.shiftwidth);
+        session.pieces.push(piece);
+        // A count repeats nothing once the cursor moved.
+        session.count = 1;
+        session.new_line = None;
+        session.replaced.clear();
+        if let Some(start) = session.auto_indent.take()
+            && line_start(&buf.text, from) == start
+            && line_start(&buf.text, buf.cursor) != start
+        {
+            strip_indent(start, buf);
+        }
+        session.start_text.clone_from(&buf.text);
+        session.start_cursor = buf.cursor;
+        if !typed.is_empty() {
+            self.last_inserted = typed;
+        }
+        if let Some(key) = key {
+            session.pieces.push(Piece::Move(key));
+        } else if let Some(change) = session.finished_change()
+            && !self.repeating
+        {
+            self.last_change = Some(change);
+        }
+        if self.depth == 0
+            && let Some((before, cursor)) = self.change_start.take()
+        {
+            // Undo goes back past a move nothing was typed before.
+            let began = if self.changed || before != buf.text {
+                buf.cursor
+            } else {
+                cursor
+            };
+            self.record(&before, buf, cursor);
+            self.change_start = Some((buf.text.clone(), began));
+            self.last_text.clone_from(&buf.text);
+        }
+        if key.is_none() {
+            self.resume(buf);
+        }
+    }
+
     fn finish_insert(&mut self, buf: &mut Buffer, interrupted: bool) {
         self.one_command = None;
-        let Some(session) = self.insert.take() else {
+        let Some(mut session) = self.insert.take() else {
             self.mode = Mode::Normal;
             return;
         };
-        let (p, old_end, new_end) = diff(&session.start_text, &buf.text);
-        let inserted = buf.text[p..new_end].to_owned();
-        let deleted_before = if p < session.start_cursor {
-            session.start_text[p..session.start_cursor.min(old_end)]
-                .chars()
-                .count()
-        } else {
-            0
-        };
+        let (piece, inserted) = session.piece(&buf.text, self.shiftwidth);
+        session.pieces.push(piece);
         if !interrupted && session.count > 1 && !session.replace {
             let piece = match &session.new_line {
                 Some(ind) => format!("\n{ind}{inserted}"),
@@ -1842,36 +2051,28 @@ impl Vim {
                 self.type_char(c, buf);
             }
         }
-        if let Some(start) = session.auto_indent {
-            let s = &buf.text;
-            if line_start(s, buf.cursor) == start {
-                let end = line_end(s, start);
-                if end > start && s[start..end].chars().all(is_blank) {
-                    buf.text.replace_range(start..end, "");
-                    buf.cursor = start;
-                }
-            }
+        if let Some(start) = session.auto_indent
+            && line_start(&buf.text, buf.cursor) == start
+        {
+            strip_indent(start, buf);
         }
         if buf.cursor > line_start(&buf.text, buf.cursor) {
             buf.cursor = prev(&buf.text, buf.cursor);
         }
         buf.cursor = clamp_normal(&buf.text, buf.cursor);
         self.mode = Mode::Normal;
-        self.last_inserted.clone_from(&inserted);
-        if let Some(mut change) = session.dot
+        if !(inserted.is_empty() && (session.resumed || session.pieces.len() > 1)) {
+            self.last_inserted = inserted;
+        }
+        if let Some(change) = session.finished_change()
             && !self.repeating
         {
-            change.insert = Some(Inserted {
-                deleted_before,
-                text: inserted,
-                replace: session.replace,
-            });
             self.last_change = Some(change);
         }
         if self.depth == 0
             && let Some((before, cursor)) = self.change_start.take()
         {
-            self.record(&before, &buf.text, cursor);
+            self.record(&before, buf, cursor);
         }
     }
 
@@ -1910,19 +2111,36 @@ impl Vim {
             command: change.command.clone(),
         };
         self.run(cmd, buf, host);
+        self.changed |= !self.failed;
         if let Some(ins) = &change.insert
             && matches!(self.mode, Mode::Insert | Mode::Replace)
         {
-            for _ in 0..ins.deleted_before {
-                self.backspace(buf);
-            }
-            if ins.replace {
-                for c in ins.text.chars() {
-                    self.type_char(c, buf);
+            for piece in &ins.pieces {
+                match piece {
+                    Piece::Text {
+                        deleted_before,
+                        text,
+                    } => {
+                        for _ in 0..*deleted_before {
+                            self.backspace(buf);
+                        }
+                        if ins.replace {
+                            for c in text.chars() {
+                                self.type_char(c, buf);
+                            }
+                        } else {
+                            buf.text.insert_str(buf.cursor, text);
+                            buf.cursor += text.len();
+                        }
+                    }
+                    Piece::Move(key) => {
+                        let from = buf.cursor;
+                        if let Some(to) = moved(&buf.text, from, *key) {
+                            buf.cursor = to;
+                            self.split_insert(from, Some(*key), buf);
+                        }
+                    }
                 }
-            } else {
-                buf.text.insert_str(buf.cursor, &ins.text);
-                buf.cursor += ins.text.len();
             }
             self.finish_insert(buf, false);
         }
@@ -1935,13 +2153,19 @@ impl Vim {
 
     // ----- Undo -----
 
-    fn record(&mut self, before: &str, after: &str, cursor: usize) {
-        if self.depth > 0 || before == after {
+    fn record(&mut self, before: &str, buf: &Buffer, cursor: usize) {
+        if self.depth > 0 {
+            return;
+        }
+        // As in Vim, pasting over the same text is a step too.
+        let changed = std::mem::take(&mut self.changed);
+        let after = buf.text.as_str();
+        if before == after && !changed {
             return;
         }
         let (p, old_end, new_end) = diff(before, after);
         self.undo.push(UndoEntry {
-            at: p,
+            at: if before == after { buf.cursor } else { p },
             cursor,
             removed: before[p..old_end].to_owned(),
             inserted: after[p..new_end].to_owned(),
@@ -1982,11 +2206,13 @@ impl Vim {
         }
         if undo {
             buf.text.replace_range(entry.at..end, then);
-            buf.cursor = clamp_normal(&buf.text, entry.cursor);
+            let cursor = buf.text.floor_char_boundary(entry.cursor);
+            buf.cursor = clamp_normal(&buf.text, cursor);
         } else {
             let before = buf.text.clone();
             buf.text.replace_range(entry.at..end, then);
-            buf.cursor = redone_at(&before, &buf.text, entry.cursor, buf.cursor);
+            let began = before.floor_char_boundary(entry.cursor);
+            buf.cursor = redone_at(&before, &buf.text, entry.at, began, buf.cursor);
         }
         self.curswant = None;
         if undo {
@@ -2029,10 +2255,9 @@ impl Vim {
         } else {
             self.visual_from = Some(buf.cursor);
         }
-        let len = buf.text.len();
         self.mode = mode;
-        self.anchor = anchor.min(len);
-        buf.cursor = cursor.min(len);
+        self.anchor = buf.text.floor_char_boundary(anchor);
+        buf.cursor = buf.text.floor_char_boundary(cursor);
     }
 
     /// The selection as a region: inclusive of the character under its end.
@@ -2046,7 +2271,8 @@ impl Vim {
         } else {
             (buf.cursor, self.anchor)
         };
-        let (a, b) = (a.min(s.len()), b.min(s.len()));
+        // The text may have changed since the selection began.
+        let (a, b) = (s.floor_char_boundary(a), s.floor_char_boundary(b));
         Some(if self.mode == Mode::VisualLine {
             Region {
                 start: line_start(s, a),
@@ -2579,6 +2805,7 @@ impl Vim {
         }
         out.push_str(&s[copied..]);
         buf.text = out;
+        self.changed = true;
         if lines > 2 || substitutions > 2 {
             self.message = Some(format!(
                 "{substitutions} substitution{} on {lines} line{}",
@@ -2708,6 +2935,57 @@ fn extent_end(s: &str, at: usize, extent: Extent) -> (Mode, usize) {
         Extent::Span(lines, col) => {
             let line = (line_of(s, at) + lines).min(line_count(s) - 1);
             (Mode::Visual, at_column(s, start_of_line(s, line), col))
+        }
+    }
+}
+
+fn changes_case(op: Op) -> bool {
+    matches!(op, Op::Lower | Op::Upper | Op::Toggle | Op::Rot13)
+}
+
+/// Whether a key moves the cursor while typing.
+fn is_move(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End
+    )
+}
+
+/// Where such a key goes, or `None` when it can't.
+fn moved(s: &str, at: usize, key: Key) -> Option<usize> {
+    let line = line_of(s, at);
+    let to_line = |line| at_column(s, start_of_line(s, line), column(s, at));
+    match key {
+        Key::Left => (at > line_start(s, at)).then(|| prev(s, at)),
+        Key::Right => char_at(s, at).map(|_| next(s, at)),
+        Key::Up => line.checked_sub(1).map(to_line),
+        Key::Down => (line + 1 < line_count(s)).then(|| to_line(line + 1)),
+        Key::Home => Some(line_start(s, at)),
+        Key::End => Some(line_end(s, at)),
+        _ => None,
+    }
+}
+
+/// Where Backspace goes back to: a level of indent in the spaces a line
+/// starts with, and otherwise one character.
+fn back_from(s: &str, at: usize, width: usize) -> usize {
+    let before = &s[line_start(s, at)..at];
+    let spaces = before.len() - before.trim_end_matches(' ').len();
+    if spaces == 0 || !before.chars().all(is_blank) {
+        return prev(s, at);
+    }
+    at - ((spaces - 1) % width.max(1) + 1)
+}
+
+/// Empties a line that holds only the indent it was given.
+fn strip_indent(start: usize, buf: &mut Buffer) {
+    let end = line_end(&buf.text, start);
+    if buf.text[start..end].chars().all(is_blank) {
+        buf.text.replace_range(start..end, "");
+        if buf.cursor >= end {
+            buf.cursor -= end - start;
+        } else if buf.cursor > start {
+            buf.cursor = start;
         }
     }
 }

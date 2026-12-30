@@ -1241,6 +1241,87 @@ fn text_from_an_input_method_is_typed_once(cx: &mut TestAppContext) {
     );
 }
 
+/// A body's code editor holding `text`, with Vim keys on.
+fn vim_editor<'a>(
+    root: PathBuf,
+    text: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<crate::code_editor::CodeEditor>,
+    &'a mut VisualTestContext,
+) {
+    let (w, cx) = window(Some(root), cx);
+    focus_tree(&w, cx);
+    cx.simulate_keystrokes("end enter");
+    let view = shown(&w, cx).expect("no request shown");
+    cx.update(|_, cx| crate::vim_mode::set_on(true, cx));
+    view.update_in(cx, |v, _, cx| v.show_section(Section::Body, cx));
+    let (body, _, _) = cx.read_entity(&view, |v, _| v.editors());
+    body.update_in(cx, |b, window, cx| b.set_kind(Kind::Text, window, cx));
+    cx.run_until_parked();
+    let code = cx.read_entity(&body, |b, _| b.code().unwrap());
+    code.update_in(cx, |c, window, cx| c.set_text(text, window, cx));
+    let handle = cx.read_entity(&code, crate::code_editor::CodeEditor::focus_handle);
+    cx.update(|window, cx| window.focus(&handle, cx));
+    cx.simulate_keystrokes("g g 0");
+    (code, cx)
+}
+
+#[gpui::test]
+fn moving_while_typing_with_vim_keys_starts_a_new_undo_step(cx: &mut TestAppContext) {
+    use crate::code_editor::CodeEditor;
+
+    let f = fixture(cx);
+    let (code, cx) = vim_editor(f.root.clone(), "abc\ndef", cx);
+    let text = |cx: &mut VisualTestContext| cx.read_entity(&code, CodeEditor::text);
+
+    // With an arrow key.
+    cx.simulate_keystrokes("i x right y escape");
+    assert_eq!(text(cx), "xaybc\ndef");
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(cx), "xabc\ndef");
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(cx), "abc\ndef");
+    cx.simulate_keystrokes("ctrl-r ctrl-r j 0 .");
+    assert_eq!(text(cx), "xaybc\nxdyef");
+    cx.simulate_keystrokes("u u u");
+    assert_eq!(text(cx), "abc\ndef");
+
+    // With a click, right after a letter.
+    cx.simulate_keystrokes("g g 0 i x");
+    let state = cx.read_entity(&code, |c, _| c.state().clone());
+    state.update(cx, |s, cx| s.set_selected_range(8..8, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("y escape");
+    assert_eq!(text(cx), "xabc\ndefy");
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(cx), "xabc\ndef");
+    // `.` types only what came after the click.
+    cx.simulate_keystrokes("ctrl-r g g 0 .");
+    assert_eq!(text(cx), "yxabc\ndefy");
+}
+
+#[gpui::test]
+fn backspace_with_vim_keys_removes_a_level_of_indent(cx: &mut TestAppContext) {
+    use crate::code_editor::CodeEditor;
+
+    let f = fixture(cx);
+    let (code, cx) = vim_editor(f.root.clone(), "    abc", cx);
+    let text = |cx: &mut VisualTestContext| cx.read_entity(&code, CodeEditor::text);
+    cx.simulate_keystrokes("shift-i backspace");
+    assert_eq!(text(cx), "  abc");
+    // One character everywhere else.
+    cx.simulate_keystrokes("x y backspace");
+    assert_eq!(text(cx), "  xabc");
+    // And all of a selection.
+    let state = cx.read_entity(&code, |c, _| c.state().clone());
+    state.update(cx, |s, cx| s.set_selected_range(0..2, cx));
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(text(cx), "xabc");
+    cx.simulate_keystrokes("escape u u");
+    assert_eq!(text(cx), "    abc");
+}
+
 /// An HTTP proxy, on a thread of its own, answering every plain request
 /// itself with "via proxy".
 fn serve_proxy() -> u16 {

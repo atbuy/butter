@@ -422,6 +422,149 @@ const CASES: &[(&str, &str, &str)] = &[
     ("a1\nb1\nc1\nd|1", ":%s/1/2/<CR>ugg<C-r>", "a2\nb2\nc2\nd|2"),
     ("|ab cd ef", "wvawd", "ab |ef"),
     ("|a(b)", "lvi(y$p", "a(b)|b"),
+    // Changing case puts the cursor where the operator began.
+    ("foo b|ar", "gUU", "|FOO BAR"),
+    ("  foo b|ar", "guu", "  |foo bar"),
+    (" |  foo", "g~~", " |  FOO"),
+    ("foo b|ar", "g??", "|sbb one"),
+    ("  foo\n  b|ar", "gUip", "|  FOO\n  BAR"),
+    ("  foo b|ar", "VU", "|  FOO BAR"),
+    ("  foo\n  b|ar", "gUk", "  F|OO\n  BAR"),
+    ("  foo\n  b|ar", "gU-", "  |FOO\n  BAR"),
+    ("  f|oo\n  bar", "gUj", "  F|OO\n  BAR"),
+    ("  f|oo\n  bar", "2gUU", "  F|OO\n  BAR"),
+    ("foo b|ar", "guu.", "|foo bar"),
+    // A count of lines from the last line fails.
+    ("a\nb|c", "2dd", "a\nb|c"),
+    ("a\n|b\nc", "5dd", "|a"),
+    // A change that leaves the text the same is still a step to undo.
+    ("|ab ab", "yiwwviwpu", "ab |ab"),
+    ("a|b\nab", "yyVpu", "a|b\nab"),
+    ("|ab", "rbrbu", "|bb"),
+    ("|ab", "xguuu", "|b"),
+    ("|ab", "x:s/b/b/<CR>u", "|b"),
+    ("|ab", "xcwb<Esc>u", "|b"),
+    ("|ab", "xia<BS><Esc>u", "|b"),
+    ("|ab", "xi<Esc>u", "|ab"),
+    ("|ab", "xqqguuqu", "|b"),
+    ("|ab", "xguu.uu", "|b"),
+    ("ab c|d\nx", "guuGu<C-r>", "ab c|d\nx"),
+    ("a\nb\n|c", ":1s/a/a/<CR>u0<C-r>", "|a\nb\nc"),
+    // No bracket on the line: `%` fails. (Neovim's matchit plugin differs.)
+    ("foo b|ar", "d%", "foo b|ar"),
+    ("a|b (c)", "d%", "|a"),
+    // Backspace in an indent removes one level of it.
+    ("  |foo", "I<BS>x<Esc>", "|xfoo"),
+    ("    |foo", "I<BS>x<Esc>", "  |xfoo"),
+    ("     |foo", "I<BS>x<Esc>", "    |xfoo"),
+    ("    fo|o", "I<BS><BS>x<Esc>", "|xfoo"),
+    ("    |foo", "I<C-h>x<Esc>", "  |xfoo"),
+    ("    |foo", "o<BS>x<Esc>", "    foo\n  |x"),
+    ("  a  |b", "i<BS>x<Esc>", "  a |xb"),
+    ("a\n|  b", "i<BS>x<Esc>", "a|x  b"),
+    ("     |foo\n    bar", "I<BS>x<Esc>j.", "    xfoo\n  |xbar"),
+    ("    |foo", "I<BS>x<Esc>u", "    |foo"),
+    // Moving the cursor while typing starts a new step to undo. `.` moves too.
+    (
+        "|abc def\nghi jkl",
+        "ix<Right>y<Esc>u",
+        "xa|bc def\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "ix<Right>y<Esc>uu",
+        "|abc def\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "ix<Right>y<Esc>uu<C-r>",
+        "|xabc def\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "ix<Right>y<Esc>uu<C-r><C-r>",
+        "xa|ybc def\nghi jkl",
+    ),
+    ("|abc def\nghi jkl", "ix<Down>y<Esc>u", "xabc def\ng|hi jkl"),
+    ("|abc def\nghi jkl", "ix<End><Esc>u", "|abc def\nghi jkl"),
+    (
+        "|abc def\nghi jkl",
+        "ixz<Left>yw<Esc>.",
+        "xyxy|wzwzabc def\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "ix<Right>y<Esc>.",
+        "xaxy|ybc def\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "ix<Down>y<Esc>0.",
+        "xabc def\nx|ygyhi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "ix<Right>y<Esc>.u",
+        "xa|ybc def\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "3ix<Left>y<Esc>",
+        "|yxabc def\nghi jkl",
+    ),
+    ("|abc", "3ox<Left>y<Esc>", "abc\n|yx"),
+    (
+        "|abc def\nghi jkl",
+        "cwxz<Left>y<Esc>w.",
+        "xyz x|yz\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "Rxz<Right>y<Esc>u",
+        "xzc| def\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "ix<Right>y<Esc>\".p",
+        "xay|ybc def\nghi jkl",
+    ),
+    ("  |ab", "o<Up><Esc>", " | ab\n"),
+    ("  |ab", "o<Left><Esc>", "  ab\n|  "),
+    ("|a\nb\nc", "A;<Left>x<Esc>j.j.", "ax;\nbx;\nc|x;"),
+    ("|abc", "qqix<Right>y<Esc>q@qu", "xa|ybc"),
+    // So does a command after Control-O, but `.` only types what came after.
+    ("|abc def\nghi jkl", "ix<C-o>wy<Esc>u", "xabc |def\nghi jkl"),
+    ("|abc def\nghi jkl", "ix<C-o>wy<Esc>uu", "|abc def\nghi jkl"),
+    (
+        "|abc def\nghi jkl",
+        "ix<C-o>xy<Esc>uu",
+        "x|abc def\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "ix<C-o>wy<Esc>.",
+        "xabc |yydef\nghi jkl",
+    ),
+    ("|abc def\nghi jkl", "ix<C-o>x<Esc>.", "|bc def\nghi jkl"),
+    (
+        "|abc def\nghi jkl",
+        "3ix<C-o>ly<Esc>",
+        "xa|ybc def\nghi jkl",
+    ),
+    (
+        "|abc def\nghi jkl",
+        "ix<C-o>xy<Esc>uuu",
+        "|abc def\nghi jkl",
+    ),
+    ("|abc def", "Rx<C-o>ly<Esc>", "xb|y def"),
+    ("  |ab\ncd", "o<C-o>hy<Esc>", "  ab\n|y\ncd"),
+    ("|ab", "ix<C-o>x<Esc>u", "x|ab"),
+    ("|ab\ncd", "A<C-o>x!<Esc>", "a|!\ncd"),
+    ("abc |def", "ixz<Left><C-u>y<Esc>", "abc |yzdef"),
+    ("  a\n  b|c", "Vku", "  |a\n  bc"),
+    // Lines pasted over the last one.
+    ("|a\nb", "yyjVp", "a\n|a"),
+    ("|a\nb\nc", "yyjVjp", "a\n|a"),
 ];
 
 struct Clipboard(Option<String>);
@@ -508,7 +651,15 @@ fn neovim_agrees_with_every_case() {
     std::fs::write(&input, serde_json::to_string(&cases).unwrap()).unwrap();
     std::fs::write(&script, NEOVIM_SCRIPT).unwrap();
     let status = Command::new("nvim")
-        .args(["--headless", "--clean", "-n", "-i", "NONE", "-l"])
+        .args([
+            "--headless",
+            "--clean",
+            "--noplugin",
+            "-n",
+            "-i",
+            "NONE",
+            "-l",
+        ])
         .arg(&script)
         .arg(&input)
         .arg(&out)
@@ -606,6 +757,21 @@ fn the_plus_register_is_the_system_clipboard() {
         vim.key(k, &mut buf, &mut clipboard);
     }
     assert_eq!(buf.text, "foo bar\nline");
+}
+
+/// Neovim 0.13 itself types into the middle of the letter for `vA`.
+#[test]
+fn a_selection_can_end_in_a_letter_of_several_bytes() {
+    let cases = [
+        ("|é b", "vAx<Esc>", "é|x b"),
+        ("|aé b", "vlAx<Esc>", "aé|x b"),
+        ("|é b", "yiwwviwp", "é |é"),
+        ("|日本", "vld", "|"),
+        ("|日本 x", "ylvp", "|日本 x"),
+    ];
+    for (start, keys, expected) in cases {
+        assert_eq!(run(start, keys).0, expected, "{start:?} + {keys}");
+    }
 }
 
 #[test]
