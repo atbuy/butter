@@ -40,9 +40,13 @@ use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use butter_core::specification::address::{self, Address};
+use butter_core::specification::sync::Changes;
+
 use crate::api_spec;
 
 /// What is needed to send one request.
+#[derive(Clone)]
 pub struct Job {
     pub collection: Arc<Collection>,
     /// The request's file, relative to the collection root.
@@ -152,6 +156,88 @@ pub fn send(job: Job) -> JoinHandle<Sent> {
     send_together(vec![job]).remove(0).handle
 }
 
+/// Gets the API description at `url`, which is typed as it is, with the
+/// collection's certificates and proxy when there is one.
+pub fn fetch_description(url: &str, job: Option<Job>) -> JoinHandle<Result<String, String>> {
+    let mut resolved = Variables::new().resolve("");
+    url.trim().clone_into(&mut resolved.text);
+    spawn(async move {
+        let client = tokio::task::spawn_blocking(move || {
+            if let Some(job) = job {
+                return client_for(&job);
+            }
+            let mut client = client().clone();
+            if let Ok(rules) = butter_core::local::system_proxies() {
+                client.use_proxies(rules);
+            }
+            client
+        })
+        .await
+        .map_err(|err| format!("can't start: {err}"))?;
+        address::fetch(&client, &resolved).await
+    })
+}
+
+/// The client with what the job's collection has set for this machine.
+fn client_for(job: &Job) -> Client {
+    let open_store = || open_store(&job.collection, job.secrets.as_ref(), &job.protection);
+    let (client, _) = job
+        .local
+        .configure(&job.collection.root, client(), open_store);
+    client
+}
+
+/// What [`sync_spec`] got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncedSpec {
+    /// Whether it isn't what was kept before.
+    pub changed: bool,
+    /// How many operations the requests differ in; `None` when they follow
+    /// another environment.
+    pub differences: Option<usize>,
+}
+
+/// Fetches the API spec at `address` with the job's environment, and keeps
+/// it as that one's copy.
+pub fn sync_spec(job: Job, address: Address) -> JoinHandle<Result<SyncedSpec, String>> {
+    spawn(async move {
+        let stopped = |err: tokio::task::JoinError| format!("syncing stopped: {err}");
+        let (job, mut address, client, url) = tokio::task::spawn_blocking(move || {
+            let collection = &job.collection;
+            let name = job.environment.as_deref();
+            let environment = name.and_then(|name| collection.environment(name));
+            let store: Box<dyn SecretStore> = match environment {
+                Some(env) if env.variables.iter().any(|v| v.secret) => {
+                    open_store(collection, job.secrets.as_ref(), &job.protection)
+                }
+                _ => Box::new(MemoryStore::new()),
+            };
+            let url = address.resolve(collection, name, store.as_ref())?;
+            let client = client_for(&job);
+            Ok::<_, String>((job, address, client, url))
+        })
+        .await
+        .map_err(stopped)??;
+        let text = address::fetch(&client, &url).await?;
+        tokio::task::spawn_blocking(move || {
+            let saved = address.save(&job.collection, job.environment.as_deref(), &text)?;
+            let follows = !address.per_environment() || address.follows == job.environment;
+            let differences = || {
+                let specs = api_spec::of(&job.collection, None);
+                let specification = specs.at(&address.dir)?.ok()?;
+                let changes = Changes::of(&job.collection, &address.dir, specification).ok()?;
+                Some(changes.list.len())
+            };
+            Ok(SyncedSpec {
+                changed: saved.changed,
+                differences: if follows { differences() } else { None },
+            })
+        })
+        .await
+        .map_err(stopped)?
+    })
+}
+
 /// One of the requests sent together.
 pub struct Sending {
     /// Works as [`send`]'s does.
@@ -231,7 +317,8 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
     // Read while the response is on its way.
     let specs = job.local.checks_responses().then(|| {
         let collection = Arc::clone(&job.collection);
-        tokio::task::spawn_blocking(move || api_spec::of(&collection))
+        let environment = job.environment.clone();
+        tokio::task::spawn_blocking(move || api_spec::of(&collection, environment.as_deref()))
     });
     moments.left.get_or_init(Instant::now);
     let result = client
@@ -523,7 +610,7 @@ fn specs_for_run(
     if !job.local.checks_responses() {
         return None;
     }
-    let specs = api_spec::of(&job.collection);
+    let specs = api_spec::of(&job.collection, job.environment.as_deref());
     for problem in specs.problems() {
         tx.send_blocking(RunUpdate::Warning(capitalized(problem)))
             .ok();

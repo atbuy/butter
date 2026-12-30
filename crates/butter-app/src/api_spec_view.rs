@@ -2,6 +2,8 @@
 //! requests and tests cover of them, and what each takes and answers with.
 //! It is only read here; the file is edited elsewhere.
 
+mod source;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,15 +12,15 @@ use butter_core::collection::{Collection, Node};
 use butter_core::model::Method;
 use butter_core::specification::sync::Changes;
 use butter_core::specification::{
-    self, Answer, Content, CoveredOperation, Field, Missing, Outline, Specification, Specifications,
+    self, Answer, Content, CoveredOperation, Field, Missing, Outline, Specifications,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, Role, ScrollHandle, ScrollStrategy, SharedString, SharedUri,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
-    Window, div, px, relative, uniform_list,
+    Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    ScrollHandle, ScrollStrategy, SharedString, SharedUri, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px, relative,
+    uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -39,6 +41,8 @@ use crate::session::Session;
 use crate::sidebar::{ROW_HEIGHT, method_label, sentence};
 use crate::theme;
 use crate::ui::{self, Inactive as _};
+
+use source::{Kind, Problem, Section, Source};
 
 /// Where these tabs sit among the collection's files: a folder no request
 /// can be in. A folder's own spec is at `.butter/api-spec/<folder>`.
@@ -103,6 +107,8 @@ struct Listed {
     method: Option<Method>,
     path: SharedString,
     covered: CoveredOperation,
+    /// Whether the spec the requests follow has it.
+    addable: bool,
 }
 
 impl Listed {
@@ -175,6 +181,19 @@ pub struct ApiSpecView {
     search: Entity<InputState>,
     query: String,
     shown: Option<Shown>,
+    /// Where it comes from, once read.
+    source: Option<Source>,
+    section: Section,
+    /// What was picked to come from instead, until it is said which.
+    kind: Option<Kind>,
+    address: Entity<InputState>,
+    /// Whether that field still has the address used before.
+    refill: bool,
+    /// The environments whose spec is being fetched.
+    syncing: HashSet<Option<String>>,
+    problem: Option<Problem>,
+    /// The environment the spec was read for.
+    environment: Option<String>,
     /// To show once the spec is read.
     wanted: Option<Wanted>,
     /// The operation whose request is being added.
@@ -183,7 +202,7 @@ pub struct ApiSpecView {
     list: UniformListScrollHandle,
     detail: ScrollHandle,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<ApiSpecEvent> for ApiSpecView {}
@@ -197,8 +216,24 @@ impl ApiSpecView {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search operations"));
+        let address =
+            cx.new(|cx| InputState::new(window, cx).placeholder("{{baseUrl}}/openapi.json"));
+        let environment = session.read(cx).environment().map(str::to_owned);
         let subscriptions = [
-            cx.observe(&session, |_, _, cx| cx.notify()),
+            cx.observe(&session, |this, session, cx| {
+                let environment = session.read(cx).environment();
+                if environment != this.environment.as_deref() {
+                    this.environment = environment.map(str::to_owned);
+                    this.problem = None;
+                    this.refresh(cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&address, |this, _, event, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.use_address(cx),
+                _ => {}
+            }),
             cx.subscribe(&search, |this, input, event, cx| match event {
                 InputEvent::Change => {
                     this.query = input.read(cx).value().to_string();
@@ -228,6 +263,14 @@ impl ApiSpecView {
             search,
             query: String::new(),
             shown: None,
+            source: None,
+            section: Section::Operations,
+            kind: None,
+            address,
+            refill: true,
+            syncing: HashSet::new(),
+            problem: None,
+            environment,
             wanted: None,
             adding: None,
             reading: Task::ready(()),
@@ -264,6 +307,7 @@ impl ApiSpecView {
 
     /// Shows the operation wanted, once the spec is read.
     pub fn show(&mut self, wanted: Wanted, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = Section::Operations;
         // It is found even when the list was narrowed to others.
         self.filter = Filter::All;
         self.query.clear();
@@ -280,20 +324,28 @@ impl ApiSpecView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let collection = Arc::clone(&self.collection);
         let dir = self.dir.clone();
+        let environment = self.environment.clone();
         self.reading = cx.spawn(async move |this, cx| {
             let read = cx
-                .background_spawn(async move { read(&collection, &dir) })
+                .background_spawn(async move {
+                    let environment = environment.as_deref();
+                    let source = Source::read(&collection, &dir, environment)?;
+                    Some((source, read(&collection, &dir, environment)?))
+                })
                 .await;
             this.update(cx, |this, cx| this.take(read, cx)).ok();
         });
     }
 
-    fn take(&mut self, read: Option<State>, cx: &mut Context<Self>) {
-        let Some(read) = read else {
+    fn take(&mut self, read: Option<(Source, State)>, cx: &mut Context<Self>) {
+        let Some((source, read)) = read else {
             // Its link is gone, and this tab next.
             return;
         };
         self.state = read;
+        let used = |source: &Source| source.address().map(|a| a.text.clone());
+        self.refill |= self.source.as_ref().map(used) != Some(used(&source));
+        self.source = Some(source);
         self.adding = None;
         // The sidebar says whether the file is there.
         self.session.update(cx, Session::look_for_specs);
@@ -601,12 +653,10 @@ impl ApiSpecView {
             return;
         }
         let (name, title) = (operation.name.clone(), operation.title.clone());
-        let Some(specs) = self.spec().map(|spec| Arc::clone(&spec.specs)) else {
-            return;
-        };
         self.adding = Some(name.clone());
         self.change(
             move |collection, dir| {
+                let specs = api_spec::of(collection, None);
                 let specification = specs
                     .at(dir)
                     .unwrap_or(Err("the API spec is gone"))
@@ -620,39 +670,6 @@ impl ApiSpecView {
             cx,
         );
         cx.notify();
-    }
-
-    fn choose_file(cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = picked.await
-                && let Some(path) = paths.pop()
-            {
-                this.update(cx, |this, cx| this.use_file(path, cx)).ok();
-            }
-        })
-        .detach();
-    }
-
-    /// Has the requests come from the spec in `file` from now on.
-    fn use_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-        self.change(
-            move |collection, dir| {
-                Specification::read(&file)?;
-                specification::remember(collection, dir, &file)
-            },
-            |_, _, _| {},
-            cx,
-        );
-    }
-
-    fn remove_link(&mut self, cx: &mut Context<Self>) {
-        self.change(specification::forget, |_, (), _| {}, cx);
     }
 
     fn file(&self, cx: &App) -> Option<PathBuf> {
@@ -682,8 +699,8 @@ impl ApiSpecView {
 
 /// Reads the spec named for `dir` and what the collection covers of it;
 /// `None` when none is named.
-fn read(collection: &Collection, dir: &Path) -> Option<State> {
-    let specs = api_spec::of(collection);
+fn read(collection: &Collection, dir: &Path, environment: Option<&str>) -> Option<State> {
+    let specs = api_spec::of(collection, environment);
     let specification = match specs.at(dir)? {
         Ok(specification) => specification,
         Err(why) => {
@@ -698,6 +715,10 @@ fn read(collection: &Collection, dir: &Path) -> Option<State> {
             });
         }
     };
+    // The requests follow one spec: another environment's has operations
+    // that can't be added from it.
+    let followed = api_spec::of(collection, None);
+    let followed = followed.at(dir).and_then(Result::ok);
     let covered = specs.covered(collection, dir);
     let mut by_name: HashMap<String, CoveredOperation> = specification
         .operations()
@@ -720,6 +741,7 @@ fn read(collection: &Collection, dir: &Path) -> Option<State> {
                 method: operation.method.parse().ok(),
                 path: operation.path.to_owned().into(),
                 covered: by_name.remove(&name)?,
+                addable: followed.is_some_and(|s| s.operation(&name).is_some()),
                 name,
             })
         })
@@ -951,9 +973,7 @@ impl ApiSpecView {
     }
 
     fn render_bar(&self, title: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = theme::colors(cx);
         let checks = self.session.read(cx).local().checks_responses();
-        let file = self.shown_file(cx).unwrap_or_default();
         h_flex()
             .flex_none()
             .h(px(ui::HEADER_HEIGHT))
@@ -969,16 +989,7 @@ impl ApiSpecView {
                     .font_semibold()
                     .child(title),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family("JetBrains Mono")
-                    .text_size(px(12.0))
-                    .text_color(colors.text_secondary)
-                    .child(file),
-            )
+            .children(self.render_whence(cx))
             .child(
                 div()
                     .debug_selector(|| "check-responses".to_owned())
@@ -993,17 +1004,36 @@ impl ApiSpecView {
                             })),
                     ),
             )
+            .child(self.render_bar_button(cx))
+    }
+
+    fn render_operations(
+        &self,
+        spec: &Spec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let detail = self
+            .shown
+            .as_ref()
+            .zip(self.shown_operation())
+            .map(|(shown, operation)| {
+                self.render_detail(operation, shown, window, cx)
+                    .into_any_element()
+            });
+        h_resizable("spec-list-and-detail")
             .child(
-                ui::button("open-spec-file")
-                    .ghost()
-                    .icon(Icon::empty().path("icons/external-link.svg"))
-                    .label("Open in editor")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(file) = this.file(cx) {
-                            cx.open_with_system(&file);
-                        }
-                    })),
+                resizable_panel()
+                    .size(px(372.0))
+                    .size_range(px(300.0)..px(f32::MAX))
+                    .child(self.render_list(spec, cx)),
             )
+            .child(
+                resizable_panel()
+                    .size_range(px(360.0)..px(f32::MAX))
+                    .children(detail),
+            )
+            .into_any_element()
     }
 
     fn render_list(&self, spec: &Spec, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1077,6 +1107,9 @@ impl ApiSpecView {
     /// of several, or adds the one that is missing.
     fn render_request_button(&self, operation: &Listed, cx: &mut Context<Self>) -> AnyElement {
         let requests = &operation.covered.requests;
+        if requests.is_empty() && !operation.addable {
+            return div().into_any_element();
+        }
         if requests.is_empty() {
             return ui::button("add-request")
                 .debug_selector(|| "add-request".to_owned())
@@ -1691,41 +1724,42 @@ impl Focusable for ApiSpecView {
 
 impl Render for ApiSpecView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.refill {
+            self.refill = false;
+            self.fill_address(window, cx);
+        }
         let root = v_flex().size_full();
-        let spec = match &self.state {
+        let from_address = self.source.as_ref().and_then(Source::address).is_some();
+        let (title, content) = match &self.state {
             // It takes a moment at most.
             State::Reading => return root.track_focus(&self.focus),
-            State::Failed { missing, why } => {
+            // Without its file there is nothing else to see here.
+            State::Failed { missing, why } if !from_address => {
                 return root
                     .track_focus(&self.focus)
                     .child(self.render_failed(*missing, why, cx));
             }
-            State::Ready(spec) => spec,
+            State::Failed { why, .. } => {
+                let content = match self.section {
+                    Section::Source => self.render_source(cx),
+                    Section::Operations if self.is_unsynced() => self.render_unsynced(cx),
+                    Section::Operations => self.render_failed(false, why, cx),
+                };
+                let content = div().size_full().track_focus(&self.focus).child(content);
+                ("API spec".into(), content.into_any_element())
+            }
+            State::Ready(spec) => {
+                let content = match self.section {
+                    Section::Source => self.render_source(cx),
+                    Section::Operations => self.render_operations(spec, window, cx),
+                };
+                (spec.title.clone(), content)
+            }
         };
-        let detail = self
-            .shown
-            .as_ref()
-            .zip(self.shown_operation())
-            .map(|(shown, operation)| {
-                self.render_detail(operation, shown, window, cx)
-                    .into_any_element()
-            });
-        root.child(self.render_bar(spec.title.clone(), cx)).child(
-            div().flex_1().min_h_0().child(
-                h_resizable("spec-list-and-detail")
-                    .child(
-                        resizable_panel()
-                            .size(px(372.0))
-                            .size_range(px(300.0)..px(f32::MAX))
-                            .child(self.render_list(spec, cx)),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size_range(px(360.0)..px(f32::MAX))
-                            .children(detail),
-                    ),
-            ),
-        )
+        root.child(self.render_bar(title, cx))
+            .children(self.render_problem(cx))
+            .child(self.render_sections(cx))
+            .child(div().flex_1().min_h_0().child(content))
     }
 }
 

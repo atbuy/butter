@@ -274,8 +274,10 @@ impl Sidebar {
             status: None,
             count: 0,
             expanded: false,
-            problems: (!place.exists)
-                .then(|| format!("{} isn’t there", crate::paths::display_path(&place.file)).into()),
+            problems: (!place.exists).then(|| match &place.address {
+                Some(address) => format!("{address} wasn’t synced yet").into(),
+                None => format!("{} isn’t there", crate::paths::display_path(&place.file)).into(),
+            }),
         })
     }
 
@@ -2237,11 +2239,17 @@ fn script_owner(path: &Path, ext: &str) -> Option<PathBuf> {
 }
 
 /// A message from the core as a sentence: capital first letter, full stop.
+/// An address it starts with stays as it is.
 pub(crate) fn sentence(message: &str) -> String {
     let mut chars = message.chars();
-    let mut out: String = chars
-        .next()
-        .map_or_default(|c| c.to_uppercase().chain(chars).collect());
+    let first = message.split_whitespace().next().unwrap_or_default();
+    let mut out: String = if first.contains("://") {
+        message.to_owned()
+    } else {
+        chars
+            .next()
+            .map_or_default(|c| c.to_uppercase().chain(chars).collect())
+    };
     if !out.ends_with(['.', '!', '?']) {
         out.push('.');
     }

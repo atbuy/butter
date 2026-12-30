@@ -1,7 +1,7 @@
 //! Comparing responses with the API spec their requests come from.
 //!
-//! A spec can take a while to read, so the last collection's are kept until
-//! one of their files changes. Call these off the UI thread.
+//! A spec can take a while to read, so the last few are kept until one of
+//! their files changes: each environment can have its own. Call these off the UI thread.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,13 +23,22 @@ struct Known {
     specs: Arc<Specifications>,
 }
 
-static LAST: Mutex<Option<Known>> = Mutex::new(None);
+/// How many are kept: the spec of as many environments.
+const KEPT: usize = 6;
 
-/// The specs of `collection`, read again only when their files changed.
-pub fn of(collection: &Collection) -> Arc<Specifications> {
-    let files: Files = specification::files(collection)
+/// The last used first.
+static LAST: Mutex<Vec<Known>> = Mutex::new(Vec::new());
+
+/// The specs that say what `environment` answers with, or those the
+/// requests follow, read again only when their files changed.
+pub fn of(collection: &Collection, environment: Option<&str>) -> Arc<Specifications> {
+    let environment = environment
+        .and_then(|name| collection.environment(name))
+        .map(|e| e.name.as_str());
+    let files: Files = specification::links(collection)
         .into_iter()
-        .map(|(dir, file)| {
+        .map(|(dir, link)| {
+            let file = link.file(environment);
             let about = std::fs::metadata(&file)
                 .ok()
                 .and_then(|m| Some((m.modified().ok()?, m.len())));
@@ -37,19 +46,39 @@ pub fn of(collection: &Collection) -> Arc<Specifications> {
         })
         .collect();
     let last = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(known) = &*last()
-        && known.root == collection.root
-        && known.files == files
-        && !files.is_empty()
+    let is_same = |known: &Known| known.root == collection.root && known.files == files;
     {
-        return Arc::clone(&known.specs);
+        let mut last = last();
+        if !files.is_empty()
+            && let Some(ix) = last.iter().position(is_same)
+        {
+            let known = last.remove(ix);
+            let specs = Arc::clone(&known.specs);
+            last.insert(0, known);
+            return specs;
+        }
     }
-    let specs = Arc::new(Specifications::of(collection).only_known());
-    *last() = Some(Known {
-        root: collection.root.clone(),
-        files,
-        specs: Arc::clone(&specs),
+    let specs = Specifications::of_environment(collection, environment).only_known();
+    let specs = Arc::new(specs);
+    let mut last = last();
+    // Those of the same files before they changed.
+    last.retain(|known| {
+        known.root != collection.root
+            || !known
+                .files
+                .iter()
+                .map(|f| &f.1)
+                .eq(files.iter().map(|f| &f.1))
     });
+    last.insert(
+        0,
+        Known {
+            root: collection.root.clone(),
+            files,
+            specs: Arc::clone(&specs),
+        },
+    );
+    last.truncate(KEPT);
     specs
 }
 

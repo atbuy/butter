@@ -741,3 +741,73 @@ fn api_spec_tab() {
         std::fs::rename(&away, &spec).unwrap();
     }
 }
+
+/// Renders the API spec's tab when the spec comes from an address: its
+/// environments, a sync that failed, before the first sync, and importing
+/// from one.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn api_spec_address() {
+    use butter_core::collection::Collection;
+    use butter_core::specification::address::{address, follow};
+
+    /// Where the Source tab and the Sync button are.
+    const SOURCE: (f32, f32) = (375.0, 143.0);
+    const SYNC: (f32, f32) = (1149.0, 103.0);
+
+    let (_home, root, dir) = prepare();
+    std::fs::write(
+        root.join("collection.butter"),
+        format!(
+            "{}specification = \"{{{{baseUrl}}}}/openapi.json\"\n",
+            FILES[0].1
+        ),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/screenshots/openapi.yaml"),
+    )
+    .unwrap();
+    let mut stage = Stage::open(&root, "orders/get-order.butter", Appearance::Dark, 2.0);
+    stage.act(actions::ShowApiSpec);
+    stage.wait(900);
+    save_small(
+        &stage.picture(),
+        &dir.join("api-spec-address-first-dark.png"),
+    );
+    drop(stage);
+
+    let collection = Collection::open(&root).unwrap();
+    let names: Vec<String> = collection
+        .environments
+        .iter()
+        .map(|e| e.name.clone())
+        .collect();
+    for name in &names[..names.len().min(2)] {
+        address(&collection, std::path::Path::new(""))
+            .unwrap()
+            .save(&collection, Some(name), &text)
+            .unwrap();
+    }
+    follow(&collection, std::path::Path::new(""), &names[0]).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        let keep = |stage: &mut Stage, what: &str| {
+            let path = dir.join(format!("api-spec-address-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        };
+        stage.act(actions::ShowApiSpec);
+        stage.wait(900);
+        keep(&mut stage, "operations");
+        stage.click(SOURCE.0, SOURCE.1);
+        stage.wait(300);
+        keep(&mut stage, "source");
+        stage.click(SYNC.0, SYNC.1);
+        stage.wait(900);
+        keep(&mut stage, "problem");
+        stage.act(actions::ImportFile);
+        stage.wait(500);
+        keep(&mut stage, "import");
+    }
+}

@@ -42,6 +42,7 @@ mod history_list;
 mod history_view;
 mod html_preview;
 mod import_dialog;
+mod import_from;
 mod keymap;
 mod kv_table;
 mod language_server;

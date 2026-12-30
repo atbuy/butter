@@ -44,6 +44,7 @@ use crate::env_switcher::EnvSwitcher;
 use crate::example_view::Answered;
 use crate::flight::Target;
 use crate::history_list::{HistoryList, HistoryListEvent};
+use crate::import_from::{ImportFrom, ImportFromEvent};
 use crate::layout::Layout;
 use crate::palette::Palette;
 use crate::paths::display_path;
@@ -1294,21 +1295,33 @@ impl Workspace {
         reason = "action handlers are methods of the view"
     )]
     fn on_import(&mut self, _: &ImportFile, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await
-                && !paths.is_empty()
-            {
-                this.update_in(cx, |this, window, cx| this.import(paths, window, cx))
-                    .ok();
+        self.ask_what_to_import(window, cx);
+    }
+
+    /// Shows the first step of an import: files, or an address.
+    pub fn ask_what_to_import(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ImportFrom> {
+        let job = match &self.screen {
+            Screen::Collection(open) => {
+                let session = open.session.read(cx);
+                Some(session.job(Path::new(""), butter_core::model::Request::default()))
             }
+            _ => None,
+        };
+        let this = cx.entity().downgrade();
+        crate::import_from::open_dialog(job, window, cx, move |chosen, window, cx| {
+            this.update(cx, |this, cx| match chosen {
+                ImportFromEvent::Files(paths) => this.import(paths.clone(), window, cx),
+                ImportFromEvent::Loaded(loaded) => {
+                    let destination = this.import_destination(cx);
+                    Self::show_import((**loaded).clone(), destination, window, cx);
+                }
+            })
+            .ok();
         })
-        .detach();
     }
 
     /// Files or a folder dropped on the window: a folder opens as a
@@ -1329,7 +1342,24 @@ impl Workspace {
     /// Reads `paths` and shows the Import dialog for them: into the folder
     /// selected in the open collection, or a new collection.
     pub fn import(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let destination = match &self.screen {
+        let destination = self.import_destination(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move { crate::import_dialog::load(&paths) })
+                .await;
+            this.update_in(cx, |_, window, cx| match loaded {
+                Err(message) => {
+                    crate::toast::show(crate::toast::Toast::error_message(&message), cx);
+                }
+                Ok(loaded) => Self::show_import(loaded, destination, window, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn import_destination(&self, cx: &App) -> crate::import_dialog::Destination {
+        match &self.screen {
             Screen::Collection(open) => crate::import_dialog::Destination::Into {
                 root: open.collection.root.clone(),
                 dir: open.sidebar.read(cx).target_dir(),
@@ -1344,32 +1374,22 @@ impl Workspace {
                     ),
                 }
             }
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let loaded = cx
-                .background_spawn(async move { crate::import_dialog::load(&paths) })
-                .await;
-            this.update_in(cx, |_, window, cx| match loaded {
-                Err(message) => {
-                    crate::toast::show(crate::toast::Toast::error_message(&message), cx);
-                }
-                Ok(loaded) => {
-                    let this = cx.entity().downgrade();
-                    crate::import_dialog::open_dialog(
-                        loaded,
-                        destination,
-                        window,
-                        cx,
-                        move |done, window, cx| {
-                            this.update(cx, |this, cx| this.imported(&done, window, cx))
-                                .ok();
-                        },
-                    );
-                }
-            })
-            .ok();
-        })
-        .detach();
+        }
+    }
+
+    fn show_import(
+        loaded: crate::import_dialog::Loaded,
+        destination: crate::import_dialog::Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        crate::import_dialog::open_dialog(loaded, destination, window, cx, {
+            move |done, window, cx| {
+                this.update(cx, |this, cx| this.imported(&done, window, cx))
+                    .ok();
+            }
+        });
     }
 
     /// Shows what an import made: a new collection opens, an open one is

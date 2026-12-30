@@ -504,3 +504,245 @@ fn without_a_spec_there_is_no_row_and_the_command_says_so(cx: &mut TestAppContex
     assert!(active_spec(&w, cx).is_none());
     assert_eq!(toasts(cx), ["This collection has no API spec"]);
 }
+
+// ----- From an address -----
+
+/// The spec at an address, where `/health` answers with `status` as `kind`.
+fn served(version: &str, kind: &str) -> String {
+    serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Shop", "version": version},
+        "paths": {"/health": {"get": {
+            "summary": "Health",
+            "responses": {"200": {"description": "OK", "content": {"application/json": {
+                "schema": {"type": "object", "properties": {"status": {"type": kind}}},
+            }}}},
+        }}},
+    })
+    .to_string()
+}
+
+/// A server that has `spec` at `/openapi.json`, when it has one, and whose
+/// `/health` says `status` is 1.
+fn described_by(spec: Option<String>) -> TestServer {
+    serve(move |head| {
+        if !head.starts_with("GET /openapi.json ") {
+            return Some(json_reply(r#"{"status":1}"#));
+        }
+        Some(spec.as_ref().map_or_else(
+            || b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            |spec| json_reply(spec),
+        ))
+    })
+}
+
+/// The collection with a spec at `{{baseUrl}}/openapi.json`, and an
+/// environment for each server: `local` and `Staging`.
+fn addressed<'a>(
+    f: &Fixture,
+    local: &TestServer,
+    staging: &TestServer,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let file = f.root.join("collection.butter");
+    let text = fs::read_to_string(&file).unwrap();
+    let link = "specification = \"{{baseUrl}}/openapi.json\"";
+    fs::write(&file, format!("{link}\n{text}")).unwrap();
+    let file = f.root.join("environments/Staging.butter");
+    let text = fs::read_to_string(&file).unwrap();
+    let url = format!("http://127.0.0.1:{}", staging.port);
+    fs::write(
+        file,
+        text.replace("https://api.staging.example.com", &url)
+            .replace("secrets = [\"password\"]", ""),
+    )
+    .unwrap();
+    open_with_server(f, local.port, cx)
+}
+
+fn sync(view: &Entity<ApiSpecView>, cx: &mut VisualTestContext) {
+    click("sync-spec", cx);
+    wait_until(cx, |cx| !view.read_with(cx, |v, _| v.is_syncing()));
+    cx.run_until_parked();
+}
+
+fn choose(environment: &str, w: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    session(w, cx).update(cx, |s, cx| s.set_environment(Some(environment), cx));
+    cx.run_until_parked();
+}
+
+fn spec_title(view: &Entity<ApiSpecView>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |v, _| v.title().map(|t| t.to_string()))
+}
+
+#[gpui::test]
+fn each_environment_has_the_spec_synced_from_it(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let local = described_by(Some(served("2", "integer")));
+    let staging = described_by(Some(served("1", "string")));
+    let (w, cx) = addressed(&f, &local, &staging, cx);
+    let view = open_spec(&w, cx);
+    // Nothing is fetched before it is asked for.
+    assert_eq!(spec_title(&view, cx), None);
+    assert!(local.requests.lock().unwrap().is_empty());
+
+    sync(&view, cx);
+    assert_eq!(spec_title(&view, cx).as_deref(), Some("Shop 2"));
+    assert!(f.root.join("spec-copy.local.json").is_file());
+    let sent = local.requests.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        !sent[0].to_lowercase().contains("authorization"),
+        "{sent:?}"
+    );
+
+    // Until it has its own, an environment uses the one that is there.
+    choose("Staging", &w, cx);
+    assert_eq!(spec_title(&view, cx).as_deref(), Some("Shop 2"));
+    sync(&view, cx);
+    assert_eq!(spec_title(&view, cx).as_deref(), Some("Shop 1"));
+    let said = toasts(cx);
+    assert!(said.contains(&"Synced Staging".to_owned()), "{said:?}");
+    let at = |server: &TestServer| format!("http://127.0.0.1:{}/openapi.json", server.port);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.places()),
+        [
+            format!("local {} 2 followed", at(&local)),
+            format!("Staging {} 1", at(&staging)),
+        ]
+    );
+
+    // The same answer fits one and not the other.
+    let request = open_health(&w, cx);
+    assert_eq!(
+        send(&request, cx),
+        ["✗ API spec: res.body.status", "  expected text, got 1"]
+    );
+    choose("local", &w, cx);
+    assert_eq!(send(&request, cx), ["✓ API spec: The response matches"]);
+
+    // The requests can follow the other one.
+    let view = open_spec(&w, cx);
+    view.update_in(cx, ApiSpecView::show_source);
+    cx.run_until_parked();
+    click("follow-1", cx);
+    wait_until(cx, |cx| {
+        view.read_with(cx, |v, _| v.places()[1].ends_with("followed"))
+    });
+    let settings = fs::read_to_string(f.root.join("collection.butter")).unwrap();
+    assert!(
+        settings.contains("specification_environment = \"Staging\""),
+        "{settings}"
+    );
+}
+
+#[gpui::test]
+fn a_sync_that_gets_nothing_says_what_is_used(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let local = described_by(Some(served("2", "integer")));
+    let staging = described_by(None);
+    let (w, cx) = addressed(&f, &local, &staging, cx);
+    let view = open_spec(&w, cx);
+    sync(&view, cx);
+    choose("Staging", &w, cx);
+    sync(&view, cx);
+    let problem = view.read_with(cx, |v, _| v.problem_shown()).unwrap();
+    assert_eq!(
+        problem,
+        format!(
+            "http://127.0.0.1:{}/openapi.json answered 404 Not Found. The spec of local is used.",
+            staging.port
+        )
+    );
+    assert!(cx.debug_bounds("sync-problem").is_some());
+    assert_eq!(spec_title(&view, cx).as_deref(), Some("Shop 2"));
+    // It is about that environment.
+    choose("local", &w, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.problem_shown()), None);
+}
+
+#[gpui::test]
+fn an_environment_that_asks_before_sending_asks_before_syncing(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let local = described_by(Some(served("2", "integer")));
+    let staging = described_by(None);
+    let (w, cx) = addressed(&f, &local, &staging, cx);
+    session(&w, cx).update(cx, |s, cx| s.set_confirms("local", true, cx).unwrap());
+    let view = open_spec(&w, cx);
+    click("sync-spec", cx);
+    assert!(local.requests.lock().unwrap().is_empty());
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| spec_title(&view, cx).is_some());
+    assert_eq!(spec_title(&view, cx).as_deref(), Some("Shop 2"));
+}
+
+#[gpui::test]
+fn a_file_is_exchanged_for_an_address(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (server, w, cx) = differing(&f, cx);
+    let view = open_spec(&w, cx);
+    view.update_in(cx, ApiSpecView::show_source);
+    let url = format!("http://127.0.0.1:{}/openapi.json", server.port);
+    view.update_in(cx, |v, window, cx| v.type_address(&url, window, cx));
+    click("use-address", cx);
+    let settings = || fs::read_to_string(f.root.join("collection.butter")).unwrap();
+    wait_until(cx, |_| settings().contains("{{baseUrl}}"));
+    // Written with the variable, so that every environment has its own.
+    assert!(
+        settings().contains("specification = \"{{baseUrl}}/openapi.json\""),
+        "{}",
+        settings()
+    );
+    wait_until(cx, |cx| view.read_with(cx, |v, _| v.places().len() == 2));
+    assert_eq!(view.read_with(cx, |v, _| v.places().len()), 2);
+    // The field has it as it is written, so there is nothing left to use.
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("use-address").is_none());
+
+    click("remove-spec", cx);
+    wait_until(cx, |_| !settings().contains("specification"));
+    assert!(!settings().contains("specification"), "{}", settings());
+}
+
+#[gpui::test]
+fn requests_are_imported_from_an_address(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let server = described_by(Some(served("2", "integer")));
+    let (w, cx) = open_with_server(&f, server.port, cx);
+    let form = w.update_in(cx, Workspace::ask_what_to_import);
+    let address = format!("127.0.0.1:{}/gone.json", server.port);
+    form.update_in(cx, |form, window, cx| {
+        form.type_address(&address, window, cx);
+        form.fetch_now(cx);
+    });
+    let error =
+        |cx: &mut VisualTestContext| form.read_with(cx, |form, _| form.error().map(str::to_owned));
+    wait_until(cx, |cx| error(cx).is_some());
+    let why = error(cx).unwrap();
+    assert!(why.contains("isn't an API description"), "{why}");
+
+    form.update_in(cx, |form, window, cx| {
+        form.type_address(&address.replace("gone", "openapi"), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(error(cx), None);
+    click("import-next", cx);
+    wait_until(cx, |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("import").is_some()
+    });
+    assert_eq!(error(cx), None);
+    click("import", cx);
+    // In the folder the import made, or for all of the collection.
+    let remembered = || {
+        let made = fs::read_dir(&f.root).unwrap().flatten();
+        let mut files = made.map(|entry| entry.path().join("folder.butter"));
+        let is_there = |file: PathBuf| {
+            fs::read_to_string(file).is_ok_and(|t| t.contains("{{baseUrl}}/openapi.json"))
+        };
+        is_there(f.root.join("collection.butter")) || files.any(is_there)
+    };
+    wait_until(cx, |_| remembered());
+    assert!(remembered());
+}

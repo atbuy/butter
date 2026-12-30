@@ -17,7 +17,7 @@ use butter_core::protect::Protection;
 use butter_core::python;
 use butter_core::secrets::SecretStore;
 use butter_core::sending::{Memory, Report};
-use butter_core::specification;
+use butter_core::specification::{self, Link};
 use gpui::{AppContext as _, Context, EventEmitter, Task};
 
 use crate::engine::{Job, Outcome, PythonRun, RunJob, Sent};
@@ -39,6 +39,8 @@ pub struct SpecPlace {
     pub file: PathBuf,
     /// Whether the file is there.
     pub exists: bool,
+    /// The address it comes from, when `file` is a copy.
+    pub address: Option<String>,
 }
 
 /// How long an environment stays unlocked.
@@ -626,12 +628,19 @@ impl Session {
         self.looking = cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
-                    specification::files(&collection)
+                    specification::links(&collection)
                         .into_iter()
-                        .map(|(dir, file)| SpecPlace {
-                            exists: file.is_file(),
-                            dir,
-                            file,
+                        .map(|(dir, link)| {
+                            let file = link.file(None);
+                            SpecPlace {
+                                exists: file.is_file(),
+                                dir,
+                                file,
+                                address: match link {
+                                    Link::Address(address) => Some(address.text),
+                                    Link::File(_) => None,
+                                },
+                            }
                         })
                         .collect()
                 })

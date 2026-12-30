@@ -10,7 +10,7 @@ use butter_core::collection::{Collection, Format, ImportSettings, Synced, file_s
 use butter_core::import::har::{self, Kind};
 use butter_core::import::{self, Import, ImportError, Level, Options, Report, Source};
 use butter_core::secrets::{self, SecretStore};
-use butter_core::specification;
+use butter_core::specification::{self, address};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -48,7 +48,8 @@ pub enum Destination {
     },
 }
 
-/// Files read and recognised, ready for the dialog.
+/// What was read and recognised, ready for the dialog.
+#[derive(Clone)]
 pub struct Loaded {
     /// The files' names, in the order given.
     file_names: Vec<String>,
@@ -60,8 +61,53 @@ pub struct Loaded {
     /// Kinds chosen at first: those an API client usually wants.
     kinds: Vec<Kind>,
     preview: Result<Import, ImportError>,
-    /// The API description, when that is what is imported.
-    specification: Option<PathBuf>,
+    /// Where the API description is, when that is what is imported.
+    specification: Option<Origin>,
+}
+
+/// Where an API description was read.
+#[derive(Debug, Clone)]
+enum Origin {
+    File(PathBuf),
+    Address(String),
+}
+
+impl Origin {
+    /// Notes in the collection in `root` where the requests in `home` come
+    /// from. When it can't be, the requests are there all the same.
+    fn remember(&self, root: &Path, home: &Path, text: &str) {
+        // Read again: the import made its folders.
+        let Ok(collection) = Collection::open(root) else {
+            return;
+        };
+        let _ = match self {
+            Origin::File(file) => specification::remember(&collection, home, file),
+            Origin::Address(url) => address::keep(&collection, home, url, text),
+        };
+    }
+}
+
+/// Reads the API description fetched from `url`.
+///
+/// # Errors
+///
+/// Returns a sentence saying why it can't be imported.
+pub fn load_fetched(url: &str, text: String) -> Result<Loaded, String> {
+    let options = Options {
+        address: Some(url.to_owned()),
+        ..Options::default()
+    };
+    let source =
+        import::detect(&text).ok_or_else(|| sentence(&ImportError::NotRecognized.to_string()))?;
+    Ok(Loaded {
+        file_names: vec![url.to_owned()],
+        preview: import::read(&text, &options),
+        text: text.into(),
+        source,
+        overview: None,
+        kinds: Vec::new(),
+        specification: Some(Origin::Address(url.to_owned())),
+    })
 }
 
 /// Reads `paths` and works out what each is: a collection file with its
@@ -121,9 +167,11 @@ pub fn load(paths: &[PathBuf]) -> Result<Loaded, String> {
     let options = Options {
         hosts: Vec::new(),
         kinds: kinds.clone(),
+        address: None,
     };
     let preview = import::read(&text, &options);
-    let specification = matches!(source, Source::OpenApi { .. }).then(|| paths[0].clone());
+    let specification =
+        matches!(source, Source::OpenApi { .. }).then(|| Origin::File(paths[0].clone()));
     Ok(Loaded {
         file_names,
         text,
@@ -272,6 +320,7 @@ impl ImportForm {
                 self.hosts.clone()
             },
             kinds: self.loaded.kinds.clone(),
+            address: None,
         }
     }
 
@@ -363,6 +412,7 @@ impl ImportForm {
         let format = self.format;
         let store = self.store.clone();
         let specification = self.loaded.specification.clone();
+        let text = Arc::clone(&self.loaded.text);
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -392,12 +442,8 @@ impl ImportForm {
                                 store.as_ref(),
                             )
                             .map_err(|e| e.to_string())?;
-                        if let (Some(file), Some(home)) = (&specification, &added.home)
-                            // Read again: the import made its folders.
-                            && let Ok(collection) = Collection::open(&root)
-                        {
-                            // The requests are there all the same.
-                            let _ = specification::remember(&collection, home, file);
+                        if let (Some(origin), Some(home)) = (&specification, &added.home) {
+                            origin.remember(&root, home, &text);
                         }
                         Ok::<_, String>(added)
                     }
@@ -553,7 +599,11 @@ impl ImportForm {
             None => self.loaded.source.to_string(),
         };
         let names = &self.loaded.file_names;
-        let label = if names.len() == 1 { "File" } else { "Files" };
+        let label = match &self.loaded.specification {
+            Some(Origin::Address(_)) => "Address",
+            _ if names.len() == 1 => "File",
+            _ => "Files",
+        };
         v_flex().gap_1p5().child(Self::label(label, cx)).child(
             h_flex()
                 .gap_2()
@@ -998,6 +1048,7 @@ pub fn open_dialog(
                 )
                 .child(
                     ui::button("import")
+                        .debug_selector(|| "import".to_owned())
                         .primary()
                         .label("Import")
                         .loading(busy)
