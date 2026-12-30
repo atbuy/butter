@@ -13,7 +13,9 @@
 
 pub mod across;
 pub mod address;
+pub mod elsewhere;
 mod schema;
+mod sent;
 pub mod sync;
 
 use std::collections::{BTreeSet, HashMap};
@@ -27,6 +29,7 @@ use toml_edit::{DocumentMut, Item, value};
 
 pub use crate::import::openapi::outline::{Answer, Content, Field, Limits, Outline};
 pub use address::Address;
+pub use elsewhere::{Elsewhere, Others, Standing, Unlike};
 pub use schema::Problem;
 use schema::{At, Checker, Rules, grouped};
 
@@ -368,6 +371,16 @@ impl Specification {
     /// Compares a response with what `operation` says of it: its status,
     /// content type, headers and body.
     pub fn check(&self, operation: &Operation<'_>, response: &Response) -> Checked {
+        self.check_hiding(operation, response, &[])
+    }
+
+    /// As [`Self::check`], showing none of `secrets`.
+    fn check_hiding(
+        &self,
+        operation: &Operation<'_>,
+        response: &Response,
+        secrets: &[String],
+    ) -> Checked {
         let mut checked = Checked {
             operation: operation.name(),
             ..Checked::default()
@@ -407,7 +420,7 @@ impl Specification {
             ));
             return checked;
         }
-        let mut rules = Checker::new(&self.root, self.rules());
+        let mut rules = Checker::new(&self.root, self.rules()).hiding(secrets);
         self.check_headers(described, response, &mut rules);
         self.check_body(operation, described, response, &mut rules);
         checked.problems = grouped(rules.problems);

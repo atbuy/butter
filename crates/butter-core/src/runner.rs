@@ -36,7 +36,7 @@ use crate::prepare::Reach;
 use crate::script::Limits;
 use crate::secrets::SecretStore;
 use crate::sending::{Iteration, Memory, NotReady, PythonAccess, Ready, Report, Scripts, Send};
-use crate::specification::Specifications;
+use crate::specification::{Others, Specifications};
 use crate::vars::Layer;
 use crate::weak_tests;
 
@@ -403,6 +403,9 @@ pub struct Runner<'a> {
     /// What every response is compared with, when asked: a difference fails
     /// the request.
     pub specifications: Option<&'a Specifications>,
+    /// The other environments whose API descriptions what is sent and
+    /// answered is compared with too.
+    pub others: Option<&'a Others>,
     /// Whether to look for tests that can't fail (see [`weak_tests`]): one
     /// fails the request.
     pub check_tests: bool,
@@ -824,6 +827,22 @@ impl Runner<'_> {
                 Err(why) => ran
                     .warnings
                     .push(format!("the response isn't checked: {why}")),
+            }
+        }
+        if let Some(others) = self.others {
+            let path = &place.entry.path;
+            let found = others.check(path, &place.entry.request, &exchange, &ran.secrets);
+            if others.is_counted() {
+                // As above, a request without tests counts by its status.
+                let checked = ran.report.checked();
+                for one in &found {
+                    if checked || !one.fits() {
+                        ran.report.assertions.extend(one.assertions());
+                    }
+                    ran.warnings.extend(one.remarks());
+                }
+            } else {
+                ran.report.elsewhere = found;
             }
         }
         ran.sent = Some(ready.request);

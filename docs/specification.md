@@ -155,6 +155,36 @@ A request the spec doesn't have is sent as usual, and so is every request when t
 
 To stop comparing, turn off **Check responses** in the **API spec** tab. The choice is for this collection on your computer. `butter run` and `butter test` compare only with `--check-spec`.
 
+## Check with another environment
+
+`--also-check NAME` tells whether a request that works in one environment would work in another. The request is sent only to the environment you give with `--env`; what was sent and what came back are compared with the other one's saved specification.
+
+```sh
+butter test shop-api --env Local --also-check Staging
+```
+
+```output
+Shop API · Local
+Also checked with Staging's specification, version 2.4, fetched 3 hours ago
+
+  ✗ GET     List orders  200 OK              12 ms     468 B
+      ✗ res.body.orders[0].total matches Staging's specification
+        expected text, got 73.5
+
+1 request: 0 passed, 1 failed · 31 ms
+1 assertion: 0 passed, 1 failed
+```
+
+It works with `butter run` and `butter test`, with or without `--check-spec`, and can be given more than once. A request fails when:
+
+- the other specification doesn't have its operation
+- a parameter or field it needs is missing, or what was sent doesn't fit
+- the response doesn't fit, as with `--check-spec`
+
+In the app, open a response's **Tests** tab and choose under **Other environments**. The response that is already there is compared at once, and so is every one after it. What differs is orange, with **Sent** or **Response** beside it, and the tab shows how many there are. It never fails a test. **No spec** marks an environment that wasn't synced yet. The choice is for this request on your computer, and turning off **Check responses** turns this off too.
+
+Something you send that the other specification doesn't know is only mentioned, as most servers ignore it. Auth isn't compared, and secrets are hidden. Each environment needs a copy of its own: see [One for each environment](#one-for-each-environment).
+
 ## What isn't tested
 
 <!-- demo: terminal -->

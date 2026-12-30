@@ -38,6 +38,10 @@ Fail a request whose response isn't what the collection's specification says.
 
 Check responses against this OpenAPI or Swagger file instead.
 
+### `run --also-check <NAME>`
+
+Fail a request that wouldn't work with this environment's specification, without sending anything there (repeatable).
+
 ### `run --yes`
 
 Send without asking, even with an environment that asks first.
@@ -243,6 +247,10 @@ Fail a request whose response isn't what the collection's specification says.
 ### `test --spec <FILE>`
 
 Check responses against this OpenAPI or Swagger file instead.
+
+### `test --also-check <NAME>`
+
+Fail a request that wouldn't work with this environment's specification, without sending anything there (repeatable).
 
 ### `test --yes`
 
@@ -867,6 +875,7 @@ butter spec sync shop-api --fetch
 butter spec sync shop-api --fetch --env Staging
 butter spec compare shop-api Staging Local
 butter test shop-api --check-spec
+butter test shop-api --env Local --also-check Staging
 ```
 
 ### `spec`: which specification
@@ -875,7 +884,7 @@ The file an OpenAPI or Swagger import came from. It is the `specification` line 
 
 ### `spec`: a specification from an address
 
-The line can be an address too, such as `{{baseUrl}}/openapi.json`. sync `--fetch` gets it and keeps a copy in the collection, to commit; everything else uses the copy, so nothing but `--fetch` needs a connection. When the address has variables, each environment has a copy of its own: `--check-spec` compares a response with the one of the environment it came from. The requests follow one of them, named by the `specification_environment` line. Only the address is asked for: the collection's headers and auth aren't sent.
+The line can be an address too, such as `{{baseUrl}}/openapi.json`. sync `--fetch` gets it and keeps a copy in the collection, to commit; everything else uses the copy, so nothing but `--fetch` needs a connection. When the address has variables, each environment has a copy of its own: `--check-spec` compares a response with the one of the environment it came from, and `--also-check` with the one of another, which gets no request. The requests follow one of them, named by the `specification_environment` line. Only the address is asked for: the collection's headers and auth aren't sent.
 
 ### `spec`: what counts as tested
 

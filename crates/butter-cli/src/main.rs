@@ -178,6 +178,7 @@ Examples:
   butter spec sync shop-api --fetch --env Staging
   butter spec compare shop-api Staging Local
   butter test shop-api --check-spec
+  butter test shop-api --env Local --also-check Staging
 
 Which specification:
   The file an OpenAPI or Swagger import came from. It is the `specification`
@@ -191,7 +192,8 @@ A specification from an address:
   --fetch gets it and keeps a copy in the collection, to commit; everything
   else uses the copy, so nothing but --fetch needs a connection. When the
   address has variables, each environment has a copy of its own: --check-spec
-  compares a response with the one of the environment it came from. The
+  compares a response with the one of the environment it came from, and
+  --also-check with the one of another, which gets no request. The
   requests follow one of them, named by the `specification_environment` line.
   Only the address is asked for: the collection's headers and auth aren't
   sent.
@@ -1079,6 +1081,11 @@ struct SendArgs {
     /// Check responses against this OpenAPI or Swagger file instead
     #[arg(long, value_name = "FILE")]
     spec: Option<PathBuf>,
+
+    /// Fail a request that wouldn't work with this environment's
+    /// specification, without sending anything there (repeatable)
+    #[arg(long, value_name = "NAME", conflicts_with = "spec")]
+    also_check: Vec<String>,
 
     /// Send without asking, even with an environment that asks first
     #[arg(long)]

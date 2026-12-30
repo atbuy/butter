@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime};
 
+use butter_core::prepare::Reach;
 use butter_core::runner::{self, Event, Filter, Row, Runner, Settings, Verdict};
 use butter_core::script::Limits;
 use butter_core::sending::{Memory, Report};
@@ -156,7 +156,7 @@ pub async fn test(args: TestArgs) -> Outcome {
     };
     let items = runner::requests(&plan.collection, &plan.start, settings.only.as_deref());
     let confirmed = confirm::before_sending(&plan, &args.send, &items, settings.rounds());
-    let (python, specifications) = match confirmed.and_then(|()| run::checks(&plan, &args.send)) {
+    let checks = match confirmed.and_then(|()| run::checks(&plan, &args.send)) {
         Ok(checks) => checks,
         Err(message) => return usage(&message),
     };
@@ -164,8 +164,8 @@ pub async fn test(args: TestArgs) -> Outcome {
     let collection = &plan.collection;
     let names: Vec<&str> = items.iter().map(|(_, e)| e.request.name.as_str()).collect();
     let rounds = round_labels(&settings);
-    let pretty = reporters.iter().any(|r| r.format == ReportFormat::Pretty);
     let wants = |format| reporters.iter().any(|r: &ReporterArg| r.format == format);
+    let pretty = wants(ReportFormat::Pretty);
     let mut reporter = Reporter::for_test(pretty, args.quiet, wants(ReportFormat::Json));
     reporter.compared_with(spec::compared_with(&args.send, &plan));
     reporter.start(
@@ -194,10 +194,11 @@ pub async fn test(args: TestArgs) -> Outcome {
         options: &run::send_options(&args.send),
         limits: Limits::default(),
         settings: &settings,
-        cancel: &Arc::new(AtomicBool::new(false)),
-        python: python.access(),
-        reach: butter_core::prepare::Reach::Everything,
-        specifications: specifications.as_ref(),
+        cancel: &Arc::default(),
+        python: checks.python.access(),
+        reach: Reach::Everything,
+        specifications: checks.specifications.as_ref(),
+        others: checks.others.as_ref(),
         check_tests: args.check_tests,
         before_each: None,
     };
@@ -229,13 +230,8 @@ pub async fn test(args: TestArgs) -> Outcome {
         rounds,
         broken: plan.broken.clone(),
     };
-    outcome.max(write_reports(
-        &reporters,
-        &info,
-        &cases,
-        &summary,
-        document.as_ref(),
-    ))
+    let document = document.as_ref();
+    outcome.max(write_reports(&reporters, &info, &cases, &summary, document))
 }
 
 /// Requests sent at once finish in any order: holds each back until those

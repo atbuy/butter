@@ -43,6 +43,7 @@ use crate::script::{
     ScriptRequest, TestResult, json_text,
 };
 use crate::secrets::SecretStore;
+use crate::specification::Elsewhere;
 use crate::vars::{Layer, Source, Variables, mask_secrets};
 
 /// The sidecar files a `.butter` file's scripts are kept in, by phase.
@@ -305,6 +306,10 @@ pub struct Report {
     /// The request's assertions, checked after its post-response scripts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assertions: Vec<AssertionResult>,
+    /// How the request and its response compare with the API descriptions
+    /// of other environments. It says nothing of whether it passed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<Elsewhere>,
     /// Things worth knowing, such as scripts that didn't run or a value
     /// that couldn't be saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -403,6 +408,15 @@ impl Report {
             assertion.expected = hide(&assertion.expected);
             assertion.actual = hide_opt(&assertion.actual);
             assertion.message = hide_opt(&assertion.message);
+        }
+        for one in &mut out.elsewhere {
+            for difference in &mut one.differences {
+                difference.place = hide(&difference.place);
+                difference.message = hide(&difference.message);
+            }
+            for note in &mut one.notes {
+                *note = hide(note);
+            }
         }
         out
     }

@@ -800,6 +800,7 @@ impl Butter {
             python: PythonAccess::Refused,
             reach,
             specifications: None,
+            others: None,
             check_tests: false,
             before_each: None,
         };

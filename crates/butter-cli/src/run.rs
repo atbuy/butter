@@ -18,7 +18,7 @@ use butter_core::script::Limits;
 use butter_core::secrets::{self, MemoryStore, SecretStore};
 use butter_core::sending::{Memory, PythonAccess};
 use butter_core::snippet;
-use butter_core::specification::Specifications;
+use butter_core::specification::{Others, Specifications};
 use butter_core::vars::{Layer, Source, Variables};
 
 use crate::confirm;
@@ -72,14 +72,21 @@ impl Summary {
     }
 }
 
-/// What the scripts may use, and what responses are compared with.
-pub fn checks(
-    plan: &Plan,
-    args: &SendArgs,
-) -> Result<(PythonGate, Option<Specifications>), String> {
-    let python = PythonGate::new(plan, args)?;
+/// What the scripts may use, and what is compared with what.
+pub struct Checks {
+    pub python: PythonGate,
+    pub specifications: Option<Specifications>,
+    /// Those of the environments named by `--also-check`.
+    pub others: Option<Others>,
+}
+
+pub fn checks(plan: &Plan, args: &SendArgs) -> Result<Checks, String> {
     let name = plan.environment().map(|e| e.name.as_str());
-    Ok((python, spec::wanted(args, &plan.collection, name)?))
+    Ok(Checks {
+        python: PythonGate::new(plan, args)?,
+        specifications: spec::wanted(args, &plan.collection, name)?,
+        others: spec::others(args, plan)?,
+    })
 }
 
 pub async fn run(args: RunArgs) -> Outcome {
@@ -109,7 +116,7 @@ pub async fn run(args: RunArgs) -> Outcome {
     };
     let items = plan.items();
     let confirmed = confirm::before_sending(&plan, &args.send, &items, 1);
-    let (python, specifications) = match confirmed.and_then(|()| checks(&plan, &args.send)) {
+    let checks = match confirmed.and_then(|()| checks(&plan, &args.send)) {
         Ok(checks) => checks,
         Err(message) => {
             report::usage_error(&message);
@@ -157,9 +164,10 @@ pub async fn run(args: RunArgs) -> Outcome {
         limits: Limits::default(),
         settings: &settings,
         cancel: &Arc::new(AtomicBool::new(false)),
-        python: python.access(),
+        python: checks.python.access(),
         reach: butter_core::prepare::Reach::Everything,
-        specifications: specifications.as_ref(),
+        specifications: checks.specifications.as_ref(),
+        others: checks.others.as_ref(),
         check_tests: false,
         before_each: None,
     };

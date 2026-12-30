@@ -6,7 +6,7 @@
 //! told by its value where that is enough, and by the version where not.
 //!
 //! Values are those of a response, so what is `writeOnly` mustn't be there
-//! and needn't be.
+//! and needn't be. In those of a request `readOnly` needn't be.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -16,7 +16,9 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use regex::Regex;
 
 use super::resolve;
+use crate::history::MASK;
 use crate::import::structured::Value;
+use crate::vars::mask_secrets;
 
 /// How many problems are looked for before giving up on the rest.
 const MAX_PROBLEMS: usize = 500;
@@ -24,6 +26,8 @@ const MAX_PROBLEMS: usize = 500;
 const SHOWN: usize = 80;
 /// The most allowed values listed.
 const LISTED: usize = 12;
+/// What is said of something the specification doesn't have.
+pub(super) const UNKNOWN: &str = "isn't in the specification";
 
 /// Something in a response that the specification doesn't allow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +110,7 @@ impl At<'_> {
         }
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         let mut out = String::new();
         self.write(&mut out);
         out
@@ -120,6 +124,8 @@ struct Seen {
     all_keys: bool,
     items: BTreeSet<usize>,
     all_items: bool,
+    /// Whether any schema names fields.
+    named: bool,
 }
 
 impl Seen {
@@ -128,6 +134,7 @@ impl Seen {
         self.items.extend(other.items);
         self.all_keys |= other.all_keys;
         self.all_items |= other.all_items;
+        self.named |= other.named;
     }
 }
 
@@ -141,6 +148,13 @@ pub(super) struct Checker<'a> {
     /// leads to itself.
     active: Vec<(*const Value, *const Value)>,
     patterns: HashMap<&'a str, Option<Regex>>,
+    /// Values that are never shown.
+    secrets: &'a [String],
+    /// Whether the value was sent, rather than answered.
+    sent: bool,
+    /// The fields of a value that was sent which no schema names, though
+    /// none rules them out.
+    pub(super) unknown: Vec<Problem>,
 }
 
 impl<'a> Checker<'a> {
@@ -152,11 +166,61 @@ impl<'a> Checker<'a> {
             notes: BTreeSet::new(),
             active: Vec::new(),
             patterns: HashMap::new(),
+            secrets: &[],
+            sent: false,
+            unknown: Vec::new(),
         }
     }
 
+    /// Shows none of `secrets`.
+    pub(super) fn hiding(mut self, secrets: &'a [String]) -> Self {
+        self.secrets = secrets;
+        self
+    }
+
+    /// For what was sent, rather than answered.
+    pub(super) fn of_sent(mut self) -> Self {
+        self.sent = true;
+        self
+    }
+
     pub(super) fn check(&mut self, schema: &'a Value, value: &Value, at: &At<'_>) {
-        self.look(schema, value, at);
+        self.visit(schema, value, at);
+    }
+
+    /// Whether `schema` has nothing against `value`.
+    pub(super) fn fits(&mut self, schema: &'a Value, value: &Value, at: &At<'_>) -> bool {
+        self.trial(schema, value, at).0.is_empty()
+    }
+
+    /// Looks at a value for the first time, rather than with another part
+    /// of its schema.
+    fn visit(&mut self, schema: &'a Value, value: &Value, at: &At<'_>) {
+        let seen = self.look(schema, value, at);
+        let Value::Object(entries) = value else {
+            return;
+        };
+        if !self.sent || !seen.named || seen.all_keys {
+            return;
+        }
+        for (key, _) in entries.iter().filter(|(key, _)| !seen.keys.contains(key)) {
+            if self.unknown.len() < MAX_PROBLEMS {
+                self.unknown
+                    .push(Problem::new(At::Key(at, key).text(), UNKNOWN));
+            }
+        }
+    }
+
+    /// As [`shown`], without a secret in it. They are hidden first, as one
+    /// that was cut short wouldn't be recognized.
+    fn shown(&self, value: &Value) -> String {
+        if self.secrets.is_empty() {
+            return shown(value);
+        }
+        match value {
+            Value::String(text) => shown(&Value::String(mask_secrets(text, self.secrets, MASK))),
+            other => mask_secrets(&shown(other), self.secrets, MASK),
+        }
     }
 
     fn problem(&mut self, at: &At<'_>, message: impl Into<String>) {
@@ -164,21 +228,24 @@ impl<'a> Checker<'a> {
     }
 
     fn wrong(&mut self, at: &At<'_>, message: impl Into<String>, value: &Value) {
+        let found = self.shown(value);
         self.problems
-            .push(Problem::new(at.text(), message).found(shown(value)));
+            .push(Problem::new(at.text(), message).found(found));
     }
 
     /// The problems `schema` has with `value`, kept apart from the rest.
     fn trial(&mut self, schema: &'a Value, value: &Value, at: &At<'_>) -> (Vec<Problem>, Seen) {
+        let known = self.unknown.len();
         let before = std::mem::take(&mut self.problems);
         let seen = self.look(schema, value, at);
+        self.unknown.truncate(known);
         (std::mem::replace(&mut self.problems, before), seen)
     }
 
     fn look(&mut self, schema: &'a Value, value: &Value, at: &At<'_>) -> Seen {
         if let Value::Bool(allowed) = schema {
             if !allowed {
-                self.problem(at, "isn't in the specification");
+                self.problem(at, UNKNOWN);
             }
             return Seen::default();
         }
@@ -417,7 +484,7 @@ impl<'a> Checker<'a> {
             let Some(schema) = first.get(index).or(rest) else {
                 break;
             };
-            self.look(schema, item, &At::Index(at, index));
+            self.visit(schema, item, &At::Index(at, index));
             seen.items.insert(index);
         }
         if let Some(wanted) = own(schema, "contains") {
@@ -450,8 +517,11 @@ impl<'a> Checker<'a> {
         let mut seen = Seen::default();
         let has = |name: &str| entries.iter().any(|(key, _)| key == name);
         let properties = schema.get("properties");
+        seen.named = !properties.entries().is_empty();
+        // What one side alone may have.
+        let theirs = if self.sent { "readOnly" } else { "writeOnly" };
         for name in schema.array("required").iter().filter_map(Value::as_str) {
-            if !has(name) && !self.is_write_only(properties.get(name)) {
+            if !has(name) && !self.is_marked(properties.get(name), theirs) {
                 self.problem(&At::Key(at, name), "is missing");
             }
         }
@@ -471,20 +541,20 @@ impl<'a> Checker<'a> {
             let mut known = false;
             if let Some(schema) = own(properties, key) {
                 known = true;
-                if self.is_write_only(schema) {
+                if !self.sent && self.is_marked(schema, "writeOnly") {
                     self.problem(&here, "is write-only, so it mustn't be in a response");
                 }
-                self.look(schema, item, &here);
+                self.visit(schema, item, &here);
             }
             for (pattern, schema) in schema.get("patternProperties").entries() {
                 if self.matches(pattern, key) == Some(true) {
                     known = true;
-                    self.look(schema, item, &here);
+                    self.visit(schema, item, &here);
                 }
             }
             if !known && let Some(schema) = own(schema, "additionalProperties") {
                 known = true;
-                self.look(schema, item, &here);
+                self.visit(schema, item, &here);
             }
             if known {
                 seen.keys.insert(key.clone());
@@ -513,10 +583,10 @@ impl<'a> Checker<'a> {
         seen
     }
 
-    fn is_write_only(&self, schema: &'a Value) -> bool {
+    fn is_marked(&self, schema: &'a Value, mark: &str) -> bool {
         let mut schema = schema;
         for _ in 0..32 {
-            if schema.is_true("writeOnly") {
+            if schema.is_true(mark) {
                 return true;
             }
             match schema.str("$ref").map(|target| resolve(self.root, target)) {
@@ -538,16 +608,32 @@ impl<'a> Checker<'a> {
             };
             let mut fits = 0;
             let mut misfits = Vec::new();
+            // Named by none of the shapes that fit.
+            let mut unknown: Option<Vec<Problem>> = None;
             for shape in shapes {
-                let (problems, looked) = self.trial(shape, value, at);
+                let known = std::mem::take(&mut self.unknown);
+                let before = std::mem::take(&mut self.problems);
+                let looked = self.look(shape, value, at);
+                let problems = std::mem::replace(&mut self.problems, before);
+                let found = std::mem::replace(&mut self.unknown, known);
                 if problems.is_empty() {
                     fits += 1;
                     seen.add(looked);
+                    unknown = Some(match unknown {
+                        None => found,
+                        Some(mut all) => {
+                            all.retain(|one| found.contains(one));
+                            all
+                        }
+                    });
                 } else {
                     misfits.push((shape, problems));
                 }
             }
+            self.unknown.extend(unknown.unwrap_or_default());
             if fits == 0 {
+                // Which fields it may have isn't known then.
+                seen.all_keys |= self.sent;
                 self.fits_none(schema, value, misfits, at);
             } else if only_one && fits > 1 {
                 self.problem(
@@ -582,9 +668,14 @@ impl<'a> Checker<'a> {
         &mut self,
         schema: &'a Value,
         value: &Value,
-        misfits: Vec<(&'a Value, Vec<Problem>)>,
+        mut misfits: Vec<(&'a Value, Vec<Problem>)>,
         at: &At<'_>,
     ) {
+        // Null is how a value is left out, not a shape it was meant to have.
+        let is_null = |shape: &Value| shape.str("type") == Some("null");
+        if !value.is_null() && misfits.iter().any(|(shape, _)| !is_null(shape)) {
+            misfits.retain(|(shape, _)| !is_null(shape));
+        }
         let count = misfits.len();
         let discriminator = schema.get("discriminator");
         // An object in 3.x, the property's name alone in 2.0.

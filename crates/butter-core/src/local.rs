@@ -73,6 +73,11 @@ pub struct LocalSettings {
     /// Whether the app leaves responses uncompared with the API description.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     skip_response_checks: bool,
+    /// The environments whose API descriptions requests are compared with
+    /// besides that of the one they are sent to, by the request's path with
+    /// `/` between folders.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    also_check: BTreeMap<String, Vec<String>>,
     /// Keys of later versions, kept on save.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -430,13 +435,50 @@ impl LocalSettings {
         self.skip_response_checks = !check;
     }
 
+    /// The environments the request at `path` is compared with as well.
+    pub fn also_checks(&self, path: &Path) -> &[String] {
+        self.also_check
+            .get(&slashes(path))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn set_also_checks(&mut self, path: &Path, environment: &str, check: bool) {
+        let key = slashes(path);
+        let mut names = self.also_check.remove(&key).unwrap_or_default();
+        names.retain(|name| !name.eq_ignore_ascii_case(environment));
+        if check {
+            names.push(environment.to_owned());
+        }
+        if !names.is_empty() {
+            self.also_check.insert(key, names);
+        }
+    }
+
+    /// After an environment was renamed, or deleted when it has no `new`
+    /// name. Tells whether anything changed.
+    pub fn also_checks_renamed(&mut self, old: &str, new: Option<&str>) -> bool {
+        let mut changed = false;
+        self.also_check.retain(|_, names| {
+            if let Some(ix) = names.iter().position(|n| n.eq_ignore_ascii_case(old)) {
+                changed = true;
+                match new {
+                    Some(new) => new.clone_into(&mut names[ix]),
+                    None => drop(names.remove(ix)),
+                }
+            }
+            !names.is_empty()
+        });
+        changed
+    }
+
     /// After the request or folder at `old` was moved to `new`: what is kept
     /// for it follows. With no `new` it was deleted, and what was kept goes
     /// too. Tells whether anything changed.
     pub fn request_moved(&mut self, old: &Path, new: Option<&Path>) -> bool {
         let differences = moved(&mut self.ignored_differences, old, new);
         let fetched = moved(&mut self.specifications_fetched, old, new);
-        moved(&mut self.specifications, old, new) || differences || fetched
+        let also = moved(&mut self.also_check, old, new);
+        moved(&mut self.specifications, old, new) || differences || fetched || also
     }
 
     /// Whether sending with this environment asks first.
@@ -789,6 +831,33 @@ fn pem(der: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_also_checked_follows_the_request_and_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut settings = LocalSettings::default();
+        let old = Path::new("orders/list.butter");
+        settings.set_also_checks(old, "Staging", true);
+        settings.set_also_checks(old, "staging", true);
+        settings.set_also_checks(old, "Production", true);
+        assert_eq!(settings.also_checks(old), ["staging", "Production"]);
+        settings.save(root).unwrap();
+        assert_eq!(LocalSettings::load(root).unwrap(), settings);
+
+        // Its folder is renamed, then an environment.
+        assert!(settings.request_moved(Path::new("orders"), Some(Path::new("sales"))));
+        let new = Path::new("sales/list.butter");
+        assert_eq!(settings.also_checks(old), [""; 0]);
+        assert!(settings.also_checks_renamed("Staging", Some("Test")));
+        assert!(!settings.also_checks_renamed("Staging", Some("Test")));
+        assert_eq!(settings.also_checks(new), ["Test", "Production"]);
+
+        // One that is gone is forgotten, and nothing is left behind.
+        assert!(settings.also_checks_renamed("production", None));
+        settings.set_also_checks(new, "Test", false);
+        assert_eq!(settings, LocalSettings::default());
+    }
 
     #[test]
     fn round_trips_and_keeps_unknown_keys() {

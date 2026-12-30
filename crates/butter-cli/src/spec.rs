@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use anstream::{print, println};
 use butter_core::collection::{Collection, RequestEntry};
-use butter_core::specification::{Missing, Operation, Specification, Specifications};
+use butter_core::specification::{
+    Link, Missing, Operation, Others, Specification, Specifications, links,
+};
 use serde_json::json;
 
 use crate::fetch;
@@ -16,6 +18,8 @@ use crate::style::{self, BOLD, DIM, FAIL, PASS, WARN};
 use crate::{Format, Outcome, SendArgs, ShowArgs, UntestedArgs};
 
 pub const NONE: &str = "the collection doesn't say which specification it comes from: import it again, add a `specification` line to its settings file, or give the file with --spec";
+
+pub const SAME: &str = "the specification is the same for every environment: only one from an address with a variable, such as {{baseUrl}}/openapi.json, can differ";
 
 /// What `--check-spec` and `--spec` ask for.
 /// Each environment's responses are compared with its own.
@@ -30,13 +34,86 @@ pub fn wanted(
     specifications(collection, args.spec.as_deref(), environment).map(Some)
 }
 
+/// What `--also-check` asks for: the specifications of other environments,
+/// where a difference counts.
+pub fn others(args: &SendArgs, plan: &Plan) -> Result<Option<Others>, String> {
+    if args.also_check.is_empty() {
+        return Ok(None);
+    }
+    let collection = &plan.collection;
+    let own = plan.environment().map(|e| e.name.as_str());
+    for name in &args.also_check {
+        let known = known_environment(collection, name)?;
+        if own == Some(known.as_str()) {
+            return Err(format!(
+                "the requests are sent to {known} itself: --check-spec compares with its specification"
+            ));
+        }
+    }
+    let all = links(collection);
+    if all.is_empty() {
+        return Err(NONE.to_owned());
+    }
+    let differs = |link: &Link| matches!(link, Link::Address(a) if a.per_environment());
+    if !all.iter().any(|(_, link)| differs(link)) {
+        return Err(SAME.to_owned());
+    }
+    let others = Others::of(collection, own, args.also_check.iter().map(String::as_str));
+    if let Some(problem) = others.problems().first() {
+        return Err(problem.clone());
+    }
+    if let Some(missing) = others.missing().first() {
+        let name = &missing.environment;
+        return Err(no_copy(name, &missing.address, &collection.root));
+    }
+    Ok(Some(others.counted()))
+}
+
+/// The environment called `name`, as it is written.
+pub fn known_environment(collection: &Collection, name: &str) -> Result<String, String> {
+    let found = collection.environment(name).map(|e| e.name.clone());
+    found.ok_or_else(|| {
+        let all = collection.environments.iter().map(|e| e.name.as_str());
+        let all: Vec<&str> = all.collect();
+        format!(
+            "there is no environment `{name}`; there are: {}",
+            all.join(", ")
+        )
+    })
+}
+
+/// Said when environment `name` has no copy of the specification at
+/// `address`.
+pub fn no_copy(name: &str, address: &str, path: &Path) -> String {
+    let quoted = if name.contains(char::is_whitespace) {
+        format!("\"{name}\"")
+    } else {
+        name.to_owned()
+    };
+    format!(
+        "{name} has no copy of {address} yet: get it with `butter spec sync {} --fetch --env {quoted}`",
+        path.display()
+    )
+}
+
 /// Which copies those are, for specifications that come from an address.
 pub fn compared_with(args: &SendArgs, plan: &Plan) -> Vec<String> {
-    if !args.check_spec || args.spec.is_some() {
-        return Vec::new();
-    }
     let environment = plan.environment().map(|e| e.name.as_str());
-    fetch::compared_with(&plan.collection, environment)
+    let mut lines = Vec::new();
+    if args.check_spec && args.spec.is_none() {
+        lines = fetch::compared_with("Compared", &plan.collection, environment);
+    }
+    let mut others: Vec<&str> = Vec::new();
+    for name in &args.also_check {
+        if !others.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+            others.push(name);
+        }
+    }
+    for name in others {
+        let name = plan.collection.environment(name).map(|e| e.name.as_str());
+        lines.extend(fetch::compared_with("Also checked", &plan.collection, name));
+    }
+    lines
 }
 
 /// The specification given, or those the collection names.

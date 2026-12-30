@@ -136,9 +136,13 @@ pub fn named(collection: &Collection, dir: &Path, file: &Path) -> String {
 }
 
 /// Which copies responses are compared with, when they come from an
-/// address: `Compared with Staging's specification, version 2.4, fetched 3
+/// address, after what was `done`: `Compared with Staging's specification, version 2.4, fetched 3
 /// hours ago`.
-pub fn compared_with(collection: &Collection, environment: Option<&str>) -> Vec<String> {
+pub fn compared_with(
+    done: &str,
+    collection: &Collection,
+    environment: Option<&str>,
+) -> Vec<String> {
     let local = LocalSettings::load(&collection.root).unwrap_or_default();
     links(collection)
         .into_iter()
@@ -164,7 +168,7 @@ pub fn compared_with(collection: &Collection, environment: Option<&str>) -> Vec<
                     format!(", fetched {}", ago(since.as_secs()))
                 });
             Some(format!(
-                "Compared with {whose} specification{of}{version}{fetched}"
+                "{done} with {whose} specification{of}{version}{fetched}"
             ))
         })
         .collect()

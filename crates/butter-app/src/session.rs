@@ -30,6 +30,8 @@ pub enum SessionEvent {
     /// An environment was protected, unlocked, locked or stopped being
     /// protected.
     ProtectionChanged,
+    /// The API specs were looked for again, as they may have changed.
+    SpecsRead,
 }
 
 /// An API spec the collection names.
@@ -557,10 +559,12 @@ impl Session {
             self.environment = Some(new.to_owned());
             cx.emit(SessionEvent::EnvironmentChosen);
         }
-        if self.local_error.is_none() && self.local.confirms(old) {
+        self.read_local_again();
+        if self.local_error.is_none() {
+            let confirms = self.local.confirms(old);
             self.local.rename_environment(old, new);
-            if let Err(err) = self.local.save(&self.collection.root) {
-                log::warn!("can't save the collection's local settings: {err}");
+            if self.local.also_checks_renamed(old, Some(new)) || confirms {
+                self.save_local();
             }
         }
         crate::agents::environment_moved(&self.collection.root, old, Some(new), cx);
@@ -570,10 +574,12 @@ impl Session {
     /// An environment was deleted: it no longer asks before sending, so one
     /// made later with the same name starts fresh.
     pub fn environment_deleted(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.local_error.is_none() && self.local.confirms(name) {
+        self.read_local_again();
+        if self.local_error.is_none() {
+            let confirms = self.local.confirms(name);
             self.local.set_confirms(name, false);
-            if let Err(err) = self.local.save(&self.collection.root) {
-                log::warn!("can't save the collection's local settings: {err}");
+            if self.local.also_checks_renamed(name, None) || confirms {
+                self.save_local();
             }
         }
         crate::agents::environment_moved(&self.collection.root, name, None, cx);
@@ -596,10 +602,24 @@ impl Session {
             })
             .collect();
         if self.local_error.is_none() && self.local.request_moved(old, new) {
-            if let Err(err) = self.local.save(&self.collection.root) {
-                log::warn!("can't save the collection's local settings: {err}");
-            }
+            self.save_local();
             cx.notify();
+        }
+    }
+
+    fn save_local(&self) {
+        if let Err(err) = self.local.save(&self.collection.root) {
+            log::warn!("can't save the collection's local settings: {err}");
+        }
+    }
+
+    /// Takes the settings for this machine from their file, which what else
+    /// changes the collection writes to.
+    fn read_local_again(&mut self) {
+        if self.local_error.is_none()
+            && let Ok(local) = LocalSettings::load(&self.collection.root)
+        {
+            self.local = local;
         }
     }
 
@@ -628,11 +648,7 @@ impl Session {
         self.collection = collection;
         self.environment = environment;
         // Importing or choosing an API spec may have written to them.
-        if self.local_error.is_none()
-            && let Ok(local) = LocalSettings::load(&self.collection.root)
-        {
-            self.local = local;
-        }
+        self.read_local_again();
         self.look_for_specs(cx);
         if changed {
             cx.emit(SessionEvent::EnvironmentChosen);
@@ -690,8 +706,11 @@ impl Session {
                     found
                 })
                 .await;
-            this.update(cx, |this, cx| this.found_specs(&counted, cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                this.found_specs(&counted, cx);
+                cx.emit(SessionEvent::SpecsRead);
+            })
+            .ok();
         });
     }
 

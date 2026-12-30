@@ -1203,3 +1203,170 @@ fn a_file_has_nothing_to_compare(cx: &mut TestAppContext) {
     assert_eq!(compared(&view, cx), [""; 0]);
     drop(w);
 }
+
+// ----- Other environments -----
+
+/// The Tests view as text, once what is compared was.
+fn tests_view(view: &Entity<RequestView>, cx: &mut VisualTestContext) -> Vec<String> {
+    let panel = cx.read_entity(view, |v, _| v.response().clone());
+    cx.read_entity(&panel, |p, cx| p.lines(View::Tests, cx))
+}
+
+/// Waits for a line of the Tests view.
+#[track_caller]
+fn wait_for_line(line: &str, view: &Entity<RequestView>, cx: &mut VisualTestContext) {
+    wait_until(cx, |cx| tests_view(view, cx).iter().any(|l| l == line));
+}
+
+/// What the menu of other environments offers.
+fn offered(view: &Entity<RequestView>, cx: &mut VisualTestContext) -> Vec<String> {
+    let panel = cx.read_entity(view, |v, _| v.response().clone());
+    cx.read_entity(&panel, |p, _| p.offered())
+}
+
+fn check_elsewhere(
+    view: &Entity<RequestView>,
+    environment: &str,
+    check: bool,
+    cx: &mut VisualTestContext,
+) {
+    let panel = cx.read_entity(view, |v, _| v.response().clone());
+    panel.update(cx, |_, cx| {
+        cx.emit(crate::response_panel::ResponsePanelEvent::CheckElsewhere {
+            environment: environment.to_owned(),
+            check,
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// The collection with a copy of the spec for `local`, which `/health` fits,
+/// and `staging` for `Staging`, with the request for `/health` sent.
+fn sent_to_local<'a>(
+    f: &Fixture,
+    staging: Option<&str>,
+    servers: [&TestServer; 2],
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<RequestView>,
+    Entity<Workspace>,
+    &'a mut VisualTestContext,
+) {
+    fs::write(f.root.join("spec-copy.local.json"), served("2", "integer")).unwrap();
+    if let Some(staging) = staging {
+        fs::write(f.root.join("spec-copy.Staging.json"), staging).unwrap();
+    }
+    let (w, cx) = addressed(f, servers[0], servers[1], cx);
+    let view = open_health(&w, cx);
+    assert_eq!(send(&view, cx), ["✓ API spec: The response matches"]);
+    wait_until(cx, |cx| !offered(&view, cx).is_empty());
+    (view, w, cx)
+}
+
+const DIFFERS: [&str; 3] = [
+    "✓ API spec: The response matches",
+    "≠ Staging: status (Response)",
+    "  expected text, got 1",
+];
+
+#[gpui::test]
+fn ticking_an_environment_checks_the_response_that_is_there(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let staging = served("1", "string");
+    let (view, w, cx) = sent_to_local(&f, Some(&staging), [&one, &two], cx);
+    assert_eq!(offered(&view, cx), ["Staging 1"]);
+
+    // From its menu, with the keys.
+    let panel = cx.read_entity(&view, |v, _| v.response().clone());
+    panel.update(cx, |p, cx| p.show(View::Tests, cx));
+    cx.run_until_parked();
+    click("other-environments", cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    wait_for_line(DIFFERS[1], &view, cx);
+    assert_eq!(tests_view(&view, cx), DIFFERS);
+    assert_eq!(offered(&view, cx), ["Staging 1 chosen"]);
+    // Nothing was sent again, and nothing to the other one.
+    assert_eq!(received(&one).len(), 1);
+    assert_eq!(received(&two), [""; 0]);
+    let kept = fs::read_to_string(f.root.join(".butter/local.json")).unwrap();
+    assert!(kept.contains("alsoCheck"), "{kept}");
+
+    // The next send says it too, and its tests still pass.
+    assert_eq!(send(&view, cx), DIFFERS);
+    let (elsewhere, passed) = cx.read_entity(&view, |v, _| {
+        let sent = &v.latest().unwrap().sent;
+        (sent.report.elsewhere.len(), sent.report.ok())
+    });
+    assert_eq!((elsewhere, passed), (1, true));
+
+    // Left out again, and off with the rest of the checks.
+    check_elsewhere(&view, "Staging", false, cx);
+    wait_until(cx, |cx| tests_view(&view, cx).len() == 1);
+    check_elsewhere(&view, "Staging", true, cx);
+    wait_for_line(DIFFERS[1], &view, cx);
+    session(&w, cx).update(cx, |s, cx| {
+        s.change_local(|local| local.set_checks_responses(false), cx)
+            .unwrap();
+    });
+    wait_until(cx, |cx| offered(&view, cx).is_empty());
+    assert_eq!(send(&view, cx), [""; 0]);
+}
+
+#[gpui::test]
+fn an_environment_without_a_spec_cant_be_ticked_until_it_is_synced(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (
+        described_by(None),
+        described_by(Some(served("1", "string"))),
+    );
+    let (view, w, cx) = sent_to_local(&f, None, [&one, &two], cx);
+    assert_eq!(offered(&view, cx), ["Staging No spec"]);
+    // The spec that is there isn't used in its place.
+    check_elsewhere(&view, "Staging", true, cx);
+    wait_for_line("· Staging: No spec", &view, cx);
+
+    choose("Staging", &w, cx);
+    let spec = open_spec(&w, cx);
+    sync(&spec, cx);
+    wait_for_line(DIFFERS[1], &view, cx);
+    assert_eq!(tests_view(&view, cx), DIFFERS);
+
+    // It changes, without another version.
+    let copy = f.root.join("spec-copy.Staging.json");
+    fs::write(copy, served("1", "integer")).unwrap();
+    session(&w, cx).update(cx, Session::look_for_specs);
+    wait_for_line("✓ Staging: The request and response match", &view, cx);
+}
+
+#[gpui::test]
+fn the_choice_follows_an_environment_that_is_renamed(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let staging = served("1", "string");
+    let (view, w, cx) = sent_to_local(&f, Some(&staging), [&one, &two], cx);
+    check_elsewhere(&view, "Staging", true, cx);
+    wait_for_line(DIFFERS[1], &view, cx);
+
+    let session = session(&w, cx);
+    let collection = session.read_with(cx, |s, _| Arc::clone(s.collection()));
+    collection.rename_environment("Staging", "Test").unwrap();
+    session.update(cx, |s, cx| {
+        s.environment_renamed("Staging", "Test", cx);
+        let collection = butter_core::collection::Collection::open(&f.root).unwrap();
+        s.set_collection(Arc::new(collection), cx);
+    });
+    wait_for_line("≠ Test: status (Response)", &view, cx);
+    assert_eq!(offered(&view, cx), ["Test 1 chosen"]);
+}
+
+#[gpui::test]
+fn a_spec_for_all_environments_offers_no_others(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (_server, w, cx) = differing(&f, cx);
+    let view = open_health(&w, cx);
+    send(&view, cx);
+    cx.run_until_parked();
+    assert_eq!(offered(&view, cx), [""; 0]);
+}

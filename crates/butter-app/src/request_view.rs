@@ -17,6 +17,7 @@ use butter_core::import;
 use butter_core::model::{Auth, Body, ExampleRequest, KeyValue, Method, Request};
 use butter_core::secret_check::{self, Known};
 use butter_core::sending::{self, Owner, Part, Spot};
+use butter_core::specification::{Elsewhere, Standing};
 use butter_core::url_params::{
     path_params_from_url, query_as_sent, query_from_url, query_pairs, url_with_query,
 };
@@ -45,10 +46,10 @@ use crate::engine::{self, Outcome, Sent};
 use crate::example_dialogs::{self, Material};
 use crate::flight::Earlier;
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
-use crate::response_panel::{ResponsePanel, ResponsePanelEvent, SentTo};
+use crate::response_panel::{OtherEnvironment, ResponsePanel, ResponsePanelEvent, SentTo};
 use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsEditor};
 use crate::script_help::ScriptPlace;
-use crate::session::{OpenSecrets, Session};
+use crate::session::{OpenSecrets, Session, SessionEvent};
 use crate::sidebar::sentence;
 use crate::theme;
 use crate::together_view::LastTwo;
@@ -191,6 +192,7 @@ pub enum RequestViewEvent {
     GoTo(Spot),
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 pub struct RequestView {
     root: PathBuf,
     /// What the collection gives the request's variables.
@@ -239,6 +241,10 @@ pub struct RequestView {
     making_example: Task<()>,
     /// The send before being read from the history.
     reading_last: Task<()>,
+    /// The response being compared with other environments.
+    looking_elsewhere: Task<()>,
+    /// Whether the specs may have changed since it last was.
+    specs_changed: bool,
     /// The send under way, and how to cancel it and stop its scripts.
     sending: Option<(Task<()>, tokio::task::AbortHandle, Arc<AtomicBool>)>,
     /// Shows the sending bar once a send has run a moment; true once it has.
@@ -293,6 +299,48 @@ enum Last {
     Here(Earlier),
     /// The history entry with this id.
     Kept(String, Store),
+}
+
+/// The environments the response in `latest` can be compared with, and how
+/// it compares with those `chosen`, unless that is what is `shown`.
+fn elsewhere(
+    collection: &Collection,
+    path: &Path,
+    request: &Request,
+    latest: &Earlier,
+    chosen: &[String],
+    shown: Option<Vec<Elsewhere>>,
+) -> (Vec<OtherEnvironment>, Option<Vec<Elsewhere>>) {
+    let is_chosen = |name: &str| chosen.iter().any(|c| c.eq_ignore_ascii_case(name));
+    let others = crate::api_spec::others(collection, latest.environment.as_deref());
+    let (Some(others), Outcome::Response(exchange)) = (others, &latest.sent.outcome) else {
+        return (Vec::new(), Some(Vec::new()));
+    };
+    let offered: Vec<OtherEnvironment> = others
+        .standing(path)
+        .into_iter()
+        .map(|(name, standing)| OtherEnvironment {
+            name: name.to_owned(),
+            color: collection.environment(name).and_then(crate::env_color::of),
+            standing,
+            chosen: is_chosen(name),
+        })
+        .collect();
+    let wanted: Vec<(&str, Option<&str>)> = offered
+        .iter()
+        .filter_map(|other| match &other.standing {
+            Standing::Here(version) if other.chosen => Some((&*other.name, version.as_deref())),
+            _ => None,
+        })
+        .collect();
+    let same = shown.is_some_and(|shown| {
+        let shown = shown.iter();
+        let shown = shown.map(|one| (&*one.environment, one.version.as_deref()));
+        shown.eq(wanted)
+    });
+    let compared = (!same)
+        .then(|| others.check_with(is_chosen, path, request, exchange, &latest.sent.secrets));
+    (offered, compared)
 }
 
 fn millis(time: SystemTime) -> u64 {
@@ -412,6 +460,14 @@ impl RequestView {
         let format = session.read(cx).response_format(&path);
         response.update(cx, |panel, cx| panel.set_format(format, cx));
         subscriptions.push(cx.subscribe_in(&response, window, Self::on_response_event));
+        // Another environment was ticked, or its spec was synced.
+        subscriptions.push(cx.observe(&session, |this, _, cx| this.look_elsewhere(cx)));
+        subscriptions.push(cx.subscribe(&session, |this, _, event, cx| {
+            if matches!(event, SessionEvent::SpecsRead) {
+                this.specs_changed = true;
+                this.look_elsewhere(cx);
+            }
+        }));
         let section = Section::first_for(&request);
         Self {
             root,
@@ -444,6 +500,8 @@ impl RequestView {
             answered: None,
             making_example: Task::ready(()),
             reading_last: Task::ready(()),
+            looking_elsewhere: Task::ready(()),
+            specs_changed: false,
             sending: None,
             reveal: None,
             sending_bar: false,
@@ -583,6 +641,20 @@ impl RequestView {
                 .update(cx, |session, _| session.set_response_format(path, format));
             return;
         }
+        if let ResponsePanelEvent::CheckElsewhere { environment, check } = event {
+            let path = self.path.clone();
+            // What is shown follows the session.
+            let kept = self.session.update(cx, |session, cx| {
+                session.change_local(
+                    |local| local.set_also_checks(&path, environment, *check),
+                    cx,
+                )
+            });
+            if let Err(message) = kept {
+                cx.emit(RequestViewEvent::Notice(message));
+            }
+            return;
+        }
         if matches!(event, ResponsePanelEvent::CompareWithLast) {
             self.compare_with_last(cx);
             return;
@@ -625,6 +697,7 @@ impl RequestView {
             ResponsePanelEvent::SkipChecks(server) => session.skip_certificate_checks(server, cx),
             ResponsePanelEvent::AddClientCertificate(_)
             | ResponsePanelEvent::ShowProxySettings
+            | ResponsePanelEvent::CheckElsewhere { .. }
             | ResponsePanelEvent::CompareWithLast
             | ResponsePanelEvent::SaveAsExample
             | ResponsePanelEvent::FormatChosen(_)
@@ -748,6 +821,7 @@ impl RequestView {
                     this.update_has_last(cx);
                 }
                 this.response.update(cx, |r, cx| r.set_shared(sent, cx));
+                this.look_elsewhere(cx);
                 cx.notify();
             })
             .ok();
@@ -768,6 +842,44 @@ impl RequestView {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// Finds out which other environments the response can be compared with,
+    /// and compares it with those chosen, off the UI thread. Nothing is sent.
+    fn look_elsewhere(&mut self, cx: &mut Context<Self>) {
+        let panel = self.response.read(cx);
+        let Some((request, latest)) = self.answered.clone().zip(self.latest.clone()) else {
+            return;
+        };
+        if panel.exchange().is_none() {
+            return;
+        }
+        // What is shown stays while it is about the same specs.
+        let shown = (!self.specs_changed).then(|| panel.elsewhere().to_vec());
+        let session = self.session.read(cx);
+        let checks = session.local().checks_responses();
+        let chosen = session.local().also_checks(&self.path).to_vec();
+        let collection = Arc::clone(session.collection());
+        let path = self.path.clone();
+        self.looking_elsewhere = cx.spawn(async move |this, cx| {
+            let work = cx.background_spawn(async move {
+                if !checks {
+                    return (Vec::new(), Some(Vec::new()));
+                }
+                elsewhere(&collection, &path, &request, &latest, &chosen, shown)
+            });
+            let (others, compared) = work.await;
+            this.update(cx, |this, cx| {
+                this.specs_changed = false;
+                this.response.update(cx, |panel, cx| {
+                    panel.set_other_environments(others, cx);
+                    if let Some(compared) = compared {
+                        panel.set_elsewhere(compared, cx);
+                    }
+                });
+            })
+            .ok();
+        });
     }
 
     /// The send before the one whose response is shown.

@@ -318,7 +318,12 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
     let specs = job.local.checks_responses().then(|| {
         let collection = Arc::clone(&job.collection);
         let environment = job.environment.clone();
-        tokio::task::spawn_blocking(move || api_spec::of(&collection, environment.as_deref()))
+        let also = !job.local.also_checks(&job.path).is_empty();
+        tokio::task::spawn_blocking(move || {
+            let environment = environment.as_deref();
+            let others = also.then(|| api_spec::others(&collection, environment));
+            (api_spec::of(&collection, environment), others.flatten())
+        })
     });
     moments.left.get_or_init(Instant::now);
     let result = client
@@ -349,7 +354,17 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
             );
             sent.warnings.extend(warnings);
         });
-        if let Some(specs) = specs {
+        if let Some((specs, others)) = specs {
+            if let Some(others) = others {
+                let names = job.local.also_checks(&job.path);
+                sent.report.elsewhere = others.check_with(
+                    |name| names.iter().any(|n| n.eq_ignore_ascii_case(name)),
+                    &job.path,
+                    &job.request,
+                    &exchange,
+                    &sent.secrets,
+                );
+            }
             sent.report.assertions.extend(api_spec::check(
                 &specs,
                 &job.path,
@@ -545,6 +560,7 @@ fn run_on_this_thread(
         python: job.python.access(),
         reach: Reach::Everything,
         specifications: specs.as_deref(),
+        others: None,
         check_tests: false,
         before_each: None,
     };

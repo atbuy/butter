@@ -15,7 +15,7 @@ use butter_core::http::{
 };
 use butter_core::script::{Location, LogLevel, Phase, TestResult};
 use butter_core::sending::Report;
-use butter_core::specification;
+use butter_core::specification::{self, Elsewhere};
 use butter_core::vars::mask_secrets;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -35,11 +35,16 @@ use gpui_component::{
 };
 use url::Url;
 
+mod elsewhere;
+
+pub use elsewhere::OtherEnvironment;
+
 use crate::actions::{
     ChooseEnvironment, CompareWithLast, FindInText, RESPONSE_TEXT, SaveAsExample, WORKSPACE,
 };
 use crate::doc_view::{CODE_SIZE, DocView};
 use crate::engine::{Outcome, Sent, capitalized};
+use crate::env_color;
 use crate::html_preview;
 use crate::response_text::{self, Body, Doc, Format};
 use crate::theme;
@@ -98,6 +103,8 @@ struct Shown {
     body_note: Option<&'static str>,
     /// The body, when it is a picture.
     image: Option<Arc<Image>>,
+    /// How it compares with other environments.
+    elsewhere: Vec<Elsewhere>,
     /// The views are still being built.
     building: bool,
 }
@@ -126,6 +133,9 @@ pub enum ResponsePanelEvent {
     GoTo(Location),
     /// Show what the API spec says of the operation the response is of.
     ShowOperation(SentTo),
+    /// Compare the request's responses with the API spec of this environment
+    /// too, or no longer.
+    CheckElsewhere { environment: String, check: bool },
     /// Compare the response with the one of the send before.
     CompareWithLast,
     /// Keep the response as an example of its request.
@@ -152,6 +162,8 @@ pub struct ResponsePanel {
     leads_to_spec: bool,
     /// Whether there is a send before this one to compare it with.
     has_last: bool,
+    /// The environments to offer comparing with.
+    others: Vec<OtherEnvironment>,
     view: View,
     /// What the Pretty view shows the body as.
     format: Format,
@@ -173,6 +185,7 @@ impl ResponsePanel {
             leads_to_spec: false,
             state: State::Idle,
             has_last: false,
+            others: Vec::new(),
             view: View::Pretty,
             format: Format::Auto,
             reveal: false,
@@ -255,6 +268,7 @@ impl ResponsePanel {
             _ => None,
         };
         self.state = State::Sent(Box::new(Shown {
+            elsewhere: sent.report.elsewhere.clone(),
             sent,
             pretty: None,
             raw: None,
@@ -733,6 +747,7 @@ impl ResponsePanel {
             rows.push(format!("{} API spec: {}", mark(c.passed), check_name(c)));
             rows.extend(c.message.as_ref().map(|m| format!("  {m}")));
         }
+        rows.extend(self.elsewhere_rows());
         rows
     }
 
@@ -1180,6 +1195,10 @@ impl ResponsePanel {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save(cx))),
             );
         let checks = self.shown().map(|s| checks(&s.sent.report));
+        let (differing, only) = self.count_elsewhere();
+        let color = only.map_or(Some(theme::colors(cx).status_client_error), |only| {
+            self.color_of(only)
+        });
         TabBar::new("response-views")
             .underline()
             .large()
@@ -1196,7 +1215,9 @@ impl ResponsePanel {
                 };
                 let tab = ui::tab().label(label);
                 match checks {
-                    Some(counts) if view == View::Tests => tests_tab(tab, counts, cx),
+                    Some(counts) if view == View::Tests => {
+                        tests_tab(tab, counts, (differing, color), cx)
+                    }
                     _ => tab,
                 }
             }))
@@ -1333,7 +1354,8 @@ impl ResponsePanel {
         let report = self.report().unwrap_or_default();
         let errors: Vec<_> = report.errors().map(|(p, e)| (p, e.clone())).collect();
         let tests: Vec<TestResult> = report.tests().cloned().collect();
-        if errors.is_empty() && report.assertions.is_empty() && tests.is_empty() {
+        let nothing = errors.is_empty() && report.assertions.is_empty() && tests.is_empty();
+        if nothing && !self.has_elsewhere() {
             return div()
                 .p_4()
                 .text_color(colors.text_secondary)
@@ -1397,6 +1419,7 @@ impl ResponsePanel {
                 ));
             }
         }
+        let list = list.children(self.render_elsewhere(cx));
         div()
             .id("response-tests")
             .size_full()
@@ -1568,9 +1591,15 @@ impl Default for ResponsePanel {
 }
 
 /// The Tests tab with how many passed, of how many: green when all did,
-/// else red.
-fn tests_tab(tab: Tab, (passed, total): (usize, usize), cx: &App) -> Tab {
-    if total == 0 {
+/// else red. After it, how many differences there are with other
+/// environments, and the colour to mark them with.
+fn tests_tab(
+    tab: Tab,
+    (passed, total): (usize, usize),
+    (differing, marker): (usize, Option<Hsla>),
+    cx: &App,
+) -> Tab {
+    if total == 0 && differing == 0 {
         return tab;
     }
     let colors = theme::colors(cx);
@@ -1580,16 +1609,34 @@ fn tests_tab(tab: Tab, (passed, total): (usize, usize), cx: &App) -> Tab {
         colors.status_server_error
     };
     let failed = total - passed;
-    tab.aria_label(if failed == 0 {
-        format!("Tests, all {total} passed")
-    } else {
-        format!("Tests, {failed} of {total} failed")
-    })
-    .suffix(
-        div()
+    let mut spoken = match (total, failed) {
+        (0, _) => "Tests".to_owned(),
+        (_, 0) => format!("Tests, all {total} passed"),
+        _ => format!("Tests, {failed} of {total} failed"),
+    };
+    match differing {
+        0 => {}
+        1 => spoken.push_str(", 1 difference with other environments"),
+        n => {
+            let _ = write!(spoken, ", {n} differences with other environments");
+        }
+    }
+    tab.aria_label(spoken).suffix(
+        h_flex()
             .ml_1()
-            .text_color(color)
-            .child(format!("{passed}/{total}")),
+            .gap_2()
+            .when(total > 0, |row| {
+                row.child(div().text_color(color).child(format!("{passed}/{total}")))
+            })
+            .when(differing > 0, |row| {
+                row.child(
+                    h_flex()
+                        .gap_0p5()
+                        .text_color(colors.status_client_error)
+                        .child(env_color::marker(marker, cx).size(px(13.0)))
+                        .child(differing.to_string()),
+                )
+            }),
     )
 }
 

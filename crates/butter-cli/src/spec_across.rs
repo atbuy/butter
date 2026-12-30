@@ -10,7 +10,7 @@ use butter_core::specification::{Address, Link, Specification, links};
 use serde_json::{Value, json};
 
 use crate::report::usage_error;
-use crate::spec::{NONE, operation, widest};
+use crate::spec::{NONE, SAME, known_environment, no_copy, operation, widest};
 use crate::spec_sync::folder;
 use crate::style::{BOLD, DIM, PASS, TITLE, WARN};
 use crate::{CompareArgs, Format, Outcome};
@@ -73,18 +73,10 @@ fn compared(
     given: [&str; 2],
 ) -> Result<(Collection, [String; 2], Vec<Compared>), String> {
     let (collection, start) = folder(path)?;
-    let known = |name: &str| {
-        let found = collection.environment(name).map(|e| e.name.clone());
-        found.ok_or_else(|| {
-            let all = collection.environments.iter().map(|e| e.name.as_str());
-            let all: Vec<&str> = all.collect();
-            format!(
-                "there is no environment `{name}`; there are: {}",
-                all.join(", ")
-            )
-        })
-    };
-    let names = [known(given[0])?, known(given[1])?];
+    let names = [
+        known_environment(&collection, given[0])?,
+        known_environment(&collection, given[1])?,
+    ];
     if names[0] == names[1] {
         return Err("give two different environments to compare".to_owned());
     }
@@ -112,23 +104,14 @@ fn compared(
         })
         .collect();
     if addresses.is_empty() {
-        return Err("the specification is the same for every environment: only one from an address with a variable, such as {{baseUrl}}/openapi.json, can differ".to_owned());
+        return Err(SAME.to_owned());
     }
     let mut out = Vec::new();
     for address in addresses {
         let read = |name: &String| -> Result<Specification, String> {
-            address.read_copy(name)?.ok_or_else(|| {
-                let quoted = if name.contains(char::is_whitespace) {
-                    format!("\"{name}\"")
-                } else {
-                    name.clone()
-                };
-                format!(
-                    "{name} has no copy of {} yet: get it with `butter spec sync {} --fetch --env {quoted}`",
-                    address.text,
-                    path.display()
-                )
-            })
+            address
+                .read_copy(name)?
+                .ok_or_else(|| no_copy(name, &address.text, path))
         };
         let (from, to) = (read(&names[0])?, read(&names[1])?);
         out.push(Compared {

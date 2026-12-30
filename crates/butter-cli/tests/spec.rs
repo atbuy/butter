@@ -559,3 +559,132 @@ fn what_cannot_be_compared_says_why() {
         "doesn't say which specification",
     );
 }
+
+/// A collection from an address, whose environment is ahead of the one
+/// called `Staging`. Gives its name.
+fn ahead(dir: &Path) -> (String, String) {
+    let (local, _) = described("1");
+    let url = format!("{local}/openapi.json");
+    let output = butter(dir, &["import", &url, "--into", "shop"]);
+    assert!(output.status.success(), "{}", err(&output));
+    let env = environment(dir);
+    let environments = dir.join("shop/environments");
+    let here = fs::read_to_string(environments.join(format!("{env}.butter"))).unwrap();
+    // Nothing answers there: it is never asked.
+    let there = here.replace(&local, "http://127.0.0.1:9");
+    fs::write(environments.join("Staging.butter"), there).unwrap();
+    (env, local)
+}
+
+#[test]
+fn a_run_also_checks_with_the_specification_of_another_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _) = ahead(dir.path());
+    let also = |command: &str, more: &[&str]| {
+        let args = [command, "shop", "--env", &env];
+        butter(dir.path(), &[&args[..], more].concat())
+    };
+
+    // It has none yet, and the other one isn't used in its place.
+    let output = also("test", &["--also-check", "staging"]);
+    assert_eq!(output.status.code(), Some(2), "{}", out(&output));
+    let said = err(&output);
+    assert!(
+        said.contains("Staging has no copy of {{baseUrl}}/openapi.json"),
+        "{said}"
+    );
+    assert!(said.contains("--fetch --env Staging"), "{said}");
+
+    let copy = dir.path().join("shop/spec-copy.Staging.json");
+    fs::write(&copy, description("2", "/orders")).unwrap();
+    let junit = [
+        "--also-check",
+        "staging",
+        "--reporter",
+        "pretty",
+        "--reporter",
+        "junit=j.xml",
+    ];
+    let output = also("test", &junit);
+    let shown = out(&output);
+    assert_eq!(output.status.code(), Some(1), "{shown}{}", err(&output));
+    assert!(
+        shown.contains("Also checked with Staging's specification, version 2"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Compared with"), "{shown}");
+    assert!(
+        shown.contains("✗ res.body[0].id matches Staging's specification"),
+        "{shown}"
+    );
+    assert!(shown.contains("expected text, got 7"), "{shown}");
+    let junit = fs::read_to_string(dir.path().join("j.xml")).unwrap();
+    assert!(junit.contains("matches Staging"), "{junit}");
+
+    // Beside a test and its own specification, which both pass.
+    let request = dir.path().join("shop/orders/list-orders.butter");
+    let text = fs::read_to_string(&request).unwrap();
+    let assertions = "assertions = [\n  { check = \"res.status\", expect = \"eq 200\" },\n]\n";
+    let (first, rest) = text.split_once('\n').unwrap();
+    fs::write(&request, format!("{first}\n{assertions}{rest}")).unwrap();
+    let output = also(
+        "run",
+        &["--check-spec", "--also-check", "Staging", "-o", "json"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let document: serde_json::Value = serde_json::from_str(&out(&output)).unwrap();
+    assert_eq!(
+        document["summary"]["assertions"]["passed"], 2,
+        "{document:#}"
+    );
+    assert_eq!(
+        document["summary"]["assertions"]["failed"], 1,
+        "{document:#}"
+    );
+
+    fs::write(&copy, description("1", "/orders")).unwrap();
+    let output = also("test", &["--check-spec", "--also-check", "Staging"]);
+    let shown = out(&output);
+    assert!(output.status.success(), "{shown}{}", err(&output));
+    assert!(
+        shown.contains("✓ the request and response match Staging's specification"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn also_check_says_what_it_cant_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _) = ahead(dir.path());
+    let fails = |collection: &str, env: &str, more: &[&str], why: &str| {
+        let args = [&["test", collection, "--env", env][..], more].concat();
+        let output = butter(dir.path(), &args);
+        assert_eq!(output.status.code(), Some(2), "{}", out(&output));
+        assert!(err(&output).contains(why), "{}", err(&output));
+    };
+    fails(
+        "shop",
+        &env,
+        &["--also-check", "Nowhere"],
+        "there is no environment `Nowhere`",
+    );
+    fails("shop", &env, &["--also-check", &env], "itself");
+    let both = ["--also-check", "Staging", "--spec", "x.yaml"];
+    fails("shop", &env, &both, "cannot be used with");
+
+    let file = shop();
+    let other = environment(file.path());
+    fs::write(
+        file.path().join("shop/environments/Staging.butter"),
+        "vars = []\n",
+    )
+    .unwrap();
+    let args = ["test", "shop", "--env", &other, "--also-check", "Staging"];
+    let output = butter(file.path(), &args);
+    assert_eq!(output.status.code(), Some(2), "{}", out(&output));
+    assert!(
+        err(&output).contains("same for every environment"),
+        "{}",
+        err(&output)
+    );
+}

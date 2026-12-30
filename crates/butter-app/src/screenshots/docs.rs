@@ -537,6 +537,20 @@ impl Stage {
         self.cx.capture_screenshot(self.window.into()).unwrap()
     }
 
+    /// Draws until what follows a frame has, such as the line under a tab
+    /// that became wider.
+    fn settle(&mut self) {
+        for _ in 0..40 {
+            self.picture();
+            self.cx
+                .update_window(self.window.into(), |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                })
+                .unwrap();
+            self.wait(16);
+        }
+    }
+
     /// Keeps what the window shows as a frame of the recording.
     fn hold(&mut self, millis: u64) {
         let picture = self.picture();
@@ -806,6 +820,74 @@ paths:
         stage.act(actions::ShowTestResults);
         stage.wait(200);
         keep(&mut stage, "tests");
+    }
+}
+
+/// Renders how a response compares with the API spec of another environment:
+/// the menu that chooses it, what differs, and the tab's count.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn api_spec_elsewhere() {
+    use butter_core::specification::address::{address, follow};
+
+    /// Where the menu's button and its first environment are.
+    const MENU: (f32, f32) = (1143.0, 391.0);
+    const FIRST: (f32, f32) = (1080.0, 428.0);
+
+    let (_home, root, dir) = prepare();
+    std::fs::write(
+        root.join("collection.butter"),
+        changed(FILES[0].1, &[("openapi.yaml", "{{baseUrl}}/openapi.json")]),
+    )
+    .unwrap();
+    let collection = Collection::open(&root).unwrap();
+    let names: Vec<&str> = collection
+        .environments
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    let other = r"openapi: 3.0.3
+info: { title: Shop, version: '2.4' }
+paths:
+  /orders/{id}:
+    get:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, maxLength: 4 } }
+        - { name: currency, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { total: { type: string } } }
+";
+    for (name, text) in names.iter().zip([SPEC, other]) {
+        address(&collection, std::path::Path::new(""))
+            .unwrap()
+            .save(&collection, Some(name), text)
+            .unwrap();
+    }
+    follow(&collection, std::path::Path::new(""), names[0]).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let _ = std::fs::remove_file(root.join(".butter/local.json"));
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        let keep = |stage: &mut Stage, what: &str| {
+            let path = dir.join(format!("api-spec-elsewhere-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        };
+        stage.act(actions::SendRequest);
+        stage.wait(900);
+        stage.act(actions::ShowTestResults);
+        stage.wait(300);
+        keep(&mut stage, "none");
+        stage.click(MENU.0, MENU.1);
+        stage.wait(300);
+        keep(&mut stage, "menu");
+        stage.click(FIRST.0, FIRST.1);
+        stage.wait(900);
+        stage.settle();
+        keep(&mut stage, "differs");
     }
 }
 
