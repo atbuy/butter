@@ -147,6 +147,8 @@ The app compares every response with the API spec, of a single request and in a 
 
 When the spec comes from an address, **Sync** fetches it again with the environment you have chosen, and the tab shows that environment's spec. **Source** lists all environments with the version each has, and **Requests follow** picks the one your requests are made from. When the API can't be reached, the tab says so and the copy is used. Then it opens **Changes** when the requests differ from it.
 
+**Compare** puts the specs of two environments beside each other: what changes for callers of the first when it gets the version of the second. **Breaks** marks what can break them, and **Breaks callers** leaves out the rest. The button between the two swaps them. It compares the copies from the last sync and changes nothing. [Compare two environments](#compare-two-environments) does the same in the terminal.
+
 **Source** is also where you exchange a file for an address, or the other way around. **Import** takes either too, and makes the requests at the same time. That is also how a folder gets a spec of its own.
 
 A request the spec doesn't have is sent as usual, and so is every request when the file is missing. A run says once that the file can't be read.

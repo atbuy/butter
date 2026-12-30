@@ -37,10 +37,8 @@ pub(super) enum Section {
     Operations,
     Changes,
     Source,
-}
-
-impl Section {
-    const ALL: [Section; 3] = [Section::Operations, Section::Changes, Section::Source];
+    /// Only there when each environment has a spec of its own.
+    Compare,
 }
 
 /// What a spec can come from.
@@ -57,19 +55,19 @@ pub(super) struct Source {
     used: Option<String>,
     /// One for each environment, or just one when the address is the same
     /// for all.
-    places: Vec<Place>,
+    pub places: Vec<Place>,
 }
 
 /// An address, with what it was filled in with.
-struct Place {
-    environment: Option<String>,
-    color: Option<Hsla>,
-    url: SharedString,
+pub(super) struct Place {
+    pub environment: Option<String>,
+    pub color: Option<Hsla>,
+    pub url: SharedString,
     /// The version of the copy, empty when it has none; `None` without a
     /// copy.
-    version: Option<SharedString>,
+    pub version: Option<SharedString>,
     synced: Option<SharedString>,
-    follows: bool,
+    pub follows: bool,
 }
 
 /// Why the last sync got nothing.
@@ -370,7 +368,9 @@ impl ApiSpecView {
                 };
                 let toast = crate::toast::Toast::success(format!("Synced {what}{news}"));
                 crate::toast::show(toast, cx);
-                if synced.differences.is_some_and(|n| n > 0) {
+                // What was compared stays in view.
+                let elsewhere = self.section != Section::Compare;
+                if elsewhere && synced.differences.is_some_and(|n| n > 0) {
                     self.section = Section::Changes;
                 }
                 cx.emit(ApiSpecEvent::Changed);
@@ -524,19 +524,24 @@ impl ApiSpecView {
     }
 
     pub(super) fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = Section::ALL.iter().position(|s| *s == self.section);
+        let mut sections = vec![Section::Operations, Section::Changes, Section::Source];
+        sections.extend(self.can_compare().then_some(Section::Compare));
+        let selected = sections.iter().position(|s| *s == self.section);
         TabBar::new("spec-sections")
             .underline()
             .large()
             .px_3()
             .selected_index(selected.unwrap_or(0))
-            .children(Section::ALL.map(|section| match section {
+            .children(sections.clone().into_iter().map(|section| match section {
                 Section::Operations => section_tab("Operations", 0, false, cx),
                 Section::Changes => section_tab("Changes", self.changes_count(), false, cx),
                 Section::Source => section_tab("Source", 0, false, cx),
+                Section::Compare => section_tab("Compare", 0, false, cx),
             }))
-            .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                this.show_section(Section::ALL[*ix], window, cx);
+            .on_click(cx.listener(move |this, ix: &usize, window, cx| {
+                if let Some(section) = sections.get(*ix) {
+                    this.show_section(*section, window, cx);
+                }
             }))
     }
 
@@ -547,6 +552,7 @@ impl ApiSpecView {
         cx: &mut Context<Self>,
     ) {
         self.section = section;
+        self.compare_again(cx);
         // What was typed and not used is gone.
         self.kind = None;
         self.fill_address(window, cx);

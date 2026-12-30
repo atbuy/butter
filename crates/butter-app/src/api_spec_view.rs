@@ -4,6 +4,7 @@
 //! read here; the file is edited elsewhere.
 
 mod changes;
+mod compare;
 mod source;
 
 use std::collections::{HashMap, HashSet};
@@ -45,6 +46,7 @@ use crate::theme;
 use crate::ui::{self, Inactive as _};
 
 use changes::Review;
+use compare::Comparing;
 use source::{Kind, Problem, Section, Source};
 
 /// Where these tabs sit among the collection's files: a folder no request
@@ -222,6 +224,9 @@ pub struct ApiSpecView {
     change_list: UniformListScrollHandle,
     change_detail: ScrollHandle,
     pub(crate) change_focus: FocusHandle,
+    /// The specs of two environments beside each other.
+    comparing: Comparing,
+    pub(crate) compare_focus: FocusHandle,
     reading: Task<()>,
     list: UniformListScrollHandle,
     detail: ScrollHandle,
@@ -303,6 +308,8 @@ impl ApiSpecView {
             change_list: UniformListScrollHandle::new(),
             change_detail: ScrollHandle::new(),
             change_focus: cx.focus_handle().tab_stop(true),
+            comparing: Comparing::default(),
+            compare_focus: cx.focus_handle().tab_stop(true),
             reading: Task::ready(()),
             list: UniformListScrollHandle::new(),
             detail: ScrollHandle::new(),
@@ -382,6 +389,7 @@ impl ApiSpecView {
         let used = |source: &Source| source.address().map(|a| a.text.clone());
         self.refill |= self.source.as_ref().map(used) != Some(used(&source));
         self.source = Some(source);
+        self.compare_again(cx);
         self.adding = None;
         // The sidebar says whether the file is there.
         self.session.update(cx, Session::look_for_specs);
@@ -1798,6 +1806,7 @@ impl Render for ApiSpecView {
                 let content = match self.section {
                     Section::Source => self.render_source(cx),
                     Section::Changes => self.render_changes(window, cx),
+                    Section::Compare => self.render_compare(window, cx),
                     Section::Operations if self.is_unsynced() => self.render_unsynced(cx),
                     Section::Operations => self.render_failed(false, why, cx),
                 };
@@ -1808,6 +1817,7 @@ impl Render for ApiSpecView {
                 let content = match self.section {
                     Section::Source => self.render_source(cx),
                     Section::Changes => self.render_changes(window, cx),
+                    Section::Compare => self.render_compare(window, cx),
                     Section::Operations => self.render_operations(spec, window, cx),
                 };
                 (spec.title.clone(), content)

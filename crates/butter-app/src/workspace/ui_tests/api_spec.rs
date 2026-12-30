@@ -1037,3 +1037,168 @@ fn a_sync_with_changes_shows_them(cx: &mut TestAppContext) {
     sync(&view, cx);
     assert!(!view.read_with(cx, |v, _| v.is_showing_changes()));
 }
+
+// ----- Comparing two environments -----
+
+/// A spec with `/health`, which answers with `status` as `kind`, and `more`,
+/// each a path that is there only in this one.
+fn with_paths(version: &str, kind: &str, more: &[&str]) -> String {
+    let mut spec: serde_json::Value = serde_json::from_str(&served(version, kind)).unwrap();
+    for path in more {
+        spec["paths"][path] = serde_json::json!({"get": {
+            "summary": format!("Get {path}"),
+            "responses": {"200": {"description": "OK"}},
+        }});
+    }
+    spec.to_string()
+}
+
+/// The collection with a copy of the spec for `local` and, when there is
+/// one, for `Staging`, at the section that compares them.
+fn comparing<'a>(
+    f: &Fixture,
+    local: &str,
+    staging: Option<&str>,
+    servers: [&TestServer; 2],
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<ApiSpecView>,
+    Entity<Workspace>,
+    &'a mut VisualTestContext,
+) {
+    fs::write(f.root.join("spec-copy.local.json"), local).unwrap();
+    if let Some(staging) = staging {
+        fs::write(f.root.join("spec-copy.Staging.json"), staging).unwrap();
+    }
+    let (w, cx) = addressed(f, servers[0], servers[1], cx);
+    let view = open_spec(&w, cx);
+    view.update_in(cx, ApiSpecView::show_compare);
+    cx.run_until_parked();
+    (view, w, cx)
+}
+
+fn compared(view: &Entity<ApiSpecView>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |v, _| v.compared())
+}
+
+#[gpui::test]
+fn the_specs_of_two_environments_are_compared(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let local = with_paths("2", "integer", &["/new"]);
+    let staging = with_paths("1", "string", &["/old"]);
+    let (view, _w, cx) = comparing(&f, &local, Some(&staging), [&one, &two], cx);
+    // From the other one to the one the requests follow.
+    assert_eq!(
+        compared(&view, cx),
+        [
+            "Staging 1 > local 2",
+            "# Different",
+            "* Health: breaks",
+            "# Only in Staging",
+            "Get /old: breaks",
+            "# Only in local",
+            "Get /new",
+            "200 status: string > integer, breaks",
+        ]
+    );
+    click("compare-filter-Breaks callers", cx);
+    let shown = compared(&view, cx);
+    assert!(!shown.iter().any(|l| l == "Get /new"), "{shown:?}");
+    assert!(shown.contains(&"Get /old: breaks".to_owned()), "{shown:?}");
+
+    click("compare-filter-All", cx);
+    click("swap-compared", cx);
+    let shown = compared(&view, cx);
+    assert_eq!(shown[0], "local 2 > Staging 1");
+    assert!(shown.contains(&"Get /new: breaks".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Get /old".to_owned()), "{shown:?}");
+    // Nothing was fetched for it.
+    assert!(one.requests.lock().unwrap().is_empty());
+    assert!(two.requests.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn the_comparison_is_walked_with_the_keys(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let local = with_paths("2", "integer", &["/new"]);
+    let staging = with_paths("1", "string", &["/old"]);
+    let (view, _w, cx) = comparing(&f, &local, Some(&staging), [&one, &two], cx);
+    let focus = view.read_with(cx, |v, _| v.compare_focus.clone());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    let marked = |cx: &mut VisualTestContext| {
+        let shown = compared(&view, cx);
+        shown.into_iter().find(|l| l.starts_with("* ")).unwrap()
+    };
+    cx.simulate_keystrokes("down");
+    assert_eq!(marked(cx), "* Get /old: breaks");
+    cx.simulate_keystrokes("end");
+    assert_eq!(marked(cx), "* Get /new");
+    cx.simulate_keystrokes("home");
+    assert_eq!(marked(cx), "* Health: breaks");
+}
+
+#[gpui::test]
+fn choosing_the_other_one_swaps_them(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let local = served("2", "integer");
+    let staging = served("1", "string");
+    let (view, _w, cx) = comparing(&f, &local, Some(&staging), [&one, &two], cx);
+    view.update(cx, |v, cx| v.choose_compared(0, "local", cx));
+    cx.run_until_parked();
+    assert_eq!(compared(&view, cx)[0], "local 2 > Staging 1");
+}
+
+#[gpui::test]
+fn specs_that_say_the_same_have_nothing_to_list(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let text = served("2", "integer");
+    let (view, _w, cx) = comparing(&f, &text, Some(&text), [&one, &two], cx);
+    assert_eq!(compared(&view, cx), ["Staging 2 > local 2", "the same"]);
+}
+
+#[gpui::test]
+fn an_environment_without_a_spec_is_synced_from_the_comparison(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    cx.executor().allow_parking();
+    let local = described_by(None);
+    let staging = described_by(Some(served("1", "string")));
+    let (view, _w, cx) = comparing(&f, &served("2", "integer"), None, [&local, &staging], cx);
+    // The one the requests follow isn't used in its place.
+    assert_eq!(
+        compared(&view, cx),
+        ["Staging > local 2", "Staging isn't synced"]
+    );
+    assert!(staging.requests.lock().unwrap().is_empty());
+    click("sync-compared", cx);
+    wait_until(cx, |cx| compared(&view, cx).len() > 2);
+    let shown = compared(&view, cx);
+    assert_eq!(shown[0], "Staging 1 > local 2");
+    assert!(shown.contains(&"* Health: breaks".to_owned()), "{shown:?}");
+    assert!(local.requests.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn a_file_has_nothing_to_compare(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (_server, w, cx) = differing(&f, cx);
+    let view = open_spec(&w, cx);
+    assert!(!view.read_with(cx, |v, _| v.can_compare()));
+
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let text = served("2", "integer");
+    let (view, w, cx) = comparing(&f, &text, Some(&text), [&one, &two], cx);
+    assert!(view.read_with(cx, |v, _| v.can_compare()));
+    // Once it is a file, the tab goes back to its operations.
+    fs::write(f.root.join("openapi.yaml"), SPEC).unwrap();
+    view.update(cx, |v, cx| {
+        v.use_file_for_test(f.root.join("openapi.yaml"), cx);
+    });
+    wait_until(cx, |cx| !view.read_with(cx, |v, _| v.can_compare()));
+    assert_eq!(compared(&view, cx), [""; 0]);
+    drop(w);
+}

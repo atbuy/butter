@@ -938,6 +938,90 @@ fn api_spec_address() {
     }
 }
 
+/// Renders the API specs of two environments beside each other: an operation
+/// that differs, one that moved, one that is gone, what only breaks callers,
+/// and an environment without a spec.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn api_spec_compare() {
+    use butter_core::specification::address::{address, follow};
+
+    /// Where the Compare tab, the second filter and the first environment
+    /// are.
+    const COMPARE: (f32, f32) = (524.0, 143.0);
+    const BREAKS: (f32, f32) = (1120.0, 184.0);
+    const FROM: (f32, f32) = (330.0, 184.0);
+    /// The last environment of its menu, which has no spec.
+    const STAGING: (f32, f32) = (322.0, 263.0);
+    const LIST: f32 = 420.0;
+
+    let (_home, root, dir) = prepare();
+    std::fs::write(
+        root.join("collection.butter"),
+        changed(FILES[0].1, &[("openapi.yaml", "{{baseUrl}}/openapi.json")]),
+    )
+    .unwrap();
+    let collection = Collection::open(&root).unwrap();
+    let names: Vec<String> = collection
+        .environments
+        .iter()
+        .map(|e| e.name.clone())
+        .collect();
+    let now = changed(
+        SPEC,
+        &[
+            ("default: 20", "default: 50"),
+            ("  /health:", "  /status:"),
+            ("Update price", "Return an order"),
+            ("updatePrice", "returnOrder"),
+            (
+                "  /products/{sku}/price:\n    put:",
+                "  /returns:\n    post:",
+            ),
+            (
+                "        - { name: sku, in: path, required: true, schema: { type: string } }\n",
+                "        - { name: reason, in: query, schema: { type: string } }\n",
+            ),
+        ],
+    );
+    for (name, text) in names.iter().zip([now.as_str(), SPEC]) {
+        address(&collection, std::path::Path::new(""))
+            .unwrap()
+            .save(&collection, Some(name), text)
+            .unwrap();
+    }
+    follow(&collection, std::path::Path::new(""), &names[0]).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        let keep = |stage: &mut Stage, what: &str| {
+            let path = dir.join(format!("api-spec-compare-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        };
+        stage.act(actions::ShowApiSpec);
+        stage.wait(900);
+        stage.click(COMPARE.0, COMPARE.1);
+        stage.wait(900);
+        keep(&mut stage, "different");
+        stage.click(LIST, 248.0);
+        stage.keys("down");
+        stage.wait(300);
+        keep(&mut stage, "second");
+        stage.keys("end");
+        stage.wait(300);
+        keep(&mut stage, "last");
+        stage.click(BREAKS.0, BREAKS.1);
+        stage.wait(300);
+        keep(&mut stage, "breaks");
+        stage.click(FROM.0, FROM.1);
+        stage.wait(300);
+        keep(&mut stage, "menu");
+        stage.click(STAGING.0, STAGING.1);
+        stage.wait(500);
+        keep(&mut stage, "not-synced");
+    }
+}
+
 /// Renders what changed in an API spec: a value the user edited too, a new
 /// request, one that is gone, and nothing left to do.
 #[test]
