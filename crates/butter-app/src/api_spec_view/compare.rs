@@ -14,13 +14,13 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::{ActiveTheme as _, Icon, Side, StyledExt as _, h_flex, v_flex};
 
 use super::source::{Place, Section, Source};
-use super::{ApiSpecView, boxed, heading_row};
+use super::{ApiSpecView, LEAST_DETAIL, LEAST_LIST, LIST, boxed, heading_row};
 use crate::actions::{self, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use crate::sidebar::{ROW_HEIGHT, method_label, sentence};
+use crate::split::Split;
 use crate::ui::{self, Inactive as _};
 use crate::{env_color, theme};
 
@@ -357,19 +357,14 @@ impl ApiSpecView {
             Some(Found::Ready(across)) if across.count() == 0 => Self::render_same(cx),
             Some(Found::Ready(across)) => {
                 let detail = self.render_compared(across, &names, cx);
-                h_resizable("spec-compare-and-detail")
-                    .child(
-                        resizable_panel()
-                            .size(px(372.0))
-                            .size_range(px(300.0)..px(f32::MAX))
-                            .child(self.render_compare_list(across, window, cx)),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size_range(px(360.0)..px(f32::MAX))
-                            .children(detail),
-                    )
-                    .into_any_element()
+                Split::new(
+                    "spec-compare-and-detail",
+                    self.render_compare_list(across, window, cx),
+                    div().size_full().children(detail),
+                )
+                .least(LEAST_LIST, LEAST_DETAIL)
+                .first_width(LIST)
+                .into_any_element()
             }
         };
         v_flex()

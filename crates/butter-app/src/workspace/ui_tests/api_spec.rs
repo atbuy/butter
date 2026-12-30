@@ -1,5 +1,6 @@
 //! Responses compared with the API spec the requests come from.
 
+use super::split::{is_stacked, resized};
 use super::*;
 use crate::api_spec_view::ApiSpecView;
 use crate::runner_view::RunnerView;
@@ -1573,4 +1574,43 @@ fn a_requests_own_choice_is_kept_when_several_are_sent(cx: &mut TestAppContext) 
     runner(&w, cx);
     let fits = cx.read_entity(&view, |v, _| v.fits_when_sent());
     assert_eq!(fits.iter().filter(|l| !l.is_empty()).count(), 1, "{fits:?}");
+}
+
+/// The list goes above what is selected in it where there is no room beside
+/// it, which takes more than a request and its response do.
+fn list_goes_above(cx: &mut VisualTestContext) {
+    let [list, _] = resized(1280., 820., cx);
+    assert_eq!(list.size.width, px(372.));
+    assert!(!is_stacked(resized(925., 820., cx)));
+    assert!(is_stacked(resized(900., 820., cx)));
+    // The smallest the window can be.
+    assert!(is_stacked(resized(640., 420., cx)));
+    let [list, _] = resized(1280., 820., cx);
+    assert_eq!(list.size.width, px(372.));
+}
+
+#[gpui::test]
+fn the_operations_go_above_the_one_shown_in_a_narrow_window(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = with_orders(&f, cx);
+    open_spec(&w, cx);
+    list_goes_above(cx);
+}
+
+#[gpui::test]
+fn the_changes_go_above_the_one_shown_in_a_narrow_window(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (w, cx) = outdated(&f, cx);
+    open_changes(&w, cx);
+    list_goes_above(cx);
+}
+
+#[gpui::test]
+fn what_differs_goes_above_the_one_shown_in_a_narrow_window(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let local = with_paths("2", "integer", &["/new"]);
+    let staging = with_paths("1", "string", &["/old"]);
+    let (_view, _w, cx) = comparing(&f, &local, Some(&staging), [&one, &two], cx);
+    list_goes_above(cx);
 }

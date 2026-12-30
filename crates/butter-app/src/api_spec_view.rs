@@ -28,7 +28,6 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::text::TextView;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -42,6 +41,7 @@ use crate::docs_reference::{code_up_to, code_view};
 use crate::response_panel::{SentTo, status_color};
 use crate::session::Session;
 use crate::sidebar::{ROW_HEIGHT, method_label, sentence};
+use crate::split::Split;
 use crate::theme;
 use crate::ui::{self, Inactive as _};
 
@@ -52,6 +52,11 @@ use source::{Kind, Problem, Section, Source};
 /// Where these tabs sit among the collection's files: a folder no request
 /// can be in. A folder's own spec is at `.butter/api-spec/<folder>`.
 const TAB_DIR: &str = ".butter/api-spec";
+/// The width of the list beside what is selected in it, until it is dragged.
+const LIST: f32 = 372.0;
+/// The least width of the list, and of what is selected in it beside it.
+const LEAST_LIST: f32 = 300.0;
+const LEAST_DETAIL: f32 = 360.0;
 /// The most an example takes up; a longer one scrolls.
 const EXAMPLE_HEIGHT: f32 = 420.0;
 
@@ -1081,19 +1086,14 @@ impl ApiSpecView {
                 self.render_detail(operation, shown, window, cx)
                     .into_any_element()
             });
-        h_resizable("spec-list-and-detail")
-            .child(
-                resizable_panel()
-                    .size(px(372.0))
-                    .size_range(px(300.0)..px(f32::MAX))
-                    .child(self.render_list(spec, cx)),
-            )
-            .child(
-                resizable_panel()
-                    .size_range(px(360.0)..px(f32::MAX))
-                    .children(detail),
-            )
-            .into_any_element()
+        Split::new(
+            "spec-list-and-detail",
+            self.render_list(spec, cx),
+            div().size_full().children(detail),
+        )
+        .least(LEAST_LIST, LEAST_DETAIL)
+        .first_width(LIST)
+        .into_any_element()
     }
 
     fn render_list(&self, spec: &Spec, cx: &mut Context<Self>) -> impl IntoElement {

@@ -1,5 +1,5 @@
 //! The request and its response, and a run and its responses, in windows too
-//! narrow to have them side by side.
+//! narrow to have them side by side. The API spec tab is in `api_spec`.
 
 use gpui::{Bounds, Pixels};
 
@@ -16,12 +16,12 @@ fn panes(cx: &mut VisualTestContext) -> [Bounds<Pixels>; 2] {
     })
 }
 
-fn is_stacked([first, second]: [Bounds<Pixels>; 2]) -> bool {
+pub(super) fn is_stacked([first, second]: [Bounds<Pixels>; 2]) -> bool {
     second.top() >= first.bottom() && second.left() == first.left()
 }
 
 /// Resizes the window, and checks that both panes are inside it.
-fn resized(width: f32, height: f32, cx: &mut VisualTestContext) -> [Bounds<Pixels>; 2] {
+pub(super) fn resized(width: f32, height: f32, cx: &mut VisualTestContext) -> [Bounds<Pixels>; 2] {
     cx.simulate_resize(size(px(width), px(height)));
     let panes = panes(cx);
     for pane in panes {

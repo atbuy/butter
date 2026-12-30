@@ -16,16 +16,18 @@ use gpui::{
     px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use super::source::Section;
-use super::{ApiSpecEvent, ApiSpecView, Filter, boxed, caption, heading_row};
+use super::{
+    ApiSpecEvent, ApiSpecView, Filter, LEAST_DETAIL, LEAST_LIST, LIST, boxed, caption, heading_row,
+};
 use crate::actions::{
     self, SelectFirst, SelectLast, SelectNext, SelectPrevious, ToggleChange, ToggleFolder,
 };
 use crate::api_spec;
 use crate::sidebar::{ROW_HEIGHT, method_label, sentence};
+use crate::split::Split;
 use crate::theme;
 use crate::ui::{self, Inactive as _};
 
@@ -561,18 +563,13 @@ impl ApiSpecView {
             .size_full()
             .child(
                 div().flex_1().min_h_0().child(
-                    h_resizable("spec-changes-and-detail")
-                        .child(
-                            resizable_panel()
-                                .size(px(372.0))
-                                .size_range(px(300.0)..px(f32::MAX))
-                                .child(self.render_change_list(window, cx)),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size_range(px(360.0)..px(f32::MAX))
-                                .children(detail),
-                        ),
+                    Split::new(
+                        "spec-changes-and-detail",
+                        self.render_change_list(window, cx),
+                        div().size_full().children(detail),
+                    )
+                    .least(LEAST_LIST, LEAST_DETAIL)
+                    .first_width(LIST),
                 ),
             )
             .child(self.render_apply(review, cx))

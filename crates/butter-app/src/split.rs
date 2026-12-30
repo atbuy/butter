@@ -2,11 +2,12 @@
 //! fit, otherwise the second below the first. Each pane scrolls by itself.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Entity, Global, Window, div, px};
+use gpui::{AnyElement, App, Entity, Global, Pixels, Size, Window, div, px};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 
-const LEAST_FIRST: f32 = 320.0;
-const LEAST_SECOND: f32 = 280.0;
+/// The least width of each pane when they are side by side, unless
+/// [`Split::least`] says otherwise.
+const LEAST: [f32; 2] = [320.0, 280.0];
 /// The least height of each pane when one is below the other, where there is
 /// room for two of them.
 const LEAST_HEIGHT: f32 = 100.0;
@@ -20,8 +21,9 @@ enum Layout {
 }
 
 impl Layout {
-    fn within(width: f32, height: f32) -> Self {
-        if width < LEAST_FIRST + LEAST_SECOND {
+    fn within(size: Size<Pixels>, least: [f32; 2]) -> Self {
+        let (width, height) = (f32::from(size.width), f32::from(size.height));
+        if width < least[0] + least[1] {
             Self::Stacked((height / 2.0).floor().min(LEAST_HEIGHT))
         } else {
             Self::SideBySide
@@ -29,10 +31,9 @@ impl Layout {
     }
 }
 
-/// How the last split drawn was laid out: a new one starts the same way, so
+/// The room the last split had: a new one is laid out for the same, so
 /// opening a request in a narrow window doesn't show it side by side first.
-#[derive(Default)]
-struct Last(Layout);
+struct Last(Size<Pixels>);
 
 impl Global for Last {}
 
@@ -49,6 +50,8 @@ pub struct Split {
     id: &'static str,
     first: AnyElement,
     second: AnyElement,
+    least: [f32; 2],
+    first_width: Option<f32>,
 }
 
 impl Split {
@@ -57,14 +60,32 @@ impl Split {
             id,
             first: first.into_any_element(),
             second: second.into_any_element(),
+            least: LEAST,
+            first_width: None,
         }
+    }
+
+    /// The least width of each pane when they are side by side.
+    pub fn least(mut self, first: f32, second: f32) -> Self {
+        self.least = [first, second];
+        self
+    }
+
+    /// How wide the first pane is until the divider is dragged, in place of
+    /// half the room.
+    pub fn first_width(mut self, width: f32) -> Self {
+        self.first_width = Some(width);
+        self
     }
 }
 
 impl RenderOnce for Split {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let least_widths = self.least;
         let state = window.use_keyed_state(self.id, cx, |_, cx| State {
-            layout: cx.default_global::<Last>().0,
+            layout: cx
+                .try_global::<Last>()
+                .map_or_else(Layout::default, |last| Layout::within(last.0, least_widths)),
             side_by_side: cx.new(|_| ResizableState::default()),
             stacked: cx.new(|_| ResizableState::default()),
         });
@@ -73,7 +94,7 @@ impl RenderOnce for Split {
         let (panes, least) = match layout {
             Layout::SideBySide => (
                 h_resizable("side-by-side").with_state(&shown.side_by_side),
-                [LEAST_FIRST, LEAST_SECOND],
+                least_widths,
             ),
             Layout::Stacked(least) => (
                 v_resizable("stacked").with_state(&shown.stacked),
@@ -82,11 +103,11 @@ impl RenderOnce for Split {
         };
         let measure = gpui::canvas(
             move |bounds, window, cx| {
-                let now = Layout::within(bounds.size.width.into(), bounds.size.height.into());
+                let now = Layout::within(bounds.size, least_widths);
                 if now != layout {
                     // Drawing is under way: change it afterwards.
                     window.defer(cx, move |_, cx| {
-                        cx.set_global(Last(now));
+                        cx.set_global(Last(bounds.size));
                         state.update(cx, |state, cx| {
                             state.layout = now;
                             cx.notify();
@@ -106,6 +127,10 @@ impl RenderOnce for Split {
                     .child(content),
             )
         };
+        let mut first = pane(self.first, least[0], "split-first");
+        if let (Layout::SideBySide, Some(width)) = (layout, self.first_width) {
+            first = first.size(px(width));
+        }
         div()
             .id(self.id)
             .relative()
@@ -113,7 +138,7 @@ impl RenderOnce for Split {
             .child(measure)
             .child(
                 panes
-                    .child(pane(self.first, least[0], "split-first"))
+                    .child(first)
                     .child(pane(self.second, least[1], "split-second")),
             )
     }
