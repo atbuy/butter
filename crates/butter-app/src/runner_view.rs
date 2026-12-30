@@ -12,12 +12,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use butter_core::collection::Collection;
+use butter_core::collection::{Collection, Node};
 use butter_core::history::{Entry, Outcome as Kept, RunRecord, RunResult, RunSummary, Store};
 use butter_core::http::format_duration;
 use butter_core::model::Method;
 use butter_core::runner::{self, Row, Settings, Stopped, Totals, Verdict};
 use butter_core::sending::Spot;
+use butter_core::specification::{Elsewhere, Fit};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -32,9 +33,12 @@ use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
 use crate::actions::{self, RunCollection};
+use crate::also_check::{self, AlsoCheck, Item};
 use crate::engine::{self, Outcome, RunHandle, RunUpdate, Sent};
-use crate::response_panel::{ResponsePanel, ResponsePanelEvent, SentTo, status_color};
-use crate::session::Session;
+use crate::response_panel::{
+    ResponsePanel, ResponsePanelEvent, SentTo, View, environments_menu, status_color,
+};
+use crate::session::{Session, SessionEvent};
 use crate::sidebar::{ROW_HEIGHT, method_label};
 use crate::theme;
 use crate::ui::{self, Inactive as _};
@@ -83,10 +87,24 @@ struct Done {
     sent: Option<Arc<Sent>>,
     /// The folders from the run's start down to the request.
     folders: String,
+    /// How it compares with other environments, when that was looked at
+    /// again since it ended.
+    elsewhere: Option<Vec<Elsewhere>>,
+}
+
+impl Done {
+    /// How it compares with other environments, in short.
+    fn fits(&self) -> Vec<Fit> {
+        match &self.elsewhere {
+            Some(elsewhere) => elsewhere.iter().map(Elsewhere::in_short).collect(),
+            None => self.result.elsewhere.clone(),
+        }
+    }
 }
 
 /// A request a run will send, shown before it starts.
 struct Planned {
+    path: PathBuf,
     name: String,
     method: String,
     folders: String,
@@ -142,6 +160,12 @@ pub struct RunnerView {
     running: Option<RunHandle>,
     /// The environment the run under way was started with.
     environment: Option<String>,
+    /// The collection as it was then.
+    ran: Option<Arc<Collection>>,
+    /// The environments the results can be compared with too.
+    also: AlsoCheck,
+    /// Those any result was compared with.
+    compared: Vec<String>,
     started: Option<Instant>,
     /// How many rounds the run has, and requests a round.
     rounds: usize,
@@ -174,6 +198,7 @@ impl RunnerView {
     ) -> Self {
         let mut this = Self::empty(session, start, window, cx);
         this.plan(cx);
+        this.look_elsewhere(cx);
         this
     }
 
@@ -226,6 +251,13 @@ impl RunnerView {
                 if this.past.is_none() && this.running.is_none() && this.done.is_empty() {
                     this.plan(cx);
                 }
+                this.look_elsewhere(cx);
+            }),
+            cx.subscribe(&session, |this, _, event, cx| {
+                if matches!(event, SessionEvent::SpecsRead) {
+                    this.also.forget();
+                    this.look_elsewhere(cx);
+                }
             }),
         ];
         let name = folder_name(session.read(cx).collection(), &start);
@@ -251,6 +283,9 @@ impl RunnerView {
             several: false,
             running: None,
             environment: None,
+            ran: None,
+            also: AlsoCheck::new(),
+            compared: Vec::new(),
             started: None,
             rounds: 1,
             per_round: 0,
@@ -275,6 +310,7 @@ impl RunnerView {
         self.planned = runner::requests(&collection, &self.start, None)
             .into_iter()
             .map(|(folders, entry)| Planned {
+                path: entry.path.clone(),
                 name: entry.request.name.clone(),
                 method: entry
                     .request
@@ -316,6 +352,8 @@ impl RunnerView {
     pub fn set_start(&mut self, start: PathBuf, cx: &mut Context<Self>) {
         self.start = start;
         self.plan(cx);
+        self.also.forget();
+        self.look_elsewhere(cx);
     }
 
     /// The collection was read again.
@@ -374,6 +412,7 @@ impl RunnerView {
                     result,
                     sent: None,
                     folders,
+                    elsewhere: None,
                 }
             })
             .collect();
@@ -498,6 +537,7 @@ impl RunnerView {
             runner::requests(&collection, &self.start, settings.only.as_deref())
                 .into_iter()
                 .map(|(folders, entry)| Planned {
+                    path: entry.path.clone(),
                     name: entry.request.name.clone(),
                     method: entry
                         .request
@@ -520,6 +560,8 @@ impl RunnerView {
         let data_file = self.data.as_ref().map(|d| d.name.clone());
         let job = session.run_job(&self.start, &self.name, settings.clone(), data_file);
         self.environment.clone_from(&job.environment);
+        self.ran = Some(Arc::clone(&collection));
+        self.also.forget();
         let (handle, updates) = engine::run(job);
         self.problem = None;
         self.warnings.clear();
@@ -601,6 +643,7 @@ impl RunnerView {
                         result: *result,
                         sent: Some(sent),
                         folders,
+                        elsewhere: None,
                     },
                 );
                 // The one selected stays selected.
@@ -616,6 +659,7 @@ impl RunnerView {
                 self.running = None;
                 self.totals = Some(totals);
                 self.session.update(cx, Session::refresh_history);
+                self.look_elsewhere(cx);
             }
         }
         let follow = self.selected.is_none();
@@ -639,6 +683,123 @@ impl RunnerView {
             }
         }
         paths
+    }
+
+    // ----- Other environments -----
+
+    /// Finds out which other environments the requests can be compared
+    /// with, and how those that ran compare with the ones chosen now. Not
+    /// while they run, nor for a kept run. Nothing is sent.
+    fn look_elsewhere(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        if self.past.is_some() || self.running.is_some() || !self.also.is_due(session) {
+            return;
+        }
+        let next = session.environment().map(str::to_owned);
+        let done = self.done.iter().map(|done| {
+            let path = PathBuf::from(&done.result.path);
+            let entry = self.ran.as_ref().and_then(|ran| ran.find(&path));
+            let request = match entry {
+                Some(Node::Request(entry)) => Some(Arc::new(entry.request.clone())),
+                _ => None,
+            };
+            Item {
+                answered: request.zip(done.sent.clone()),
+                environment: self.environment.clone(),
+                path,
+            }
+        });
+        // What can be chosen is also for the next run.
+        let planned = self.planned.iter().map(|planned| Item {
+            path: planned.path.clone(),
+            environment: next.clone(),
+            answered: None,
+        });
+        let items: Vec<Item> = done.chain(planned).collect();
+        let (collection, local) = (Arc::clone(session.collection()), session.local().clone());
+        self.also.work = cx.spawn(async move |this, cx| {
+            let work = async move { also_check::look(&collection, &local, true, &items) };
+            let found = cx.background_spawn(work).await;
+            this.update(cx, |this, cx| {
+                this.also.offered = found.offered;
+                for (done, compared) in this.done.iter_mut().zip(found.compared) {
+                    if compared.is_some() {
+                        done.elsewhere = compared;
+                    }
+                }
+                this.show_elsewhere(cx);
+                this.rebuild(cx);
+            })
+            .ok();
+        });
+    }
+
+    /// Has the response shown say how it compares now.
+    fn show_elsewhere(&mut self, cx: &mut Context<Self>) {
+        let done = self.selected.and_then(|ix| self.done.get(ix));
+        let elsewhere = done.and_then(|done| done.elsewhere.clone());
+        let colors = also_check::colors(self.session.read(cx).collection());
+        self.response.update(cx, |response, cx| {
+            response.set_environment_colors(colors);
+            if let Some(elsewhere) = elsewhere {
+                response.set_elsewhere(elsewhere, cx);
+            }
+        });
+    }
+
+    /// Compares every request with this environment too, or no longer.
+    pub fn also_check(&mut self, environment: &str, check: bool, cx: &mut Context<Self>) {
+        // What is shown follows the session.
+        let kept = self.session.update(cx, |session, cx| {
+            session.change_local(|local| local.set_several_also_check(environment, check), cx)
+        });
+        if let Err(message) = kept {
+            cx.emit(RunnerEvent::Notice(message));
+        }
+    }
+
+    /// The menu that chooses the environments; for a kept run, those it was
+    /// compared with.
+    fn render_also_check(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.past.is_some() {
+            let names = &self.compared;
+            return (!names.is_empty()).then(|| {
+                div()
+                    .text_size(px(12.5))
+                    .child(names.join(", "))
+                    .into_any_element()
+            });
+        }
+        if self.also.offered.is_empty() {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        let choose = move |environment: &str, check: bool, cx: &mut App| {
+            this.update(cx, |this, cx| this.also_check(environment, check, cx))
+                .ok();
+        };
+        let (offered, going) = (&self.also.offered, self.running.is_some());
+        let menu = environments_menu("Also check with", offered, going, choose, cx);
+        Some(menu)
+    }
+
+    /// How request `ix` compares with other environments, when any does.
+    fn render_fits(&self, ix: usize, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.compared.is_empty() {
+            return None;
+        }
+        let fits = self.done[ix].fits();
+        let differs = fits.iter().any(|fit| fit.differences > 0);
+        let mark = also_check::mark(&fits, cx).id(("elsewhere", ix));
+        let mark = mark.when(differs, |d| {
+            d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                window.focus(&this.focus, cx);
+                this.select(ix, cx);
+                this.response.update(cx, |r, cx| r.show(View::Tests, cx));
+            }))
+        });
+        Some(mark.into_any_element())
     }
 
     // ----- Data file -----
@@ -723,6 +884,7 @@ impl RunnerView {
             let sent = Arc::new(Sent::not_prepared(message));
             self.response.update(cx, |r, cx| r.set_shared(sent, cx));
         }
+        self.show_elsewhere(cx);
         cx.notify();
     }
 
@@ -819,6 +981,12 @@ impl RunnerView {
             }
         }
         self.lines = lines;
+        self.compared.clear();
+        for fit in self.done.iter().flat_map(Done::fits) {
+            if !self.compared.contains(&fit.environment) {
+                self.compared.push(fit.environment);
+            }
+        }
         cx.notify();
     }
 
@@ -929,11 +1097,12 @@ impl RunnerView {
                 if let Some(checks) = &checks {
                     description.push(format!("{checks} checks passed"));
                 }
-                let tooltip: SharedString = result
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| result.path.clone())
-                    .into();
+                let about = result.error.clone();
+                let mut tooltip = vec![about.unwrap_or_else(|| result.path.clone())];
+                let fits = also_check::in_words(&done.fits());
+                description.extend(fits.iter().cloned());
+                tooltip.extend(fits);
+                let tooltip: SharedString = tooltip.join("\n").into();
                 let item = *i;
                 row_frame(("done", ix), selected, keyboard, cx)
                     .cursor_pointer()
@@ -943,6 +1112,7 @@ impl RunnerView {
                     .child(mark(icon, icon_color))
                     .child(method_cell(&result.method, cx))
                     .child(name_cell(&result.name, &done.folders, cx))
+                    .children(self.render_fits(*i, cx))
                     .when_some(checks, |d, checks| {
                         d.child(mono(11.0, checks_color).child(checks))
                     })
@@ -975,6 +1145,48 @@ impl RunnerView {
                     .into_any_element()
             }
         }
+    }
+
+    // ----- For tests -----
+
+    /// What each result says of other environments.
+    #[cfg(test)]
+    pub fn fits(&self) -> Vec<String> {
+        let done = self.done.iter();
+        done.map(|done| also_check::in_words(&done.fits()).join(", "))
+            .collect()
+    }
+
+    /// The same as each was sent, which is what the history has.
+    #[cfg(test)]
+    pub fn fits_when_sent(&self) -> Vec<String> {
+        let done = self.done.iter();
+        done.map(|done| also_check::in_words(&done.result.elsewhere).join(", "))
+            .collect()
+    }
+
+    /// What the menu of other environments offers.
+    #[cfg(test)]
+    pub fn offered(&self) -> Vec<String> {
+        let offered = self.also.offered.iter();
+        offered
+            .map(crate::response_panel::OtherEnvironment::line)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn verdicts(&self) -> Vec<Verdict> {
+        self.done.iter().map(|done| done.result.verdict).collect()
+    }
+
+    #[cfg(test)]
+    pub fn response(&self) -> Entity<ResponsePanel> {
+        self.response.clone()
+    }
+
+    #[cfg(test)]
+    pub fn choose(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.select(ix, cx);
     }
 
     fn elapsed_text(&self) -> String {
@@ -1272,6 +1484,10 @@ impl RunnerView {
                         .text_size(px(12.5))
                         .child(environment.unwrap_or_else(|| "None".to_owned())),
                 ),
+            )
+            .children(
+                self.render_also_check(cx)
+                    .map(|menu| h_flex().gap_2().child(label("Also check with")).child(menu)),
             )
     }
 

@@ -199,6 +199,7 @@ pub async fn test(args: TestArgs) -> Outcome {
         reach: Reach::Everything,
         specifications: checks.specifications.as_ref(),
         others: checks.others.as_ref(),
+        compared_with: None,
         check_tests: args.check_tests,
         before_each: None,
     };

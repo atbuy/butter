@@ -27,6 +27,7 @@ use sha2::{Digest as _, Sha256};
 use crate::collection::request_file::write_atomically;
 use crate::http::{ErrorKind, Exchange, Hop, SendError};
 use crate::model::Request;
+use crate::specification::{Elsewhere, Fit};
 
 /// What every masked secret becomes.
 pub const MASK: &str = "••••••";
@@ -292,6 +293,12 @@ impl RunResult {
             tests_failed: ran.report.failed(),
             assertions_passed,
             assertions_failed,
+            elsewhere: ran
+                .report
+                .elsewhere
+                .iter()
+                .map(Elsewhere::in_short)
+                .collect(),
             entry,
         }
     }
@@ -338,6 +345,9 @@ pub struct RunResult {
     pub assertions_passed: usize,
     #[serde(default)]
     pub assertions_failed: usize,
+    /// How it compares with other environments, when it was compared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<Fit>,
     /// The history entry of the send, when it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
@@ -781,7 +791,10 @@ fn build_entry(record: &Record<'_>, now: SystemTime, limits: &Limits) -> Entry {
         warnings: record.warnings.iter().map(|w| mask.text(w)).collect(),
         scripts: record
             .scripts
-            .filter(|r| r.ran() || !r.notes.is_empty() || !r.captured.is_empty())
+            .filter(|r| {
+                let said = !(r.notes.is_empty() && r.elsewhere.is_empty());
+                r.ran() || said || !r.captured.is_empty()
+            })
             .map(|r| r.masked(&mask.secrets, MASK)),
         shortened,
     }

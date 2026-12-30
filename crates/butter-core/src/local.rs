@@ -78,9 +78,21 @@ pub struct LocalSettings {
     /// `/` between folders.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     also_check: BTreeMap<String, Vec<String>>,
+    /// Those every request is compared with when several are sent at once,
+    /// besides its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also_check_several: Vec<String>,
     /// Keys of later versions, kept on save.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Puts `name` last in `names`, or takes it out.
+fn set_named(names: &mut Vec<String>, name: &str, add: bool) {
+    names.retain(|one| !one.eq_ignore_ascii_case(name));
+    if add {
+        names.push(name.to_owned());
+    }
 }
 
 /// The fields comparing a request's responses passes over.
@@ -445,27 +457,58 @@ impl LocalSettings {
     pub fn set_also_checks(&mut self, path: &Path, environment: &str, check: bool) {
         let key = slashes(path);
         let mut names = self.also_check.remove(&key).unwrap_or_default();
-        names.retain(|name| !name.eq_ignore_ascii_case(environment));
-        if check {
-            names.push(environment.to_owned());
-        }
+        set_named(&mut names, environment, check);
         if !names.is_empty() {
             self.also_check.insert(key, names);
         }
     }
 
+    /// The environments every request is compared with as well when several
+    /// are sent at once.
+    pub fn several_also_check(&self) -> &[String] {
+        &self.also_check_several
+    }
+
+    pub fn set_several_also_check(&mut self, environment: &str, check: bool) {
+        set_named(&mut self.also_check_several, environment, check);
+    }
+
+    /// Whether the request at `path` is compared with `environment`, sent
+    /// alone or as one of `several`.
+    pub fn is_also_checked(&self, path: &Path, environment: &str, several: bool) -> bool {
+        let own = self.also_checks(path).iter();
+        let shared = self.also_check_several.iter().filter(|_| several);
+        own.chain(shared)
+            .any(|name| name.eq_ignore_ascii_case(environment))
+    }
+
+    /// Whether what requests are also compared with is the same in `other`.
+    pub fn also_checks_as(&self, other: &Self) -> bool {
+        self.also_check == other.also_check && self.also_check_several == other.also_check_several
+    }
+
+    /// Whether any request is compared with other environments, when several
+    /// are sent.
+    pub fn also_checks_any(&self) -> bool {
+        !self.also_check.is_empty() || !self.also_check_several.is_empty()
+    }
+
     /// After an environment was renamed, or deleted when it has no `new`
     /// name. Tells whether anything changed.
     pub fn also_checks_renamed(&mut self, old: &str, new: Option<&str>) -> bool {
-        let mut changed = false;
-        self.also_check.retain(|_, names| {
-            if let Some(ix) = names.iter().position(|n| n.eq_ignore_ascii_case(old)) {
-                changed = true;
+        let rename = |names: &mut Vec<String>| {
+            let found = names.iter().position(|n| n.eq_ignore_ascii_case(old));
+            if let Some(ix) = found {
                 match new {
                     Some(new) => new.clone_into(&mut names[ix]),
                     None => drop(names.remove(ix)),
                 }
             }
+            found.is_some()
+        };
+        let mut changed = rename(&mut self.also_check_several);
+        self.also_check.retain(|_, names| {
+            changed |= rename(names);
             !names.is_empty()
         });
         changed
@@ -831,6 +874,31 @@ fn pem(der: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_requests_share_what_is_also_checked() {
+        let mut settings = LocalSettings::default();
+        let (one, two) = (Path::new("orders/one.butter"), Path::new("two.butter"));
+        settings.set_also_checks(one, "Production", true);
+        settings.set_several_also_check("Staging", true);
+        settings.set_several_also_check("staging", true);
+        assert_eq!(settings.several_also_check(), ["staging"]);
+        // Added to its own, and only when it is one of several.
+        let checked = |path, several| {
+            ["Staging", "Production"].map(|name| settings.is_also_checked(path, name, several))
+        };
+        assert_eq!(checked(one, true), [true, true]);
+        assert_eq!(checked(one, false), [false, true]);
+        assert_eq!(checked(two, true), [true, false]);
+        assert_eq!(checked(two, false), [false, false]);
+
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(text.contains("alsoCheckSeveral"), "{text}");
+        assert!(settings.also_checks_renamed("Staging", Some("Test")));
+        assert_eq!(settings.several_also_check(), ["Test"]);
+        assert!(settings.also_checks_renamed("test", None));
+        assert_eq!(settings.several_also_check(), [""; 0]);
+    }
 
     #[test]
     fn what_is_also_checked_follows_the_request_and_the_environment() {

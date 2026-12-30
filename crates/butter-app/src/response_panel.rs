@@ -37,7 +37,7 @@ use url::Url;
 
 mod elsewhere;
 
-pub use elsewhere::OtherEnvironment;
+pub use elsewhere::{OtherEnvironment, environments_menu};
 
 use crate::actions::{
     ChooseEnvironment, CompareWithLast, FindInText, RESPONSE_TEXT, SaveAsExample, WORKSPACE,
@@ -164,6 +164,7 @@ pub struct ResponsePanel {
     has_last: bool,
     /// The environments to offer comparing with.
     others: Vec<OtherEnvironment>,
+    environment_colors: Vec<(String, Hsla)>,
     view: View,
     /// What the Pretty view shows the body as.
     format: Format,
@@ -186,6 +187,7 @@ impl ResponsePanel {
             state: State::Idle,
             has_last: false,
             others: Vec::new(),
+            environment_colors: Vec::new(),
             view: View::Pretty,
             format: Format::Auto,
             reveal: false,

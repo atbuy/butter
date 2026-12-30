@@ -801,6 +801,7 @@ impl Butter {
             reach,
             specifications: None,
             others: None,
+            compared_with: None,
             check_tests: false,
             before_each: None,
         };

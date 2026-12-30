@@ -31,6 +31,7 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_f
 use jiff::Zoned;
 
 use crate::actions::{self, SendRequest};
+use crate::also_check::{self, AlsoCheck, Item};
 use crate::compare_view::{CompareEvent, CompareView, Side};
 use crate::engine::{Outcome, Sent};
 use crate::env_color;
@@ -38,8 +39,10 @@ use crate::flight::{
     self, Clock, DIVISIONS, Earlier, Flight, Label, State, Target, phase_colors, render_track,
 };
 use crate::history_list::{day_label, local_millis};
-use crate::response_panel::{ResponsePanel, ResponsePanelEvent, SentTo, status_color};
-use crate::session::Session;
+use crate::response_panel::{
+    ResponsePanel, ResponsePanelEvent, SentTo, View, environments_menu, status_color,
+};
+use crate::session::{Session, SessionEvent};
 use crate::sidebar::method_label;
 use crate::theme;
 use crate::ui;
@@ -100,6 +103,8 @@ pub struct TogetherView {
     selected: usize,
     /// The row compared with the one selected.
     other: Option<usize>,
+    /// The environments they can be compared with too.
+    also: AlsoCheck,
     response: Entity<ResponsePanel>,
     compare: Entity<CompareView>,
     /// Whether the clock is too narrow for all its times.
@@ -107,7 +112,7 @@ pub struct TogetherView {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     tick: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<TogetherEvent> for TogetherView {}
@@ -126,6 +131,13 @@ impl TogetherView {
             cx.subscribe(&compare, |_, _, CompareEvent::Notice(message), cx| {
                 cx.emit(TogetherEvent::Notice(message.clone()));
             }),
+            cx.observe(&session, |this, _, cx| this.look_elsewhere(cx)),
+            cx.subscribe(&session, |this, _, event, cx| {
+                if matches!(event, SessionEvent::SpecsRead) {
+                    this.also.forget();
+                    this.look_elsewhere(cx);
+                }
+            }),
         ];
         Self {
             session,
@@ -136,6 +148,7 @@ impl TogetherView {
             round: 0,
             selected: 0,
             other: None,
+            also: AlsoCheck::new(),
             response,
             compare,
             narrow: false,
@@ -205,6 +218,10 @@ impl TogetherView {
             }
         }
         self.last_two &= again && jobs.len() == 1;
+        for (_, job) in &mut jobs {
+            job.several = !self.last_two;
+        }
+        self.also.forget();
         // The latest that has a response stays, to compare the new one with.
         let mut kept = std::mem::take(&mut self.rows);
         kept.retain(|_| self.last_two);
@@ -255,6 +272,7 @@ impl TogetherView {
                 Flight::ended(path.clone(), name.clone().into(), method, sent)
             })
             .collect();
+        self.also.forget();
         self.show_rows(cx);
         cx.notify();
     }
@@ -278,8 +296,135 @@ impl TogetherView {
             if self.is_selected(ix) {
                 self.show_selected(cx);
             }
+            self.look_elsewhere(cx);
             cx.notify();
         }
+    }
+
+    // ----- Other environments -----
+
+    /// Finds out which other environments the requests can be compared
+    /// with, once all have ended, and how they compare with those chosen
+    /// now. Nothing is sent.
+    fn look_elsewhere(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        if self.is_sending() || !self.also.is_due(session) {
+            return;
+        }
+        let items: Vec<Item> = self
+            .rows
+            .iter()
+            .map(|row| Item {
+                path: row.path.clone(),
+                environment: row.environment.clone(),
+                answered: match (&row.request, &row.state) {
+                    (Some(request), State::Done(sent)) => {
+                        Some((Arc::clone(request), Arc::clone(sent)))
+                    }
+                    _ => None,
+                },
+            })
+            .collect();
+        let (collection, local) = (Arc::clone(session.collection()), session.local().clone());
+        // The last two sends of a request have only its own choice.
+        let several = !self.last_two;
+        self.also.work = cx.spawn(async move |this, cx| {
+            let work = async move { also_check::look(&collection, &local, several, &items) };
+            let found = cx.background_spawn(work).await;
+            this.update(cx, |this, cx| {
+                this.also.offered = found.offered;
+                for (row, compared) in this.rows.iter_mut().zip(found.compared) {
+                    if compared.is_some() {
+                        row.elsewhere = compared;
+                    }
+                }
+                this.show_elsewhere(cx);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// Has the response shown say how it compares now.
+    fn show_elsewhere(&mut self, cx: &mut Context<Self>) {
+        let elsewhere = self
+            .rows
+            .get(self.selected)
+            .and_then(|r| r.elsewhere.clone());
+        let colors = also_check::colors(self.session.read(cx).collection());
+        self.response.update(cx, |response, cx| {
+            response.set_environment_colors(colors);
+            if let Some(elsewhere) = elsewhere {
+                response.set_elsewhere(elsewhere, cx);
+            }
+        });
+    }
+
+    /// Compares all of them with this environment too, or no longer.
+    pub fn also_check(&mut self, environment: &str, check: bool, cx: &mut Context<Self>) {
+        // What is shown follows the session.
+        let kept = self.session.update(cx, |session, cx| {
+            session.change_local(|local| local.set_several_also_check(environment, check), cx)
+        });
+        if let Err(message) = kept {
+            cx.emit(TogetherEvent::Notice(message));
+        }
+    }
+
+    /// Shows how row `ix` differs from other environments.
+    fn show_differences(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.select(ix, None, cx);
+        self.response.update(cx, |r, cx| r.show(View::Tests, cx));
+    }
+
+    fn render_also_check(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.last_two || self.also.offered.is_empty() {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        let choose = move |environment: &str, check: bool, cx: &mut App| {
+            this.update(cx, |this, cx| this.also_check(environment, check, cx))
+                .ok();
+        };
+        let going = self.is_sending();
+        let menu = environments_menu("Also check with", &self.also.offered, going, choose, cx);
+        let label = div()
+            .text_color(theme::colors(cx).text_secondary)
+            .child("Also check with");
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .child(label)
+                .child(menu)
+                .into_any_element(),
+        )
+    }
+
+    /// What the column of how they compare is called, when there is one.
+    fn elsewhere_column(&self) -> Option<String> {
+        let fits: Vec<_> = self.rows.iter().flat_map(Flight::fits).collect();
+        also_check::column(fits.iter())
+    }
+
+    /// Row `ix`'s part of that column.
+    fn render_fits(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
+        let fits = self.rows[ix].fits();
+        let words = also_check::in_words(&fits).join("\n");
+        let differs = fits.iter().any(|fit| fit.differences > 0);
+        also_check::mark(&fits, cx)
+            .id(("elsewhere", ix))
+            .when(!words.is_empty(), |d| {
+                d.tooltip(move |window, cx| ui::tooltip(words.clone()).build(window, cx))
+            })
+            .when(differs, |d| {
+                d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus, cx);
+                    this.show_differences(ix, cx);
+                }))
+            })
+            .into_any_element()
     }
 
     /// Asks for the requests to be sent again, unless they still are.
@@ -312,6 +457,7 @@ impl TogetherView {
             if self.is_selected(ix) {
                 self.show_selected(cx);
             }
+            self.look_elsewhere(cx);
             cx.notify();
         }
     }
@@ -436,6 +582,7 @@ impl TogetherView {
             State::Done(sent) => r.set_shared(Arc::clone(sent), cx),
             State::Cancelled { .. } => r.set_cancelled_after(took, cx),
         });
+        self.show_elsewhere(cx);
     }
 
     fn on_response_event(
@@ -567,6 +714,7 @@ impl TogetherView {
                     })),
             )
             .child(div().flex_1())
+            .children(self.render_also_check(cx))
             .child(self.render_send(cx))
     }
 
@@ -599,8 +747,9 @@ impl TogetherView {
     fn render_pair(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let keyboard = theme::in_use(&self.focus, window);
         let clock = self.clock();
+        let column = self.elsewhere_column().is_some();
         let rows: Vec<_> = (0..self.rows.len())
-            .map(|ix| self.render_row(ix, keyboard, clock, cx))
+            .map(|ix| self.render_row(ix, keyboard, clock, column, cx))
             .collect();
         h_flex()
             .flex_none()
@@ -619,6 +768,7 @@ impl TogetherView {
                     .min_w_0()
                     .children(rows),
             )
+            .children(self.render_also_check(cx))
             .child(self.render_send(cx))
     }
 
@@ -639,9 +789,10 @@ impl TogetherView {
     ) -> Vec<AnyElement> {
         let keyboard = theme::in_use(&self.focus, window);
         let clock = self.clock();
+        let column = self.elsewhere_column().is_some();
         range
             .filter(|ix| *ix < self.rows.len())
-            .map(|ix| self.render_row(ix, keyboard, clock, cx))
+            .map(|ix| self.render_row(ix, keyboard, clock, column, cx))
             .collect()
     }
 
@@ -650,6 +801,7 @@ impl TogetherView {
         ix: usize,
         keyboard: bool,
         clock: Clock,
+        column: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -682,6 +834,7 @@ impl TogetherView {
                 .filter(|t| !t.is_empty())
                 .cloned(),
         );
+        description.extend(also_check::in_words(&row.fits()));
         let method = row.method.map_or("—", method_label);
         let cancel = row.is_going().then(|| {
             ui::button(("cancel", ix))
@@ -704,6 +857,7 @@ impl TogetherView {
                 number(colors.text_secondary).child(size),
                 div().children(cancel),
             ],
+            column.then(|| self.render_fits(ix, cx)),
         )
         .id(("together", ix))
         .role(gpui::Role::ListItem)
@@ -867,6 +1021,14 @@ impl TogetherView {
                 number(colors.text_secondary).child("Size"),
                 div(),
             ],
+            self.elsewhere_column().map(|name| {
+                div()
+                    .w(px(also_check::MARK_WIDTH))
+                    .flex_none()
+                    .truncate()
+                    .child(name)
+                    .into_any_element()
+            }),
         );
         // The rows sit inside the list's padding and their own border.
         div()
@@ -925,6 +1087,41 @@ impl TogetherView {
 
     // ----- For tests -----
 
+    /// What each row says of other environments.
+    #[cfg(test)]
+    pub fn fits(&self) -> Vec<String> {
+        let rows = self.rows.iter();
+        rows.map(|row| also_check::in_words(&row.fits()).join(", "))
+            .collect()
+    }
+
+    /// The same as each was sent, which is what the history has.
+    #[cfg(test)]
+    pub fn fits_when_sent(&self) -> Vec<String> {
+        let in_words = |sent: &Sent| {
+            let all = sent.report.elsewhere.iter();
+            let fits: Vec<_> = all
+                .map(butter_core::specification::Elsewhere::in_short)
+                .collect();
+            also_check::in_words(&fits).join(", ")
+        };
+        let rows = self.rows.iter();
+        rows.map(|row| match &row.state {
+            State::Done(sent) => in_words(sent),
+            _ => String::new(),
+        })
+        .collect()
+    }
+
+    /// What the menu of other environments offers.
+    #[cfg(test)]
+    pub fn offered(&self) -> Vec<String> {
+        let offered = self.also.offered.iter();
+        offered
+            .map(crate::response_panel::OtherEnvironment::line)
+            .collect()
+    }
+
     /// Each request's name, status and what stands for its response.
     #[cfg(test)]
     pub fn lines(&self) -> Vec<String> {
@@ -972,8 +1169,9 @@ impl TogetherView {
 }
 
 /// A line of the table: the request, its status, the clock, the time, the
-/// size and a place for the row's button.
-fn cells(pair: bool, cells: [Div; 6]) -> Div {
+/// size, how it compares with other environments, and a place for the row's
+/// button.
+fn cells(pair: bool, cells: [Div; 6], elsewhere: Option<AnyElement>) -> Div {
     // Two are told apart by more than their names, so those have more room and
     // the others give way first.
     let (width, least, least_other) = if pair {
@@ -991,6 +1189,7 @@ fn cells(pair: bool, cells: [Div; 6]) -> Div {
         .child(clock.flex_1().min_w(px(least_other[1])))
         .child(time.w(px(60.0)))
         .child(size.w(px(60.0)))
+        .children(elsewhere)
         .child(button.w(px(22.0)).flex_none())
 }
 

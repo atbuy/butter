@@ -380,6 +380,9 @@ fn utf8_len(first: u8) -> usize {
     }
 }
 
+/// Whether to compare a request with an environment.
+pub type Wanted<'a> = &'a (dyn Fn(&Path, &str) -> bool + Sync);
+
 /// One run, and everything it sends with.
 pub struct Runner<'a> {
     pub collection: &'a Collection,
@@ -406,6 +409,9 @@ pub struct Runner<'a> {
     /// The other environments whose API descriptions what is sent and
     /// answered is compared with too.
     pub others: Option<&'a Others>,
+    /// Which of those a request is compared with, by its file and the
+    /// environment's name: all of them when there is nothing to say.
+    pub compared_with: Option<Wanted<'a>>,
     /// Whether to look for tests that can't fail (see [`weak_tests`]): one
     /// fails the request.
     pub check_tests: bool,
@@ -831,7 +837,13 @@ impl Runner<'_> {
         }
         if let Some(others) = self.others {
             let path = &place.entry.path;
-            let found = others.check(path, &place.entry.request, &exchange, &ran.secrets);
+            let found = others.check_with(
+                |name| self.compared_with.is_none_or(|wanted| wanted(path, name)),
+                path,
+                &place.entry.request,
+                &exchange,
+                &ran.secrets,
+            );
             if others.is_counted() {
                 // As above, a request without tests counts by its status.
                 let checked = ran.report.checked();

@@ -487,6 +487,7 @@ async fn a_run_stays_inside_too() {
         reach: grant.reach().unwrap(),
         specifications: None,
         others: None,
+        compared_with: None,
         check_tests: false,
         before_each: None,
     }

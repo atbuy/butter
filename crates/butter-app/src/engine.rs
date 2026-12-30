@@ -15,7 +15,7 @@
 //! keeps each send in the history as it goes and tells the UI through a
 //! channel.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -67,6 +67,8 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
     /// Whether the Python scripts run.
     pub python: PythonRun,
+    /// Whether it is one of several sent at once.
+    pub several: bool,
 }
 
 /// Whether a send's or run's Python scripts run. They aren't sandboxed, so
@@ -318,7 +320,8 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
     let specs = job.local.checks_responses().then(|| {
         let collection = Arc::clone(&job.collection);
         let environment = job.environment.clone();
-        let also = !job.local.also_checks(&job.path).is_empty();
+        let also = !job.local.also_checks(&job.path).is_empty()
+            || (job.several && !job.local.several_also_check().is_empty());
         tokio::task::spawn_blocking(move || {
             let environment = environment.as_deref();
             let others = also.then(|| api_spec::others(&collection, environment));
@@ -356,9 +359,8 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
         });
         if let Some((specs, others)) = specs {
             if let Some(others) = others {
-                let names = job.local.also_checks(&job.path);
                 sent.report.elsewhere = others.check_with(
-                    |name| names.iter().any(|n| n.eq_ignore_ascii_case(name)),
+                    |name| job.local.is_also_checked(&job.path, name, job.several),
                     &job.path,
                     &job.request,
                     &exchange,
@@ -545,6 +547,10 @@ fn run_on_this_thread(
             .ok();
     }
     let specs = specs_for_run(job, tx);
+    let others = (job.local.checks_responses() && job.local.also_checks_any())
+        .then(|| api_spec::others(collection, job.environment.as_deref()))
+        .flatten();
+    let compared_with = |path: &Path, name: &str| job.local.is_also_checked(path, name, true);
     let options = Options::default();
     let runner = Runner {
         collection,
@@ -560,7 +566,8 @@ fn run_on_this_thread(
         python: job.python.access(),
         reach: Reach::Everything,
         specifications: specs.as_deref(),
-        others: None,
+        others: others.as_deref(),
+        compared_with: Some(&compared_with),
         check_tests: false,
         before_each: None,
     };
@@ -585,6 +592,17 @@ fn run_on_this_thread(
         };
         tx.send_blocking(update).ok();
     }));
+    keep_run(job, started, results, &totals);
+    tx.send_blocking(RunUpdate::Finished(totals)).ok();
+}
+
+/// Keeps a finished run in the history, when sends are kept.
+fn keep_run(
+    job: &RunJob,
+    started: std::time::SystemTime,
+    mut results: Vec<(usize, RunResult)>,
+    totals: &Totals,
+) {
     if job.settings.at_once > 1 {
         // They finished in any order.
         results.sort_by_key(|(index, result)| (result.iteration, *index));
@@ -600,7 +618,7 @@ fn run_on_this_thread(
                 &job.name,
                 job.environment.as_deref(),
                 job.settings.rounds(),
-                &totals,
+                totals,
             ),
             iterations: job.settings.iterations,
             delay_ms: u64::try_from(job.settings.delay.as_millis()).unwrap_or(u64::MAX),
@@ -610,11 +628,10 @@ fn run_on_this_thread(
             partial: job.settings.only.is_some(),
             results: results.into_iter().map(|(_, result)| result).collect(),
         };
-        if let Err(err) = store.add_run(&record, &collection.root) {
+        if let Err(err) = store.add_run(&record, &job.collection.root) {
             log::warn!("can't keep the run in the history: {err}");
         }
     }
-    tx.send_blocking(RunUpdate::Finished(totals)).ok();
 }
 
 /// The API specs a run's responses are compared with, if they are. Says why
@@ -954,6 +971,7 @@ mod tests {
                 ),
                 cancel: Arc::default(),
                 python: PythonRun::Undecided,
+                several: false,
             }
         }
 

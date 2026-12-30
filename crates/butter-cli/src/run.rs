@@ -89,6 +89,7 @@ pub fn checks(plan: &Plan, args: &SendArgs) -> Result<Checks, String> {
     })
 }
 
+#[allow(clippy::too_many_lines, reason = "one step after another")]
 pub async fn run(args: RunArgs) -> Outcome {
     let started = Instant::now();
     let plan = match Plan::load(&args.path, &args.send) {
@@ -168,6 +169,7 @@ pub async fn run(args: RunArgs) -> Outcome {
         reach: butter_core::prepare::Reach::Everything,
         specifications: checks.specifications.as_ref(),
         others: checks.others.as_ref(),
+        compared_with: None,
         check_tests: false,
         before_each: None,
     };

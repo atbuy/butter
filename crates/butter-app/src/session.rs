@@ -760,6 +760,7 @@ impl Session {
             protection: self.protection.for_a_run(),
             cancel: Arc::default(),
             python: self.python_run(),
+            several: false,
         }
     }
 

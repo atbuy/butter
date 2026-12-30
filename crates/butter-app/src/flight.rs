@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use butter_core::http::{Exchange, format_duration};
-use butter_core::model::Method;
+use butter_core::model::{Method, Request};
+use butter_core::specification::{Elsewhere, Fit};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, Div, Entity, Hsla, ParentElement as _, SharedString, Styled as _, div, px,
@@ -105,6 +106,11 @@ pub struct Flight {
     pub earlier: Option<SystemTime>,
     pub kept: bool,
     pub cut: bool,
+    /// What was sent, for one that was sent here.
+    pub request: Option<Arc<Request>>,
+    /// How it compares with other environments, when that was looked at
+    /// again since it ended.
+    pub elsewhere: Option<Vec<Elsewhere>>,
     moments: Arc<Moments>,
     abort: Option<AbortHandle>,
     stop: Arc<AtomicBool>,
@@ -172,6 +178,8 @@ impl Flight {
             earlier: Some(earlier.started),
             kept: earlier.kept,
             cut: earlier.cut,
+            request: None,
+            elsewhere: None,
             moments: Arc::default(),
             abort: None,
             stop: Arc::default(),
@@ -191,6 +199,16 @@ impl Flight {
             },
             State::Going | State::Cancelled { .. } => None,
         }
+    }
+
+    /// How it compares with other environments, in short.
+    pub fn fits(&self) -> Vec<Fit> {
+        let all = match (&self.elsewhere, &self.state) {
+            (Some(elsewhere), _) => elsewhere,
+            (None, State::Done(sent)) => &sent.report.elsewhere,
+            (None, _) => return Vec::new(),
+        };
+        all.iter().map(Elsewhere::in_short).collect()
     }
 
     /// Why there is no response, in words.
@@ -272,7 +290,7 @@ pub fn launch<V: 'static>(
         .map(|job| {
             (
                 Started::of(job),
-                job.request.method,
+                Arc::new(job.request.clone()),
                 job.environment.clone(),
             )
         })
@@ -281,39 +299,45 @@ pub fn launch<V: 'static>(
         .into_iter()
         .zip(labels.into_iter().zip(about))
         .enumerate()
-        .map(|(ix, (sending, (label, (started, method, environment))))| {
-            let Sending { handle, moments } = sending;
-            let flight = Flight {
-                path: started.path.clone(),
-                name: label.name,
-                number: label.number,
-                method,
-                choice: label.choice,
-                environment,
-                earlier: None,
-                kept: false,
-                cut: false,
-                moments,
-                abort: Some(handle.abort_handle()),
-                stop: Arc::clone(&started.stop),
-                state: State::Going,
-            };
-            let (session, finished) = (session.clone(), finished.clone());
-            // Not stopped with the view: what was sent is still kept.
-            cx.spawn(async move |this, cx| {
-                let sent = match handle.await {
-                    Ok(sent) => sent,
-                    Err(err) if err.is_cancelled() => return,
-                    Err(err) => Sent::not_prepared(format!("Sending stopped unexpectedly: {err}")),
+        .map(
+            |(ix, (sending, (label, (started, request, environment))))| {
+                let Sending { handle, moments } = sending;
+                let flight = Flight {
+                    path: started.path.clone(),
+                    name: label.name,
+                    number: label.number,
+                    method: request.method,
+                    choice: label.choice,
+                    environment,
+                    earlier: None,
+                    kept: false,
+                    cut: false,
+                    request: Some(request),
+                    elsewhere: None,
+                    moments,
+                    abort: Some(handle.abort_handle()),
+                    stop: Arc::clone(&started.stop),
+                    state: State::Going,
                 };
-                let sent = Arc::new(sent);
-                session.update(cx, |session, cx| started.finish(&sent, session, cx));
-                this.update(cx, |this, cx| finished(this, ix, sent, cx))
-                    .ok();
-            })
-            .detach();
-            flight
-        })
+                let (session, finished) = (session.clone(), finished.clone());
+                // Not stopped with the view: what was sent is still kept.
+                cx.spawn(async move |this, cx| {
+                    let sent = match handle.await {
+                        Ok(sent) => sent,
+                        Err(err) if err.is_cancelled() => return,
+                        Err(err) => {
+                            Sent::not_prepared(format!("Sending stopped unexpectedly: {err}"))
+                        }
+                    };
+                    let sent = Arc::new(sent);
+                    session.update(cx, |session, cx| started.finish(&sent, session, cx));
+                    this.update(cx, |this, cx| finished(this, ix, sent, cx))
+                        .ok();
+                })
+                .detach();
+                flight
+            },
+        )
         .collect()
 }
 

@@ -610,6 +610,7 @@ fn run_record(id: &str, time: u64, entries: &[&str]) -> RunRecord {
                 tests_failed: 0,
                 assertions_passed: 0,
                 assertions_failed: 0,
+                elsewhere: Vec::new(),
                 entry: Some((*id).to_owned()),
             })
             .collect(),

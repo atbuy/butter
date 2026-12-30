@@ -142,6 +142,7 @@ async fn run(
         reach: butter_core::prepare::Reach::Everything,
         specifications: None,
         others: None,
+        compared_with: None,
         check_tests: false,
         before_each: None,
     };

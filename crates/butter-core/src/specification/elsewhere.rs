@@ -45,7 +45,27 @@ pub struct Unlike {
     pub breaks: bool,
 }
 
+/// How a request went with the description of another environment, in short.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fit {
+    pub environment: String,
+    /// How many differences wouldn't work there.
+    #[serde(default)]
+    pub differences: usize,
+    /// Nothing differs, but not everything could be compared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
+}
+
 impl Elsewhere {
+    pub fn in_short(&self) -> Fit {
+        Fit {
+            environment: self.environment.clone(),
+            differences: self.differences.iter().filter(|one| one.breaks).count(),
+            unsure: self.fits() && !self.notes.is_empty(),
+        }
+    }
+
     /// Whether it would work there.
     pub fn fits(&self) -> bool {
         !self.differences.iter().any(|one| one.breaks)

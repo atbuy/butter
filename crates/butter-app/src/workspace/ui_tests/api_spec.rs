@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::api_spec_view::ApiSpecView;
+use crate::runner_view::RunnerView;
 
 const SPEC: &str = r"openapi: 3.0.3
 info: { title: Shop, version: '1' }
@@ -1369,4 +1370,207 @@ fn a_spec_for_all_environments_offers_no_others(cx: &mut TestAppContext) {
     send(&view, cx);
     cx.run_until_parked();
     assert_eq!(offered(&view, cx), [""; 0]);
+}
+
+// ----- Other environments, for several at once -----
+
+/// The collection with a spec for `local` that `/health` fits and one for
+/// `Staging` that it doesn't.
+fn with_staging<'a>(
+    f: &Fixture,
+    servers: [&TestServer; 2],
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let copy = |name: &str| f.root.join(format!("spec-copy.{name}.json"));
+    fs::write(copy("local"), served("2", "integer")).unwrap();
+    fs::write(copy("Staging"), served("1", "string")).unwrap();
+    addressed(f, servers[0], servers[1], cx)
+}
+
+/// The Tests view of a panel as text.
+fn panel_lines(
+    panel: &Entity<crate::response_panel::ResponsePanel>,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    cx.read_entity(panel, |p, cx| p.lines(View::Tests, cx))
+}
+
+/// The two requests for orders, which no spec has, and `/health`.
+const FITS: [&str; 3] = [
+    "Staging: not fully compared",
+    "Staging: not fully compared",
+    "Staging: 1 difference",
+];
+
+#[gpui::test]
+fn several_are_checked_with_an_environment_chosen_once(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let (w, cx) = with_staging(&f, [&one, &two], cx);
+    cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
+    let rows = finished(&w, cx);
+    let view = results(&w, cx);
+    let fits = |cx: &mut VisualTestContext| cx.read_entity(&view, |v, _| v.fits());
+    wait_until(cx, |cx| {
+        cx.read_entity(&view, |v, _| v.offered()) == ["Staging 1"]
+    });
+    assert_eq!(fits(cx), ["", "", ""]);
+
+    // From the menu, with the keys: those that are there are compared.
+    click("other-environments", cx);
+    cx.simulate_keystrokes("down enter");
+    wait_until(cx, |cx| fits(cx) == FITS);
+    assert_eq!(
+        cx.read_entity(&view, |v, _| v.offered()),
+        ["Staging 1 chosen"]
+    );
+    assert_eq!(cx.read_entity(&view, |v, _| v.lines()), rows);
+    assert_eq!(received(&one).len(), 3);
+    assert_eq!(received(&two), [""; 0]);
+
+    // A click on how many shows them.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    click("differences", cx);
+    let panel = cx.read_entity(&view, |v, _| v.response());
+    assert_eq!(panel_lines(&panel, cx), DIFFERS);
+    assert!(cx.read_entity(&panel, |p, _| p.shows(View::Tests)));
+
+    // Those sent next are too.
+    cx.simulate_keystrokes("ctrl-enter");
+    finished(&w, cx);
+    assert_eq!(fits(cx), FITS);
+    assert_eq!(cx.read_entity(&view, |v, _| v.fits_when_sent()), FITS);
+    assert_eq!(received(&two), [""; 0]);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    click("differences", cx);
+
+    // Its spec changes, without another version.
+    let copy = f.root.join("spec-copy.Staging.json");
+    fs::write(&copy, served("1", "integer")).unwrap();
+    session(&w, cx).update(cx, Session::look_for_specs);
+    wait_until(cx, |cx| fits(cx)[2] == "Staging: matches");
+    assert_eq!(
+        panel_lines(&panel, cx)[1],
+        "✓ Staging: The request and response match"
+    );
+
+    // It isn't the request's own choice.
+    let health = open_health(&w, cx);
+    assert_eq!(send(&health, cx), DIFFERS[..1]);
+}
+
+#[gpui::test]
+fn two_sent_together_are_checked_too(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let (w, cx) = with_staging(&f, [&one, &two], cx);
+    session(&w, cx).update(cx, |s, cx| {
+        s.change_local(|local| local.set_several_also_check("Staging", true), cx)
+            .unwrap();
+    });
+    cx.simulate_keystrokes("end shift-up ctrl-enter");
+    finished(&w, cx);
+    let view = results(&w, cx);
+    assert_eq!(cx.read_entity(&view, |v, _| v.fits()), FITS[1..]);
+    // Off with the rest of the checks.
+    session(&w, cx).update(cx, |s, cx| {
+        s.change_local(|local| local.set_checks_responses(false), cx)
+            .unwrap();
+    });
+    wait_until(cx, |cx| {
+        cx.read_entity(&view, |v, _| v.fits() == ["", ""] && v.offered().is_empty())
+    });
+}
+
+/// The runner shown, once it isn't running.
+fn runner(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<RunnerView> {
+    let view = cx.read_entity(w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.editor.read(cx).active_runner().cloned(),
+        _ => None,
+    });
+    let view = view.expect("no runner shown");
+    wait_until(cx, |cx| cx.read_entity(&view, |v, _| !v.is_running()));
+    view
+}
+
+#[gpui::test]
+fn a_run_is_checked_and_a_kept_one_says_how_it_went(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let (w, cx) = with_staging(&f, [&one, &two], cx);
+    cx.dispatch_action(crate::actions::RunCollection);
+    let view = runner(&w, cx);
+    let fits = |view: &Entity<RunnerView>, cx: &mut VisualTestContext| {
+        cx.read_entity(view, |v, _| v.fits())
+    };
+    wait_until(cx, |cx| {
+        cx.read_entity(&view, |v, _| v.offered()) == ["Staging 1"]
+    });
+    let start = |cx: &mut VisualTestContext| {
+        view.update_in(cx, RunnerView::request_start);
+        runner(&w, cx);
+    };
+    start(cx);
+    assert!(fits(&view, cx).iter().all(String::is_empty));
+    let sent = received(&one).len();
+    let verdicts = cx.read_entity(&view, |v, _| v.verdicts());
+
+    // Ticked after the run: what is there is compared.
+    view.update(cx, |v, cx| v.also_check("Staging", true, cx));
+    wait_until(cx, |cx| fits(&view, cx).iter().any(|l| l == FITS[2]));
+    assert_eq!(received(&one).len(), sent);
+
+    // The next run compares by itself, and passes and fails as before.
+    start(cx);
+    let after = fits(&view, cx);
+    assert_eq!(after.iter().filter(|l| *l == FITS[2]).count(), 1);
+    assert_eq!(cx.read_entity(&view, |v, _| v.verdicts()), verdicts);
+    assert_eq!(received(&two), [""; 0]);
+
+    // Kept with it, whatever is chosen or said later.
+    view.update(cx, |v, cx| v.also_check("Staging", false, cx));
+    wait_until(cx, |cx| fits(&view, cx).iter().all(String::is_empty));
+    wait_until(cx, |cx| {
+        session(&w, cx).read_with(cx, |s, _| s.runs().len() == 2)
+    });
+    let run = session(&w, cx).read_with(cx, |s, _| s.runs()[0].clone());
+    w.update_in(cx, |w, window, cx| {
+        w.with_editor(cx, |editor, cx| editor.open_past_run(&run.id, window, cx));
+    });
+    let past = runner(&w, cx);
+    wait_until(cx, |cx| !fits(&past, cx).is_empty());
+    assert_eq!(fits(&past, cx), after);
+    let health = after.iter().position(|l| l == FITS[2]).unwrap();
+    past.update(cx, |v, cx| v.choose(health, cx));
+    let panel = cx.read_entity(&past, |v, _| v.response());
+    // Without tests a run goes by the status, so nothing is said of the spec
+    // that fits.
+    wait_until(cx, |cx| panel_lines(&panel, cx) == DIFFERS[1..]);
+}
+
+#[gpui::test]
+fn a_requests_own_choice_is_kept_when_several_are_sent(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (one, two) = (described_by(None), described_by(None));
+    let (w, cx) = with_staging(&f, [&one, &two], cx);
+    session(&w, cx).update(cx, |s, cx| {
+        let health = Path::new("health.butter");
+        s.change_local(|local| local.set_also_checks(health, "Staging", true), cx)
+            .unwrap();
+    });
+    cx.simulate_keystrokes("end shift-up shift-up ctrl-enter");
+    finished(&w, cx);
+    let view = results(&w, cx);
+    let expected = ["", "", FITS[2]];
+    assert_eq!(cx.read_entity(&view, |v, _| v.fits_when_sent()), expected);
+    assert_eq!(cx.read_entity(&view, |v, _| v.fits()), expected);
+
+    cx.dispatch_action(crate::actions::RunCollection);
+    let view = runner(&w, cx);
+    view.update_in(cx, RunnerView::request_start);
+    runner(&w, cx);
+    let fits = cx.read_entity(&view, |v, _| v.fits_when_sent());
+    assert_eq!(fits.iter().filter(|l| !l.is_empty()).count(), 1, "{fits:?}");
 }

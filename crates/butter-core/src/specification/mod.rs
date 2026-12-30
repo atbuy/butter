@@ -29,7 +29,7 @@ use toml_edit::{DocumentMut, Item, value};
 
 pub use crate::import::openapi::outline::{Answer, Content, Field, Limits, Outline};
 pub use address::Address;
-pub use elsewhere::{Elsewhere, Others, Standing, Unlike};
+pub use elsewhere::{Elsewhere, Fit, Others, Standing, Unlike};
 pub use schema::Problem;
 use schema::{At, Checker, Rules, grouped};
 

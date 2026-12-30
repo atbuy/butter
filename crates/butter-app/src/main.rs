@@ -7,6 +7,7 @@ mod agents;
 mod agents_bar;
 mod agents_page;
 mod agents_view;
+mod also_check;
 mod api_spec;
 mod api_spec_view;
 mod assets;

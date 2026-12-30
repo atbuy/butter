@@ -9,13 +9,14 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use butter_core::collection::Collection;
+use butter_core::history::RunResult;
 use butter_core::http::{Client, Options};
 use butter_core::prepare::Reach;
 use butter_core::runner::{Event, Ran, Runner, Settings, Verdict};
 use butter_core::script::Limits;
 use butter_core::secrets::{MemoryStore, SecretStore as _};
 use butter_core::sending::{Memory, PythonAccess};
-use butter_core::specification::{Elsewhere, Others};
+use butter_core::specification::{Elsewhere, Fit, Others};
 
 const TOKEN: &str = "s3cr3t-token-value";
 
@@ -140,6 +141,7 @@ fn send_with(
         reach: Reach::Everything,
         specifications: None,
         others: Some(&others),
+        compared_with: None,
         check_tests: false,
         before_each: None,
     };
@@ -198,10 +200,19 @@ fn a_response_is_compared_and_fails_nothing() {
     assert!(!one.fits());
     assert_eq!(sent.ran.verdict(), Verdict::Passed);
     assert_eq!(sent.ran.assertion_counts(), (0, 0));
+    // What a run keeps of it.
+    let kept = |sent: &Sent| RunResult::new(&sent.ran, None).elsewhere;
+    let staging = |differences| Fit {
+        environment: "Staging".to_owned(),
+        differences,
+        unsure: false,
+    };
+    assert_eq!(kept(&sent), [staging(1)]);
 
     let same = send(request, (200, body), &answer("number"), &answer("number"));
     assert_eq!(same.told(), NONE);
     assert!(same.elsewhere().fits());
+    assert_eq!(kept(&same), [staging(0)]);
 }
 
 #[test]

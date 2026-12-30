@@ -823,24 +823,17 @@ paths:
     }
 }
 
-/// Renders how a response compares with the API spec of another environment:
-/// the menu that chooses it, what differs, and the tab's count.
-#[test]
-#[ignore = "renders PNGs for review; run with --ignored"]
-fn api_spec_elsewhere() {
+/// Gives the collection's first two environments a copy of the API spec each,
+/// which differ.
+fn two_specs(root: &Path) {
     use butter_core::specification::address::{address, follow};
 
-    /// Where the menu's button and its first environment are.
-    const MENU: (f32, f32) = (1143.0, 391.0);
-    const FIRST: (f32, f32) = (1080.0, 428.0);
-
-    let (_home, root, dir) = prepare();
     std::fs::write(
         root.join("collection.butter"),
         changed(FILES[0].1, &[("openapi.yaml", "{{baseUrl}}/openapi.json")]),
     )
     .unwrap();
-    let collection = Collection::open(&root).unwrap();
+    let collection = Collection::open(root).unwrap();
     let names: Vec<&str> = collection
         .environments
         .iter()
@@ -860,6 +853,7 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { total: { type: string } } }
+  /health: { get: { responses: { '200': { description: OK } } } }
 ";
     for (name, text) in names.iter().zip([SPEC, other]) {
         address(&collection, std::path::Path::new(""))
@@ -868,6 +862,19 @@ paths:
             .unwrap();
     }
     follow(&collection, std::path::Path::new(""), names[0]).unwrap();
+}
+
+/// Renders how a response compares with the API spec of another environment:
+/// the menu that chooses it, what differs, and the tab's count.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn api_spec_elsewhere() {
+    /// Where the menu's button and its first environment are.
+    const MENU: (f32, f32) = (1143.0, 391.0);
+    const FIRST: (f32, f32) = (1080.0, 428.0);
+
+    let (_home, root, dir) = prepare();
+    two_specs(&root);
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         let _ = std::fs::remove_file(root.join(".butter/local.json"));
         let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
@@ -888,6 +895,54 @@ paths:
         stage.wait(900);
         stage.settle();
         keep(&mut stage, "differs");
+    }
+}
+
+/// Renders requests sent together, and a run, compared with the API spec of
+/// another environment.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn api_spec_elsewhere_several() {
+    let (_home, root, dir) = prepare();
+    two_specs(&root);
+    let other = Collection::open(&root).unwrap().environments[1]
+        .name
+        .clone();
+    let mut local = butter_core::local::LocalSettings::load(&root).unwrap();
+    local.set_several_also_check(&other, true);
+    local.save(&root).unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        let keep = |stage: &mut Stage, what: &str| {
+            let path = dir.join(format!("api-spec-several-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        };
+        stage.act(actions::FocusSidebar);
+        stage.keys("up");
+        stage.keys("shift-down");
+        stage.keys("shift-down");
+        stage.keys("ctrl-enter");
+        stage.wait(1500);
+        stage.keys("down");
+        stage.act(actions::ShowTestResults);
+        stage.wait(300);
+        stage.settle();
+        keep(&mut stage, "together");
+        stage.act(actions::FocusSidebar);
+        stage.keys("up");
+        stage.keys("shift-down");
+        stage.keys("ctrl-enter");
+        stage.wait(1500);
+        keep(&mut stage, "pair");
+        stage.act(actions::RunCollection);
+        stage.wait(300);
+        stage.act(actions::RunCollection);
+        stage.wait(3500);
+        stage.keys("home down down");
+        stage.wait(500);
+        stage.settle();
+        keep(&mut stage, "run");
     }
 }
 

@@ -183,6 +183,8 @@ It works with `butter run` and `butter test`, with or without `--check-spec`, an
 
 In the app, open a response's **Tests** tab and choose under **Other environments**. The response that is already there is compared at once, and so is every one after it. What differs is orange, with **Sent** or **Response** beside it, and the tab shows how many there are. It never fails a test. **No spec** marks an environment that wasn't synced yet. The choice is for this request on your computer, and turning off **Check responses** turns this off too.
 
+To check several requests at once, choose under **Also check with** in the results of requests sent together, or in the runner. The choice is shared by both, for this collection on your computer, and is added to what each request has of its own. Each row then has a tick or the number of differences; select it to see them, or click the number to go straight to the **Tests** tab. A dash means that not everything could be compared, for example because the other specification has no such operation and yours doesn't either. A run kept in the history shows what it was compared with.
+
 Something you send that the other specification doesn't know is only mentioned, as most servers ignore it. Auth isn't compared, and secrets are hidden. Each environment needs a copy of its own: see [One for each environment](#one-for-each-environment).
 
 ## What isn't tested

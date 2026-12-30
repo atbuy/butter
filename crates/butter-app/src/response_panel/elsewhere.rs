@@ -17,7 +17,7 @@ use crate::doc_view::CODE_SIZE;
 use crate::engine::capitalized;
 use crate::env_color;
 use crate::theme;
-use crate::ui;
+use crate::ui::{self, Inactive as _};
 
 /// An environment besides the one the request was sent with.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +31,13 @@ pub struct OtherEnvironment {
 }
 
 impl OtherEnvironment {
+    /// As its row in the menu.
+    #[cfg(test)]
+    pub fn line(&self) -> String {
+        let chosen = if self.chosen { " chosen" } else { "" };
+        format!("{} {}{chosen}", self.name, self.about())
+    }
+
     /// Its spec's version, or that it has none.
     fn about(&self) -> SharedString {
         match &self.standing {
@@ -108,9 +115,19 @@ impl ResponsePanel {
         (self.elsewhere().iter().map(breaking).sum(), only)
     }
 
+    /// The colours of the environments, where none are offered.
+    pub fn set_environment_colors(&mut self, colors: Vec<(String, Hsla)>) {
+        self.environment_colors = colors;
+    }
+
     pub(super) fn color_of(&self, environment: &str) -> Option<Hsla> {
-        let mut others = self.others.iter();
-        others.find(|other| other.name == environment)?.color
+        if let Some(other) = self.others.iter().find(|o| o.name == environment) {
+            return other.color;
+        }
+        let mut colors = self.environment_colors.iter();
+        colors
+            .find(|(name, _)| name == environment)
+            .map(|one| one.1)
     }
 
     /// As text, for copying the view.
@@ -177,60 +194,28 @@ impl ResponsePanel {
         )
     }
 
+    #[cfg(test)]
+    pub fn shows(&self, view: super::View) -> bool {
+        self.view == view
+    }
+
     /// What the menu offers, and which are chosen.
     #[cfg(test)]
     pub fn offered(&self) -> Vec<String> {
-        let row = |other: &OtherEnvironment| {
-            let chosen = if other.chosen { " chosen" } else { "" };
-            format!("{} {}{chosen}", other.name, other.about())
-        };
-        self.others.iter().map(row).collect()
+        self.others.iter().map(OtherEnvironment::line).collect()
     }
 
     /// The menu that chooses them.
-    fn render_choice(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chosen: Vec<&OtherEnvironment> = self.others.iter().filter(|o| o.chosen).collect();
-        let (label, marker) = match chosen.as_slice() {
-            [] => ("Choose…".to_owned(), None),
-            [one] => (one.name.clone(), Some(env_color::marker(one.color, cx))),
-            several => (format!("{} environments", several.len()), None),
-        };
-        let others = self.others.clone();
+    fn render_choice(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
-        ui::button("other-environments")
-            .debug_selector(|| "other-environments".to_owned())
-            .outline()
-            .small()
-            .accessibility_label(format!("Other environments: {label}"))
-            .when_some(marker, ui::Button::icon)
-            .label(label)
-            .dropdown_menu(move |menu, _, _| {
-                let menu = menu
-                    .accessibility_label("Other environments")
-                    .min_w(px(210.0));
-                others.iter().fold(menu, |menu, other| {
-                    let (this, name, chosen) = (this.clone(), other.name.clone(), other.chosen);
-                    let here = matches!(other.standing, Standing::Here(_));
-                    let spoken = format!("{} {}", other.name, other.about());
-                    let shown = other.clone();
-                    menu.item(
-                        PopupMenuItem::element(move |_, cx| choice(&shown, cx))
-                            .accessibility_label(spoken.trim().to_owned())
-                            .checked(chosen)
-                            // One that is chosen can always be left out again.
-                            .disabled(!here && !chosen)
-                            .on_click(move |_, _, cx| {
-                                this.update(cx, |_, cx| {
-                                    cx.emit(ResponsePanelEvent::CheckElsewhere {
-                                        environment: name.clone(),
-                                        check: !chosen,
-                                    });
-                                })
-                                .ok();
-                            }),
-                    )
-                })
+        let choose = move |environment: &str, check: bool, cx: &mut App| {
+            let environment = environment.to_owned();
+            this.update(cx, |_, cx| {
+                cx.emit(ResponsePanelEvent::CheckElsewhere { environment, check });
             })
+            .ok();
+        };
+        environments_menu("Other environments", &self.others, false, choose, cx)
     }
 
     fn render_one(&self, one: &Elsewhere, cx: &App) -> AnyElement {
@@ -295,6 +280,50 @@ impl ResponsePanel {
             }))
             .into_any_element()
     }
+}
+
+/// A menu that ticks environments to compare with: `choose` gets the one
+/// clicked and whether to compare with it.
+pub fn environments_menu(
+    title: &'static str,
+    others: &[OtherEnvironment],
+    inactive: bool,
+    choose: impl Fn(&str, bool, &mut App) + Clone + 'static,
+    cx: &App,
+) -> AnyElement {
+    let chosen: Vec<&OtherEnvironment> = others.iter().filter(|o| o.chosen).collect();
+    let (label, marker) = match chosen.as_slice() {
+        [] => ("Choose…".to_owned(), None),
+        [one] => (one.name.clone(), Some(env_color::marker(one.color, cx))),
+        several => (format!("{} environments", several.len()), None),
+    };
+    let others = others.to_vec();
+    ui::button("other-environments")
+        .debug_selector(|| "other-environments".to_owned())
+        .outline()
+        .small()
+        .accessibility_label(format!("{title}: {label}"))
+        .when_some(marker, ui::Button::icon)
+        .label(label)
+        .inactive(inactive)
+        .dropdown_menu(move |menu, _, _| {
+            let menu = menu.accessibility_label(title).min_w(px(210.0));
+            others.iter().fold(menu, |menu, other| {
+                let (choose, name, chosen) = (choose.clone(), other.name.clone(), other.chosen);
+                let here = matches!(other.standing, Standing::Here(_));
+                let spoken = format!("{} {}", other.name, other.about());
+                let shown = other.clone();
+                menu.item(
+                    PopupMenuItem::element(move |_, cx| choice(&shown, cx))
+                        .accessibility_label(spoken.trim().to_owned())
+                        .checked(chosen)
+                        // One that is chosen can always be left out again.
+                        .disabled(!here && !chosen)
+                        .on_click(move |_, _, cx| choose(&name, !chosen, cx)),
+                )
+            })
+        })
+        .into_any_element()
 }
 
 /// An environment's name with its colour, and what is known of its spec.
