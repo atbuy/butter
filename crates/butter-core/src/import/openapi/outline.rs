@@ -83,17 +83,25 @@ pub struct Answer {
     pub content: Option<Content>,
 }
 
-/// The operation whose `value` is in the path's `item`, with at most `most`
-/// fields of each body, or [`MOST_FIELDS`] and an example of each.
+/// How much of each body is listed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Within {
+    pub fields: usize,
+    /// How many schemas inside each other are followed.
+    pub depth: usize,
+}
+
+/// The operation whose `value` is in the path's `item`: what is `within`
+/// that and no examples, or as much as anyone reads.
 pub(crate) fn outline(
     root: &Value,
     source: Source,
     item: &Value,
     value: &Value,
-    most: Option<usize>,
+    within: Option<Within>,
 ) -> Outline {
     let mut spec = Spec::new(root, source);
-    spec.most = most;
+    spec.within = within;
     let mut out = Outline {
         description: value.text("description").trim().to_owned(),
         deprecated: value.is_true("deprecated"),
@@ -191,13 +199,13 @@ impl<'a> Spec<'a> {
     ) -> Content {
         let media = medias.iter().min_by_key(|m| rank(m)).cloned();
         let media = media.unwrap_or_default();
-        let mut left = self.most.unwrap_or(MOST_FIELDS);
+        let mut left = self.within.map_or(MOST_FIELDS, |within| within.fields);
         let whole = self.field(schema, None, 0, &mut Vec::new(), &mut left);
         // Forms are lists of fields already.
         let is_form = matches!(rank(&media), 2 | 3);
         let is_json = ContentKind::of_media(&media) == ContentKind::Json;
         let example = match example {
-            _ if is_form || self.most.is_some() => String::new(),
+            _ if is_form || self.within.is_some() => String::new(),
             Some(given) => body_text(given),
             None if is_binary(self.resolve(schema, "")) => String::new(),
             None => match self.sample(schema, 0, "") {
@@ -281,7 +289,8 @@ impl<'a> Spec<'a> {
             stack.pop();
             return fields;
         }
-        if depth > MAX_DEPTH || schema.is_null() {
+        let deepest = self.within.map_or(MAX_DEPTH, |within| within.depth);
+        if depth > deepest || schema.is_null() {
             return Vec::new();
         }
         let mut out = Vec::new();

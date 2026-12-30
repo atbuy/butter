@@ -145,6 +145,40 @@ test('the specification guide lists what is really untested', async t => {
   assert.equal(stdout.trim(), printed.trim());
 });
 
+test('the specification guide compares two real versions', async t => {
+  const { args, printed } = guide('specification', 'spec compare');
+  const { run, url, write } = await shop(t);
+  write('collection.butter', 'format = 1\nname = "Shop API"\nspecification = "{{baseUrl}}/openapi.json"\nspecification_environment = "Local"\n');
+  const text = { type: 'string' };
+  const operation = (summary, more = {}, answer = { type: 'object' }) => ({
+    summary,
+    operationId: summary,
+    ...more,
+    responses: { 200: { description: 'Done', content: { 'application/json': { schema: answer } } } },
+  });
+  const orders = total => ({ type: 'object', properties: { orders: { type: 'array', items: { type: 'object', properties: { total } } } } });
+  const limit = value => ({ name: 'limit', in: 'query', schema: { type: 'integer', default: value } });
+  const versions = {
+    Staging: ['2.4', {
+      '/orders': { get: operation('List orders', { parameters: [limit(20)] }, orders(text)) },
+      '/orders/{id}': { patch: operation('Mark as shipped') },
+      '/products/{sku}/price': { put: operation('Update price') },
+    }],
+    Local: ['2.5', {
+      '/orders': { get: operation('List orders', { parameters: [limit(50), { name: 'currency', in: 'query', schema: text }] }, orders({ type: 'number' })) },
+      '/orders/{id}/shipment': { patch: operation('Mark as shipped') },
+      '/orders/{id}/refunds': { post: operation('Refund an order') },
+    }],
+  };
+  for (const [name, [version, paths]] of Object.entries(versions)) {
+    write(`environments/${name}.butter`, `vars = [\n  { name = "baseUrl", value = "${url}" },\n]\n`);
+    write(`spec-copy.${name}.json`, JSON.stringify({ openapi: '3.1.0', info: { title: 'Shop API', version }, paths }));
+  }
+  const { stdout, code } = await run(...args);
+  assert.equal(code, 1);
+  assert.equal(stdout.trim(), printed.trim());
+});
+
 test('the weak test in the scripts guide is found', async t => {
   const { args, printed } = guide('scripts', 'test');
   const { run, write } = await shop(t);

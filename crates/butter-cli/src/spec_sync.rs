@@ -28,7 +28,7 @@ struct Compared {
 }
 
 /// The collection `path` is in, and which folder of it that is.
-fn folder(path: &Path) -> Result<(Collection, PathBuf), String> {
+pub fn folder(path: &Path) -> Result<(Collection, PathBuf), String> {
     let target =
         fs::canonicalize(path).map_err(|_| format!("`{}` does not exist", path.display()))?;
     let root = Collection::find_root(&target)
@@ -120,7 +120,7 @@ pub fn changes(args: &ChangesArgs) -> Outcome {
     }
 }
 
-fn title(collection: &Collection, specification: &str) {
+pub fn title(collection: &Collection, specification: &str) {
     println!(
         "{TITLE}{}{TITLE:#} {DIM}· {specification}{DIM:#}",
         collection.name

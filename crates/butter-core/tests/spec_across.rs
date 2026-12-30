@@ -122,6 +122,27 @@ fn an_operation_that_moved_is_found_by_its_id() {
 }
 
 #[test]
+fn an_operation_whose_id_moved_too_is_found_by_its_name() {
+    // As frameworks make the id from the path.
+    let op = |path: &str, id: &str| {
+        format!(
+            "  {path}: {{get: {{summary: Me, operationId: {id}, responses: {{'200': {{description: x}}}}}}}}\n"
+        )
+    };
+    let found = across(&api(&op("/me", "me_get")), &api(&op("/v2/me", "v2_me_get")));
+    assert_eq!(told(&found), "GET /v2/me\n! path : /me > /v2/me\n");
+    // Not when it could be either.
+    let found = across(
+        &api(&op("/me", "me_get")),
+        &api(&(op("/v2/me", "v2") + &op("/v3/me", "v3"))),
+    );
+    assert_eq!(
+        told(&found),
+        "gone GET /me\nnew GET /v2/me\nnew GET /v3/me\n"
+    );
+}
+
+#[test]
 fn an_id_used_twice_moves_nothing() {
     let op = "{get: {operationId: same, responses: {'200': {description: x}}}}";
     let found = across(
@@ -450,6 +471,33 @@ fn a_schema_that_holds_itself_ends() {
         &tree("string"),
         &tree("integer"),
         &["! 200 id: string > integer"],
+    );
+}
+
+#[test]
+fn schemas_that_all_lead_to_each_other_hide_nothing_near_the_top() {
+    let api = |kind: &str| {
+        let mut text = answer(&format!(
+            "{{type: object, properties: {{first: {{$ref: '#/components/schemas/S0'}}, last: {{type: {kind}}}}}}}"
+        ));
+        text.push_str("components:\n  schemas:\n");
+        for i in 0..40 {
+            let _ = write!(text, "    S{i}: {{type: object, properties: {{");
+            for j in 1..12 {
+                let _ = write!(
+                    text,
+                    "p{j}: {{$ref: '#/components/schemas/S{}'}}, ",
+                    (i * 7 + j * 13) % 40
+                );
+            }
+            text.push_str("id: {type: string}}}\n");
+        }
+        text
+    };
+    check(
+        &api("string"),
+        &api("integer"),
+        &["! 200 last: string > integer"],
     );
 }
 

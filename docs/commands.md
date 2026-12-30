@@ -865,6 +865,7 @@ butter spec changes shop-api
 butter spec sync shop-api
 butter spec sync shop-api --fetch
 butter spec sync shop-api --fetch --env Staging
+butter spec compare shop-api Staging Local
 butter test shop-api --check-spec
 ```
 
@@ -884,13 +885,17 @@ A documented status counts when an assertion on `res.status` names it with eq or
 
 It adds requests for new operations and puts changed values into those that are there. A value you edited stays yours, a request is never deleted, and tests, scripts and examples aren't touched. What the specification said is kept in spec-sync.json, to commit with the requests: that is how the next sync tells your edits from its changes.
 
+### `spec`: what compare marks
+
+What stops those who call the first environment once it has the second's version: something gone or moved, something new they must send, a value that is no longer accepted, or an answer that isn't what it was. The rest is listed too, and doesn't fail.
+
 ### `spec`: exit codes
 
-| Code | Meaning                                                       |
-|------|---------------------------------------------------------------|
-| 0    | everything is tested, nothing changed, or it was done         |
-| 1    | something isn't tested, or changed (listed)                   |
-| 2    | there is no specification, or a file can't be read or written |
+| Code | Meaning                                                                 |
+|------|-------------------------------------------------------------------------|
+| 0    | everything is tested, nothing changed or breaks callers, or it was done |
+| 1    | something isn't tested, changed or breaks callers (listed)              |
+| 2    | there is no specification, or a file can't be read or written           |
 
 ## butter spec untested
 
@@ -989,6 +994,29 @@ With `--fetch`: fetch it with this environment. The requests only change when it
 ### `spec sync --yes`
 
 With `--fetch`: don't ask, even with an environment that asks first.
+
+## butter spec compare
+
+Compare the specifications of two environments.
+
+Lists what changes for those who call FROM when it gets the version of TO, and marks what breaks them. Only the copies kept in the collection are read, and nothing is changed.
+
+```sh
+butter spec compare [OPTIONS] [PATH] <FROM> <TO>
+```
+
+### `spec compare <FROM> <TO>...`
+
+The two environments. Before them, the collection or a folder with a specification of its own, if that isn't the current one; `@name` works too.
+
+### `spec compare --output <FORMAT>`
+
+Output format. Short form: `-o`. The default is `pretty`.
+
+| Value    | Meaning                        |
+|----------|--------------------------------|
+| `pretty` | Readable, colored lines        |
+| `json`   | One JSON document, for scripts |
 
 ## butter mcp
 

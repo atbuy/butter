@@ -15,6 +15,7 @@ mod reference;
 mod report;
 mod run;
 mod spec;
+mod spec_across;
 mod spec_sync;
 mod style;
 mod test;
@@ -175,6 +176,7 @@ Examples:
   butter spec sync shop-api
   butter spec sync shop-api --fetch
   butter spec sync shop-api --fetch --env Staging
+  butter spec compare shop-api Staging Local
   butter test shop-api --check-spec
 
 Which specification:
@@ -205,9 +207,15 @@ What sync does:
   kept in spec-sync.json, to commit with the requests: that is how the next
   sync tells your edits from its changes.
 
+What compare marks:
+  What stops those who call the first environment once it has the second's
+  version: something gone or moved, something new they must send, a value that
+  is no longer accepted, or an answer that isn't what it was. The rest is
+  listed too, and doesn't fail.
+
 Exit codes:
-  0  everything is tested, nothing changed, or it was done
-  1  something isn't tested, or changed (listed)
+  0  everything is tested, nothing changed or breaks callers, or it was done
+  1  something isn't tested, changed or breaks callers (listed)
   2  there is no specification, or a file can't be read or written";
 
 #[derive(Debug, Args)]
@@ -226,6 +234,26 @@ enum SpecCommand {
     Changes(ChangesArgs),
     /// Bring the requests in step with the specification
     Sync(SyncArgs),
+    /// Compare the specifications of two environments
+    ///
+    /// Lists what changes for those who call FROM when it gets the version of
+    /// TO, and marks what breaks them. Only the copies kept in the collection
+    /// are read, and nothing is changed.
+    #[command(override_usage = "butter spec compare [OPTIONS] [PATH] <FROM> <TO>")]
+    Compare(CompareArgs),
+}
+
+#[derive(Debug, Args)]
+struct CompareArgs {
+    /// The two environments. Before them, the collection or a folder with a
+    /// specification of its own, if that isn't the current one; @name works
+    /// too
+    #[arg(value_names = ["FROM", "TO"], required = true, num_args = 2..=3)]
+    given: Vec<PathBuf>,
+
+    /// Output format
+    #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
+    output: Format,
 }
 
 #[derive(Debug, Args)]
@@ -1492,6 +1520,10 @@ fn resolve_names(command: &mut Command) -> Result<(), String> {
             SpecCommand::Show(args) => Some(&mut args.path),
             SpecCommand::Changes(args) => Some(&mut args.path),
             SpecCommand::Sync(args) => Some(&mut args.path),
+            SpecCommand::Compare(args) => match args.given.as_mut_slice() {
+                [path, _, _] => Some(path),
+                _ => None,
+            },
         },
         Command::New(_)
         | Command::List(_)
@@ -1555,6 +1587,7 @@ fn main() -> ExitCode {
             SpecCommand::Show(args) => spec::show(args),
             SpecCommand::Changes(args) => spec_sync::changes(args),
             SpecCommand::Sync(args) => spec_sync::sync(args),
+            SpecCommand::Compare(args) => spec_across::compare(args),
         },
         Command::Mcp(args) => match &args.command {
             Some(McpCommand::Setup(setup)) => mcp::setup::setup(setup),

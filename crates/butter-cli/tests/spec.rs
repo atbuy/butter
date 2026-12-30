@@ -411,3 +411,150 @@ fn an_environment_that_asks_first_is_not_fetched_from_unasked() {
     let output = butter(dir.path(), &["spec", "sync", "shop", "--fetch", "--yes"]);
     assert!(output.status.success(), "{}", err(&output));
 }
+
+/// The collection `shop`, whose environments Local and Staging have copies
+/// of their own, and Production none.
+fn two_versions(local: &str, staging: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let shop = dir.path().join("shop");
+    fs::create_dir_all(shop.join("environments")).unwrap();
+    fs::write(
+        shop.join("collection.butter"),
+        "format = 1\nname = \"Shop\"\nspecification = \"{{baseUrl}}/openapi.json\"\nspecification_environment = \"Local\"\n",
+    )
+    .unwrap();
+    for name in ["Local", "Staging", "Production"] {
+        let file = shop.join(format!("environments/{name}.butter"));
+        fs::write(file, "[vars]\nbaseUrl = \"http://localhost:1\"\n").unwrap();
+    }
+    fs::write(shop.join("spec-copy.Local.json"), local).unwrap();
+    fs::write(shop.join("spec-copy.Staging.json"), staging).unwrap();
+    dir
+}
+
+#[test]
+fn two_environments_are_compared() {
+    let dir = two_versions(&description("2", "/orders"), &description("1", "/orders"));
+    let output = butter(dir.path(), &["spec", "compare", "shop", "staging", "Local"]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    assert_eq!(
+        out(&output),
+        "Shop · Staging 1 → Local 2
+
+  Different
+    GET     /orders  List Orders
+        [].id  200  integer → string  breaks callers
+
+1 operation differs, 1 breaks callers of Staging
+"
+    );
+    // The collection is the current folder, and the other way round.
+    let output = butter(
+        &dir.path().join("shop"),
+        &["spec", "compare", "Local", "Staging", "--output", "json"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let found: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        found,
+        serde_json::json!({
+            "from": "Local",
+            "to": "Staging",
+            "same": 0,
+            "breaking": 1,
+            "operations": [{
+                "specification": "{{baseUrl}}/openapi.json",
+                "operation": "GET /orders",
+                "name": "List Orders",
+                "change": "changed",
+                "breaks": true,
+                "movedFrom": null,
+                "differences": [{
+                    "in": "200", "name": "[].id", "from": "string", "to": "integer", "breaks": true,
+                }],
+            }],
+        })
+    );
+}
+
+#[test]
+fn what_breaks_nobody_does_not_fail() {
+    let mut newer: serde_json::Value = serde_json::from_str(&description("1", "/orders")).unwrap();
+    let list = newer["paths"]["/orders"]["get"].clone();
+    newer["paths"]["/orders/{id}"]["get"] = list;
+    newer["paths"]["/orders/{id}"]["get"]["operationId"] = "one".into();
+    let dir = two_versions(&newer.to_string(), &description("1", "/orders"));
+    let compare =
+        |names: [&str; 2]| butter(dir.path(), &["spec", "compare", "shop", names[0], names[1]]);
+    let output = compare(["Staging", "Local"]);
+    let shown = out(&output);
+    assert!(output.status.success(), "{shown}{}", err(&output));
+    assert!(
+        shown.contains("Only in Local\n    GET     /orders/{id}  List Orders\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("1 operation differs, none breaks callers of Staging"),
+        "{shown}"
+    );
+    let output = compare(["Local", "Staging"]);
+    let shown = out(&output);
+    assert_eq!(output.status.code(), Some(1), "{shown}");
+    assert!(
+        shown.contains("Only in Local\n    GET     /orders/{id}  List Orders  breaks callers\n"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_same_specifications_are_said_to_be() {
+    let text = description("1", "/orders");
+    let dir = two_versions(&text, &text);
+    let output = butter(dir.path(), &["spec", "compare", "shop", "Staging", "Local"]);
+    let shown = out(&output);
+    assert!(output.status.success(), "{shown}{}", err(&output));
+    assert!(shown.contains("✓ Both describe the same API."), "{shown}");
+}
+
+#[test]
+fn what_cannot_be_compared_says_why() {
+    let text = description("1", "/orders");
+    let dir = two_versions(&text, &text);
+    let refused = |args: &[&str], why: &str| {
+        let output = butter(dir.path(), &[&["spec", "compare"], args].concat());
+        let said = err(&output);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(said.contains(why), "{said}");
+        assert_eq!(out(&output), "");
+    };
+    // Never the followed copy in its place.
+    refused(
+        &["shop", "Production", "Local"],
+        "Production has no copy of {{baseUrl}}/openapi.json yet: get it with `butter spec sync shop --fetch --env Production`",
+    );
+    refused(
+        &["shop", "Nope", "Local"],
+        "there is no environment `Nope`; there are: Local, Production, Staging",
+    );
+    refused(
+        &["shop", "local", "Local"],
+        "give two different environments",
+    );
+    refused(&["shop"], "2 values required");
+    fs::write(dir.path().join("api.json"), &text).unwrap();
+    let settings = "format = 1\nname = \"Shop\"\nspecification = \"../api.json\"\n";
+    fs::write(dir.path().join("shop/collection.butter"), settings).unwrap();
+    refused(
+        &["shop", "Staging", "Local"],
+        "is the same for every environment",
+    );
+    fs::write(
+        dir.path().join("shop/collection.butter"),
+        "format = 1\nname = \"Shop\"\n",
+    )
+    .unwrap();
+    refused(
+        &["shop", "Staging", "Local"],
+        "doesn't say which specification",
+    );
+}

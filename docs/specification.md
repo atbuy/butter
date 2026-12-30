@@ -175,6 +175,49 @@ This lists operations with no request, with requests but no tests, and documente
 
 The command exits with 1 when something is missing, so a job can insist on full coverage. Give a folder to look at only that part.
 
+## Compare two environments
+
+<!-- demo: terminal -->
+
+```sh
+butter spec compare shop-api Staging Local
+```
+
+```output
+Shop API · Staging 2.4 → Local 2.5
+
+  Different
+    GET     /orders                List orders
+        limit           query  20 if left out → 50 if left out
+        currency        query  added: string, optional
+        orders[].total  200    string → number                  breaks callers
+    PATCH   /orders/{id}/shipment  Mark as shipped
+        path  moved from /orders/{id}  breaks callers
+
+  Only in Staging
+    PUT     /products/{sku}/price  Update price  breaks callers
+
+  Only in Local
+    POST    /orders/{id}/refunds   Refund an order
+
+4 operations differ, 3 break callers of Staging
+```
+
+<!-- end demo -->
+
+This is what changes for those who call Staging once it gets the version on your computer. Turn the names around to see it from the other side. It needs a specification with [a copy for each environment](#one-for-each-environment), reads only those copies and changes nothing.
+
+What stops callers is marked with **breaks callers**, and then the command exits with 1, so a job can check it before a release. Everything else is only listed:
+
+| Part       | Breaks callers                                                                                           | Only listed                                      |
+|------------|----------------------------------------------------------------------------------------------------------|--------------------------------------------------|
+| Operations | One is gone, or moved to another path                                                                    | A new one, or one that is now deprecated         |
+| Sent       | Something new is required; a type, value or format is no longer accepted; a limit is tighter             | New optional ones, those that are gone, defaults |
+| Answers    | A field is gone, may be missing or may be null; it has another type; a status that means success is gone | New fields, allowed values and statuses          |
+| Auth       | A way to log in is gone                                                                                  | A new way                                        |
+
+An operation that moved is recognized by its `operationId`, or by its method and name when no other fits. Descriptions, examples, the order things are in and the names of schemas aren't compared. `--output json` prints the same for a script.
+
 ## When the specification changes
 
 <!-- demo: terminal -->

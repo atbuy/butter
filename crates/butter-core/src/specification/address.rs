@@ -112,6 +112,18 @@ impl Address {
             .unwrap_or_else(|| self.copy_path(used, KINDS[0]))
     }
 
+    /// The copy fetched with `environment`, read. Never another one in its
+    /// place: `None` when that environment has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it can't be used, as a sentence without its period.
+    pub fn read_copy(&self, environment: &str) -> Result<Option<Specification>, String> {
+        self.copy(Some(environment))
+            .map(|file| Specification::read(&file))
+            .transpose()
+    }
+
     /// The address to fetch with an environment, and the secrets in it.
     ///
     /// # Errors

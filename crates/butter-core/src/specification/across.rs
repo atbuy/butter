@@ -10,12 +10,18 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::{Operation, Specification, media_type};
-use crate::import::openapi::outline::{self, Answer, Content, Field, Limit, Limits, Outline};
+use crate::import::openapi::outline::{
+    self, Answer, Content, Field, Limit, Limits, Outline, Within,
+};
 use crate::import::operation_key;
 
-/// The most fields compared of one body. Past it, fields that only one side
-/// lists are left out, as the other may have them too.
-const MOST_FIELDS: usize = 4000;
+/// The most fields compared of one body. When schemas lead to each other so
+/// much that there are more, only the levels that fit are compared. Past it
+/// in the first one, fields that only one side lists are left out, as the
+/// other may have them too.
+const MOST_FIELDS: usize = 1000;
+/// How many schemas inside each other are compared.
+const DEEPEST: usize = 8;
 
 /// How two versions differ, in the order the second has its operations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -148,7 +154,7 @@ fn key(operation: &Operation<'_>) -> String {
 }
 
 /// Which of `old` each of `new` is: the one with its method and path, or
-/// else with its id.
+/// else with its id, or else the only one with its method and name.
 fn matched(old: &[Operation<'_>], new: &[Operation<'_>]) -> HashMap<usize, usize> {
     let mut left: HashMap<String, usize> = HashMap::new();
     for (ix, operation) in old.iter().enumerate() {
@@ -160,38 +166,95 @@ fn matched(old: &[Operation<'_>], new: &[Operation<'_>]) -> HashMap<usize, usize
             pairs.insert(ix, was);
         }
     }
-    // An id that is used twice says nothing.
-    let ids = |all: &[Operation<'_>]| {
-        let mut ids: HashMap<String, Option<usize>> = HashMap::new();
+    by_mark(&mut pairs, old, new, |operation| {
+        operation.id().map(str::to_owned)
+    });
+    // Or its id changed too, as frameworks make it from the path.
+    let mut rest = HashMap::new();
+    let kept: HashSet<usize> = pairs.values().copied().collect();
+    let left_old: Vec<usize> = (0..old.len()).filter(|ix| !kept.contains(ix)).collect();
+    let left_new: Vec<usize> = (0..new.len())
+        .filter(|ix| !pairs.contains_key(ix))
+        .collect();
+    by_mark(
+        &mut rest,
+        &left_old.iter().map(|ix| old[*ix]).collect::<Vec<_>>(),
+        &left_new.iter().map(|ix| new[*ix]).collect::<Vec<_>>(),
+        |operation| Some(format!("{} {}", operation.method, operation.title())),
+    );
+    pairs.extend(
+        rest.into_iter()
+            .map(|(new, old)| (left_new[new], left_old[old])),
+    );
+    pairs
+}
+
+/// Pairs those left over that have the same mark. One that is used twice
+/// says nothing.
+fn by_mark(
+    pairs: &mut HashMap<usize, usize>,
+    old: &[Operation<'_>],
+    new: &[Operation<'_>],
+    mark: impl Fn(&Operation<'_>) -> Option<String>,
+) {
+    let marks = |all: &[Operation<'_>]| {
+        let mut marks: HashMap<String, Option<usize>> = HashMap::new();
         for (ix, operation) in all.iter().enumerate() {
-            if let Some(id) = operation.id() {
-                ids.entry(id.to_owned())
+            if let Some(mark) = mark(operation) {
+                marks
+                    .entry(mark)
                     .and_modify(|found| *found = None)
                     .or_insert(Some(ix));
             }
         }
-        ids
+        marks
     };
     let kept: HashSet<usize> = pairs.values().copied().collect();
-    let before = ids(old);
-    for (id, ix) in ids(new) {
-        if let (Some(ix), Some(Some(was))) = (ix, before.get(&id))
+    let before = marks(old);
+    for (mark, ix) in marks(new) {
+        if let (Some(ix), Some(Some(was))) = (ix, before.get(&mark))
             && !pairs.contains_key(&ix)
             && !kept.contains(was)
         {
             pairs.insert(ix, *was);
         }
     }
-    pairs
 }
 
-fn outline(specification: &Specification, operation: &Operation<'_>) -> Outline {
+/// Both operations, to the same depth.
+fn outlines(from: Side<'_>, to: Side<'_>) -> (Outline, Outline) {
+    let read = |depth: usize| (outline(from, depth), outline(to, depth));
+    let is_cut = |outline: &Outline| {
+        let answers = outline.responses.iter().map(|answer| &answer.content);
+        let mut contents = answers.chain([&outline.body]).flatten();
+        contents.any(|content| content.cut)
+    };
+    let fits = |both: &(Outline, Outline)| !is_cut(&both.0) && !is_cut(&both.1);
+    let whole = read(DEEPEST);
+    if fits(&whole) {
+        return whole;
+    }
+    let mut best = read(0);
+    for depth in 1..DEEPEST {
+        let more = read(depth);
+        if !fits(&more) {
+            break;
+        }
+        best = more;
+    }
+    best
+}
+
+fn outline((specification, operation): Side<'_>, depth: usize) -> Outline {
     outline::outline(
         &specification.root,
         specification.source,
         operation.item,
         operation.value,
-        Some(MOST_FIELDS),
+        Some(Within {
+            fields: MOST_FIELDS,
+            depth,
+        }),
     )
 }
 
@@ -214,7 +277,7 @@ fn compare(from: Side<'_>, to: Side<'_>) -> Vec<Apart> {
         let path = |side: Side<'_>| Some(side.1.path.to_owned());
         add(Part::Path, path(from), path(to), true);
     }
-    let (was, now) = (outline(from.0, from.1), outline(to.0, to.1));
+    let (was, now) = outlines(from, to);
     if was.deprecated != now.deprecated {
         let said = |deprecated: bool| deprecated.then(|| "deprecated".to_owned());
         add(

@@ -13,6 +13,7 @@
 //! Only `$ref`s inside the file are followed. Others are reported, never
 //! fetched.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::convert::{self, pair, place};
@@ -176,8 +177,10 @@ struct Spec<'a> {
     fields: Vec<Field>,
     /// Where the description was fetched from.
     address: Option<url::Url>,
-    /// For an outline that is compared: how many fields of a body to list.
-    most: Option<usize>,
+    /// For an outline that is compared: how much of a body to list.
+    within: Option<outline::Within>,
+    /// What each `$ref` followed so far points at.
+    followed: HashMap<&'a str, &'a Value>,
 }
 
 impl<'a> Spec<'a> {
@@ -190,7 +193,8 @@ impl<'a> Spec<'a> {
             answering: false,
             fields: Vec::new(),
             address: None,
-            most: None,
+            within: None,
+            followed: HashMap::new(),
         }
     }
 
@@ -201,6 +205,10 @@ impl<'a> Spec<'a> {
             let Some(target) = value.str("$ref") else {
                 return value;
             };
+            if let Some(found) = self.followed.get(target) {
+                value = found;
+                continue;
+            }
             let Some(pointer) = target.strip_prefix('#') else {
                 self.report.add(
                     Level::Lost,
@@ -219,6 +227,7 @@ impl<'a> Spec<'a> {
                 );
                 return &NULL;
             };
+            self.followed.insert(target, found);
             value = found;
         }
         &NULL
