@@ -482,7 +482,7 @@ Updating from an API description:
   the folder it made) and only operations with no request yet are added. The
   requests already there are kept as they are, edits included; those whose
   operation gained parameters or body fields, and those whose operation is
-  gone, are listed to review.
+  gone, are listed to review. --dry-run shows all of that without writing.
 
 The report:
   not imported        something the source meant to send has no place in Butter

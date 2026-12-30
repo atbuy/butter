@@ -50,14 +50,15 @@ pub fn import(args: &ImportArgs) -> Outcome {
     };
 
     let written = if args.dry_run {
-        Added::default()
+        preview(&destination, &imported)
     } else {
-        match write(&destination, args, &imported) {
-            Ok(added) => added,
-            Err(message) => {
-                usage_error(&message);
-                return Outcome::Usage;
-            }
+        write(&destination, args, &imported)
+    };
+    let written = match written {
+        Ok(added) => added,
+        Err(message) => {
+            usage_error(&message);
+            return Outcome::Usage;
         }
     };
 
@@ -252,6 +253,18 @@ fn extension(format: FileKind) -> &'static str {
     }
 }
 
+/// What an import into a collection that has the description's requests
+/// would do. For a first import that is nothing beyond the import itself.
+fn preview(destination: &Destination, imported: &Import) -> Result<Added, String> {
+    let Destination::Existing { collection, dir } = destination else {
+        return Ok(Added::default());
+    };
+    collection
+        .preview_update(dir, imported)
+        .map(Option::unwrap_or_default)
+        .map_err(|e| format!("can't tell what the import would do: {e}"))
+}
+
 fn write(destination: &Destination, args: &ImportArgs, imported: &Import) -> Result<Added, String> {
     let (collection, dir, settings) = match destination {
         Destination::Existing { collection, dir } => (
@@ -340,11 +353,20 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import,
             let _ = write!(there, ", {} to review", synced.review);
         }
         println!(
-            "Updated {TITLE}{}{TITLE:#} from {} {}: {BOLD}{new}{BOLD:#}; {there}",
+            "{} {TITLE}{}{TITLE:#} from {} {}: {BOLD}{new}{BOLD:#}; {there}",
+            if args.dry_run {
+                "Would update"
+            } else {
+                "Updated"
+            },
             where_to(args, destination),
             imported.source.article(),
             imported.source,
         );
+        print_path(destination);
+        if args.dry_run {
+            print_contents(&synced.new, &synced.environments);
+        }
         print_left_out(added);
         print_notes(report_of(imported, added));
         return;
@@ -361,14 +383,14 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import,
         imported.source,
         where_to(args, destination)
     );
+    print_path(destination);
     if args.dry_run {
-        print_tree(&imported.items, 1);
-        for environment in &imported.environments {
-            println!(
-                "  {BOLD}{}{BOLD:#} {DIM}environment{DIM:#}",
-                environment.name
-            );
-        }
+        let environments: Vec<String> = imported
+            .environments
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        print_contents(&imported.items, &environments);
     }
     for (environment, name) in added
         .environments
@@ -386,6 +408,23 @@ fn print_pretty(args: &ImportArgs, destination: &Destination, imported: &Import,
     }
     print_left_out(added);
     print_notes(&imported.report);
+}
+
+/// Where a collection that was there is: its name alone doesn't say.
+fn print_path(destination: &Destination) {
+    if let Destination::Existing { collection, .. } = destination {
+        let root = &collection.root;
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        println!("{DIM}Collection: {}{DIM:#}", root.display());
+    }
+}
+
+/// What a dry run would add.
+fn print_contents(items: &[Item], environments: &[String]) {
+    print_tree(items, 1);
+    for name in environments {
+        println!("  {BOLD}{name}{BOLD:#} {DIM}environment{DIM:#}");
+    }
 }
 
 fn print_left_out(added: &Added) {
@@ -446,6 +485,25 @@ fn print_tree(items: &[Item], depth: usize) {
             }
         }
     }
+}
+
+/// The requests of `items` as the report's notes name them:
+/// `folder / name`.
+fn places(items: &[Item], parent: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+        let name = item.name();
+        let at = if parent.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{parent} / {name}")
+        };
+        match item {
+            Item::Folder { items, .. } => out.extend(places(items, &at)),
+            Item::Request(..) => out.push(at),
+        }
+    }
+    out
 }
 
 fn write_note(out: &mut String, note: &Note, label: &str, width: usize) {
@@ -574,6 +632,8 @@ fn print_json(
             .collect::<Vec<_>>(),
         "update": added.sync.as_ref().map(|s| json!({
             "added": s.added,
+            "new_requests": places(&s.new, ""),
+            "new_environments": s.environments,
             "unchanged": s.unchanged,
             "review": s.review,
             "examples": s.examples,

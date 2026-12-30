@@ -40,6 +40,10 @@ pub struct Added {
 pub struct Synced {
     /// Requests added for new operations.
     pub added: usize,
+    /// Those requests, in the folders they went to.
+    pub new: Vec<Item>,
+    /// The environments added, by the names the description gives them.
+    pub environments: Vec<String>,
     /// Requests already there that match their operation.
     pub unchanged: usize,
     /// Examples added to requests already there, for responses they had no
@@ -66,16 +70,19 @@ impl Synced {
         let added = [
             count(self.added, "request"),
             count(self.examples, "example"),
+            count(self.environments.len(), "environment"),
         ];
         let added: Vec<String> = added.into_iter().flatten().collect();
+        let list = match added.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => added.concat(),
+        };
         let described = count(self.described, "request");
         match (added.is_empty(), described) {
             (true, None) => "nothing new".to_owned(),
             (true, Some(to)) => format!("descriptions added to {to}"),
-            (false, None) => format!("{} added", added.join(" and ")),
-            (false, Some(to)) => {
-                format!("{} added, and descriptions to {to}", added.join(" and "))
-            }
+            (false, None) => format!("{list} added"),
+            (false, Some(to)) => format!("{list} added, and descriptions to {to}"),
         }
     }
 }
@@ -114,7 +121,7 @@ impl Collection {
     ) -> Result<Added, EditError> {
         if settings == ImportSettings::Folder
             && matches!(import.source, Source::OpenApi { .. })
-            && let Some(added) = self.sync_import(dir, import, store)?
+            && let Some(added) = self.sync_import(dir, import, Some(store))?
         {
             return Ok(added);
         }
@@ -171,6 +178,20 @@ impl Collection {
             }
         }
         Ok(added)
+    }
+
+    /// What [`Collection::add_import`] would do in `dir` as an update,
+    /// without writing anything: [`Added::sync`] says it, and nothing is
+    /// listed as made. `None` when it wouldn't be an update.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the update can't be worked out.
+    pub fn preview_update(&self, dir: &Path, import: &Import) -> Result<Option<Added>, EditError> {
+        if !matches!(import.source, Source::OpenApi { .. }) {
+            return Ok(None);
+        }
+        self.sync_import(dir, import, None)
     }
 
     /// The examples of `items` that the collection's files can't hold.

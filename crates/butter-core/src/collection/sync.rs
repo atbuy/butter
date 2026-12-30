@@ -36,11 +36,14 @@ impl Collection {
     /// Imports `import` into `dir` as an update of what an earlier import
     /// of the same description made there. `None` when nothing in `dir`
     /// matches its operations: it is a first import.
+    ///
+    /// Without a `store` for secret values nothing is written: it only says
+    /// what would be done.
     pub(super) fn sync_import(
         &self,
         dir: &Path,
         import: &Import,
-        store: &dyn SecretStore,
+        store: Option<&dyn SecretStore>,
     ) -> Result<Option<Added>, EditError> {
         let incoming = incoming(&import.items);
         let Some(root) = self.sync_root(dir, &incoming) else {
@@ -96,7 +99,10 @@ impl Collection {
             home: Some(dir.to_path_buf()),
             ..Added::default()
         };
-        added.paths = self.add_planned(plan)?;
+        if store.is_some() {
+            added.paths = self.add_planned(plan)?;
+        }
+        let mut environments = Vec::new();
         for environment in &import.environments {
             let taken = self
                 .environments
@@ -113,15 +119,21 @@ impl Collection {
                 );
                 continue;
             }
-            let (name, unstored) = self.add_environment(environment, store)?;
-            added.environments.push(name);
-            added.unstored.extend(unstored);
+            environments.push(environment.name.clone());
+            if let Some(store) = store {
+                let (name, unstored) = self.add_environment(environment, store)?;
+                added.environments.push(name);
+                added.unstored.extend(unstored);
+            }
         }
         added.examples_left_out.extend(self.misfits(&import.items));
-        let described = self.add_descriptions(&incoming, &existing, &mut report);
-        let examples = self.add_new_examples(&import.items, &existing, &mut report);
+        let described = self.add_descriptions(&incoming, &existing, store.is_some(), &mut report);
+        let examples =
+            self.add_new_examples(&import.items, &existing, store.is_some(), &mut report);
         added.sync = Some(Synced {
             added: added_places.len(),
+            new: only(&import.items, &|r| !existing.contains_key(&key(r))),
+            environments,
             examples,
             described,
             unchanged,
@@ -171,11 +183,13 @@ impl Collection {
     }
 
     /// Fills in what requests already there don't say about their
-    /// parameters, and their docs when empty. What they say stays.
+    /// parameters, and their docs when empty. What they say stays. Only
+    /// counts them unless `write` is set.
     fn add_descriptions(
         &self,
         incoming: &[(Option<&str>, &Request)],
         existing: &HashMap<String, Existing<'_>>,
+        write: bool,
         report: &mut Report,
     ) -> usize {
         let mut count = 0;
@@ -189,7 +203,7 @@ impl Collection {
             let save = || {
                 let mut file = RequestFile::open(self.root.join(current.path))?;
                 file.set_request(&described);
-                file.save()
+                if write { file.save() } else { Ok(()) }
             };
             match save() {
                 Ok(()) => count += 1,
@@ -204,18 +218,20 @@ impl Collection {
     }
 
     /// Gives requests already there the examples of responses they have no
-    /// example of. Those they have stay as they are.
+    /// example of. Those they have stay as they are. Only counts the new
+    /// ones unless `write` is set.
     fn add_new_examples(
         &self,
         items: &[Item],
         existing: &HashMap<String, Existing<'_>>,
+        write: bool,
         report: &mut Report,
     ) -> usize {
         let mut count = 0;
         for item in items {
             let (request, examples) = match item {
                 Item::Folder { items, .. } => {
-                    count += self.add_new_examples(items, existing, report);
+                    count += self.add_new_examples(items, existing, write, report);
                     continue;
                 }
                 Item::Request(request, examples) => (request, examples),
@@ -236,7 +252,7 @@ impl Collection {
                     file.insert_example(have.len() + added, example)?;
                     added += 1;
                 }
-                if added > 0 {
+                if write && added > 0 {
                     file.save()?;
                 }
                 Ok::<_, FileError>(added)
@@ -357,6 +373,26 @@ impl Collection {
         }
         (plan, places)
     }
+}
+
+/// The requests of `items` that `wanted` picks, in their folders.
+fn only(items: &[Item], wanted: &dyn Fn(&Request) -> bool) -> Vec<Item> {
+    let pick = |item: &Item| match item {
+        Item::Request(request, _) => wanted(request).then(|| item.clone()),
+        Item::Folder {
+            name,
+            defaults,
+            items,
+        } => {
+            let items = only(items, wanted);
+            (!items.is_empty()).then(|| Item::Folder {
+                name: name.clone(),
+                defaults: defaults.clone(),
+                items,
+            })
+        }
+    };
+    items.iter().filter_map(pick).collect()
 }
 
 fn key(request: &Request) -> String {

@@ -136,6 +136,82 @@ fn import_reads_standard_input_into_a_named_collection() {
 }
 
 #[test]
+fn a_dry_run_into_a_collection_shows_the_update() {
+    let (dir, elsewhere) = imported();
+    let root = dir.path().canonicalize().unwrap().join("shop");
+    let before = contents(&root);
+    let newer = fs::read_to_string(fixture("openapi-3.1.yaml"))
+        .unwrap()
+        .replace("  /reports:\n", "  /refunds:\n")
+        .replace("description: Staging", "description: Testing");
+    let import = |more: &[&str]| {
+        let args = ["import", "-", "--into", "@shop-api", "--color", "never"];
+        let out = butter_from(
+            dir.path(),
+            &elsewhere,
+            &[&args[..], more].concat(),
+            Some(&newer),
+        );
+        (out.status.code(), text(&out.stdout))
+    };
+
+    let (dry_code, dry) = import(&["--dry-run"]);
+    let news = "1 request and 1 environment added; 7 requests already there";
+    let head = format!(
+        "“Shop API” from an OpenAPI 3.1 description: {news}\nCollection: {}\n",
+        root.display()
+    );
+    let tree =
+        "  orders/\n    POST    Import a report  {{baseUrl}}/refunds\n  Testing environment\n";
+    assert!(
+        dry.starts_with(&format!("Would update {head}{tree}")),
+        "{dry}"
+    );
+    assert!(dry.contains("no longer has this operation"), "{dry}");
+    assert_eq!(contents(&root), before);
+
+    let (_, json) = import(&["--dry-run", "--output", "json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["dry_run"], true);
+    assert_eq!(json["written"], serde_json::json!([]));
+    assert_eq!(json["environments_written"], serde_json::json!([]));
+    assert_eq!(json["update"]["added"], 1);
+    assert_eq!(
+        json["update"]["new_requests"],
+        serde_json::json!(["orders / Import a report"])
+    );
+    assert_eq!(
+        json["update"]["new_environments"],
+        serde_json::json!(["Testing"])
+    );
+    assert_eq!(contents(&root), before);
+
+    // The import then says the same, less the list.
+    let (code, done) = import(&[]);
+    assert!(done.starts_with(&format!("Updated {head}")), "{done}");
+    assert_eq!(
+        done,
+        dry.replace("Would update", "Updated").replace(tree, "")
+    );
+    assert_eq!(code, dry_code);
+    assert_ne!(contents(&root), before);
+}
+
+#[test]
+fn an_import_into_a_collection_says_where_that_is() {
+    let (dir, elsewhere) = imported();
+    let path = dir.path().canonicalize().unwrap().join("shop");
+    let line = format!("\nCollection: {}\n", path.display());
+    for more in [&["--dry-run"][..], &[]] {
+        let args = ["import", "-", "--into", "@shop-api", "--color", "never"];
+        let curl = Some("curl https://x.test/users");
+        let out = butter_from(dir.path(), &elsewhere, &[&args[..], more].concat(), curl);
+        let stdout = text(&out.stdout);
+        assert!(stdout.contains(&line), "{stdout}");
+    }
+}
+
+#[test]
 fn an_unknown_name_makes_nothing() {
     let (dir, _) = imported();
     let before = contents(dir.path());

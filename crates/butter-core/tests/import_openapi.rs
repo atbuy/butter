@@ -1,6 +1,7 @@
 //! Importing OpenAPI 3.0 and 3.1 and Swagger 2.0 descriptions, and
 //! importing a newer version into the collection made from one.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,8 +10,8 @@ use std::time::Duration;
 use butter_core::collection::{Collection, Format, ImportSettings, Node};
 use butter_core::import::{self, Import, ImportError, Item, Level, Options, Source};
 use butter_core::model::{
-    About, ApiKeyPlacement, Auth, Body, Environment, FormPart, KeyValue, Method, PartValue,
-    Request, Variable,
+    About, ApiKeyPlacement, Auth, Body, ContentKind, Environment, Example, ExampleRequest,
+    ExampleResponse, FormPart, KeyValue, Method, PartValue, Request, Variable,
 };
 use butter_core::secrets::MemoryStore;
 
@@ -593,6 +594,107 @@ fn a_newer_version_into_the_folder_of_a_first_import() {
         })
         .collect();
     assert_eq!(top, ["Shop API"]);
+}
+
+/// Every file under `root`, with what is in it.
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            let text = fs::read(&path).unwrap();
+            found.insert(path, text);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_preview_says_what_the_update_then_does() {
+    for format in [Format::Butter, Format::Bru, Format::OpenCollection] {
+        let dir = tempfile::tempdir().unwrap();
+        // Without descriptions, for the update to add them.
+        let mut first = read("openapi-3.1.yaml");
+        first.environments.pop();
+        let bare = |item: &mut Item| {
+            if let Item::Folder { items, .. } = item {
+                for item in items {
+                    if let Item::Request(request, _) = item {
+                        request.docs = None;
+                    }
+                }
+            }
+        };
+        first.items.iter_mut().for_each(bare);
+        let collection = new_collection(dir.path(), &first, format);
+        let before = files(&collection.root);
+        let mut import = parse(&newer());
+        let Item::Folder { items, .. } = &mut import.items[0] else {
+            panic!("no folder");
+        };
+        let Item::Request(request, examples) = &mut items[0] else {
+            panic!("no request");
+        };
+        for status in [200, 404] {
+            examples.push(Example {
+                name: format!("Answer {status}"),
+                description: None,
+                request: ExampleRequest::of(request),
+                response: ExampleResponse {
+                    status: Some(status),
+                    reason: String::new(),
+                    headers: Vec::new(),
+                    content: ContentKind::Json,
+                    body: "{}".to_owned(),
+                },
+            });
+        }
+
+        let preview = collection
+            .preview_update(Path::new(""), &import)
+            .unwrap()
+            .expect("an update");
+        assert_eq!(files(&collection.root), before, "{format:?}");
+        assert!(preview.paths.is_empty(), "{:?}", preview.paths);
+        assert!(
+            preview.environments.is_empty(),
+            "{:?}",
+            preview.environments
+        );
+
+        let done = collection
+            .add_import(
+                Path::new(""),
+                &import,
+                ImportSettings::Folder,
+                &MemoryStore::new(),
+            )
+            .unwrap();
+        assert_ne!(files(&collection.root), before, "{format:?}");
+        assert_eq!(done.environments, ["Staging"]);
+        assert_eq!(preview.examples_left_out, done.examples_left_out);
+        let (preview, done) = (preview.sync.unwrap(), done.sync.unwrap());
+        assert_eq!(format!("{preview:?}"), format!("{done:?}"), "{format:?}");
+        assert_eq!(done.environments, ["Staging"]);
+        let [Item::Folder { name, items, .. }] = &done.new[..] else {
+            panic!("{:?}", done.new);
+        };
+        assert_eq!((name.as_str(), names(items)), ("users", vec!["List users"]));
+        assert_eq!(
+            done.news(),
+            "1 request, 2 examples and 1 environment added, and descriptions to 3 requests"
+        );
+    }
+}
+
+#[test]
+fn a_first_import_has_no_update_to_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let collection = new_collection(dir.path(), &read("swagger-2.0.json"), Format::Butter);
+    let preview = collection.preview_update(Path::new(""), &read("openapi-3.0.json"));
+    assert!(preview.unwrap().is_none());
 }
 
 #[test]

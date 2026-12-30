@@ -44,6 +44,23 @@ not imported  OpenID Connect auth isn't supported: its settings are kept, but re
 
 Import a newer version of an API description into the same collection to add its new operations and keep your edits.
 
+With `--dry-run` you see first what the update would add, and which of your requests to review:
+
+```sh
+butter import openapi.yaml --into shop-api --dry-run
+```
+
+```output
+Would update “Shop API” from an OpenAPI 3.0 description: 1 request added; 4 requests already there, 1 to review
+Collection: /home/you/code/shop-api
+  Orders/
+    POST    Refund order  {{baseUrl}}/orders/:id/refund
+
+changed   The description now has the query parameter since: the request is kept as it is, for you to review.
+          Orders / List orders
+left out  The environment api.example.com is already there and is kept as it is.
+```
+
 Butter remembers which file an API description was, to [compare responses with it](specification.md).
 
 ### Use a collection's name

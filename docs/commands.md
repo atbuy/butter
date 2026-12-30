@@ -589,7 +589,7 @@ Each file is recognized by what it holds.
 
 ### `import`: updating from an API description
 
-Import a newer version where the first one went (`--into` the collection, or the folder it made) and only operations with no request yet are added. The requests already there are kept as they are, edits included; those whose operation gained parameters or body fields, and those whose operation is gone, are listed to review.
+Import a newer version where the first one went (`--into` the collection, or the folder it made) and only operations with no request yet are added. The requests already there are kept as they are, edits included; those whose operation gained parameters or body fields, and those whose operation is gone, are listed to review. `--dry-run` shows all of that without writing.
 
 ### `import`: the report
 
