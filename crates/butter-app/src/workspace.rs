@@ -60,6 +60,7 @@ use crate::together_view::TogetherView;
 use crate::ui::{self, Inactive as _};
 use crate::version_button::VersionButton;
 use crate::vim_mode;
+use crate::zoom::Zoom;
 
 mod agents;
 mod commands;
@@ -193,6 +194,8 @@ impl Workspace {
             }
         });
         let focus_lost = cx.on_focus_lost(window, Self::restore_focus);
+        window.set_zoom(settings.zoom.factor(), cx);
+        cx.set_global(settings.zoom);
         let mut this = Self {
             screen: Screen::Start,
             settings,
@@ -211,6 +214,7 @@ impl Workspace {
                 vim_mode::observe(cx),
                 // The bar comes and goes with them.
                 cx.observe_global::<crate::agents::State>(|_, cx| cx.notify()),
+                cx.observe_global_in::<Zoom>(window, Self::follow_zoom),
             ],
         };
         let open = open.or_else(|| this.recent.last().map(Path::to_owned));
@@ -1991,6 +1995,26 @@ impl Workspace {
             }))
     }
 
+    /// Gives the window the zoom chosen, and keeps it for the next start.
+    fn follow_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let zoom = crate::zoom::current(cx);
+        window.set_zoom(zoom.factor(), cx);
+        if self.settings.zoom != zoom {
+            self.settings.zoom = zoom;
+            self.save_settings(cx);
+        }
+        cx.notify();
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = self.settings.save() {
+            crate::toast::show(
+                crate::toast::Toast::error_message(format!("Couldn't save the settings: {err}")),
+                cx,
+            );
+        }
+    }
+
     fn on_cycle_appearance(
         &mut self,
         _: &CycleAppearance,
@@ -1999,12 +2023,7 @@ impl Workspace {
     ) {
         self.settings.appearance = self.settings.appearance.next();
         theme::apply(self.settings.appearance, window, cx);
-        if let Err(err) = self.settings.save() {
-            crate::toast::show(
-                crate::toast::Toast::error_message(format!("Couldn't save the settings: {err}")),
-                cx,
-            );
-        }
+        self.save_settings(cx);
         cx.notify();
     }
 
@@ -2263,6 +2282,7 @@ impl Workspace {
                     .child(div().flex_none().w(px(1.0)).h(px(13.0)).bg(theme.border)),
                 None => bar.child(div().flex_1()),
             })
+            .children(crate::zoom::indicator(cx))
             .child(self.version.clone())
     }
 
@@ -2543,6 +2563,8 @@ impl Workspace {
                     .flex_none()
                     .justify_end()
                     .px_2()
+                    .gap(px(6.0))
+                    .children(crate::zoom::indicator(cx))
                     .child(self.version.clone()),
             )
             .into_any_element()

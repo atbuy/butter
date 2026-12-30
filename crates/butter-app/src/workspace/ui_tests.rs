@@ -28,6 +28,7 @@ mod docs;
 mod examples;
 mod palette;
 mod updates;
+mod zoom;
 
 struct Fixture {
     dir: tempfile::TempDir,

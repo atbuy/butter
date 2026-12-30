@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::paths;
+use crate::zoom::Zoom;
 
 /// Light or dark, or whatever the desktop uses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +105,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub tab_mode: TabMode,
     pub motion: Motion,
+    pub zoom: Zoom,
     /// Whether the chosen environment's colour runs along the header.
     pub environment_line: bool,
     /// Vim keys in the code editors.
@@ -131,6 +133,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             tab_mode: TabMode::default(),
             motion: Motion::default(),
+            zoom: Zoom::default(),
             environment_line: true,
             vim_mode: false,
             keep_history: true,
@@ -204,6 +207,13 @@ impl Settings {
         );
         read_key(
             &raw,
+            "zoom",
+            "a whole number from 50 to 200",
+            &mut settings.zoom,
+            &mut problems,
+        );
+        read_key(
+            &raw,
             "environmentLine",
             "true or false",
             &mut settings.environment_line,
@@ -273,6 +283,8 @@ impl Settings {
             "motion".to_owned(),
             serde_json::to_value(self.motion).map_err(io::Error::other)?,
         );
+        self.raw
+            .insert("zoom".to_owned(), Value::from(u16::from(self.zoom)));
         self.raw.insert(
             "environmentLine".to_owned(),
             Value::Bool(self.environment_line),
@@ -345,7 +357,7 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"motion\": \"system\",\n  \"environmentLine\": true,\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true,\n  \"languageServers\": true,\n  \"checkForUpdates\": false\n}\n"
+            "{\n  \"theme\": \"Butter\",\n  \"appearance\": \"dark\",\n  \"tabMode\": \"tabs\",\n  \"motion\": \"system\",\n  \"zoom\": 100,\n  \"environmentLine\": true,\n  \"vimMode\": false,\n  \"keepHistory\": true,\n  \"copyFillsVariables\": true,\n  \"languageServers\": true,\n  \"checkForUpdates\": false\n}\n"
         );
     }
 
@@ -395,6 +407,24 @@ mod tests {
         settings.appearance = Appearance::Dark;
         settings.save().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ \"appearance\": ");
+    }
+
+    #[test]
+    fn the_zoom_is_kept_and_checked() {
+        let (_dir, path) = file(r#"{ "zoom": 125 }"#);
+        let (mut settings, problem) = Settings::load_from(&path);
+        assert!(problem.is_none(), "{problem:?}");
+        assert_eq!(u16::from(settings.zoom), 125);
+        settings.zoom = settings.zoom.larger().unwrap();
+        settings.save().unwrap();
+        assert_eq!(u16::from(Settings::load_from(&path).0.zoom), 150);
+        for bad in ["5", "1000", "\"big\"", "1.5"] {
+            let (_dir, path) = file(&format!(r#"{{ "zoom": {bad} }}"#));
+            let (settings, problem) = Settings::load_from(&path);
+            assert!(settings.zoom.is_default());
+            let message = problem.unwrap().message;
+            assert!(message.contains("from 50 to 200"), "{message}");
+        }
     }
 
     #[test]

@@ -28,6 +28,12 @@ actions!(
         ToggleHistory,
         /// Switch between System, Light and Dark.
         CycleAppearance,
+        /// Make everything in the window larger.
+        ZoomIn,
+        /// Make everything in the window smaller.
+        ZoomOut,
+        /// Give everything in the window its usual size.
+        ResetZoom,
         /// Quit Butter.
         Quit,
         /// Add a request to the selected folder, or next to the selected request.
@@ -229,4 +235,5 @@ pub const COMPARE: &str = "Compare";
 pub fn init(cx: &mut App) {
     crate::keymap::apply(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
+    crate::zoom::init(cx);
 }

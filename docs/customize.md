@@ -6,6 +6,10 @@ Butter comes with four themes, Butter, Slate, Sage and Plum, each in light and d
 
 To add your own, put a JSON file in `~/.config/butter/themes`. It needs only the colors you want to change; the rest come from the Butter theme. The [built-in themes](https://github.com/atbuy/butter/tree/main/crates/butter-app/assets/themes) show every color's name.
 
+## Zoom
+
+`Ctrl++` and `Ctrl+-` make everything in the window larger or smaller, from 50% to 200%, and `Ctrl+Alt+0` goes back to 100%. The zoom is also in Settings, under Appearance, and Butter remembers it. While it isn't 100%, it is shown at the bottom right: click it to go back.
+
 ## Shortcuts
 
 Change any shortcut in Settings by pressing the new keys. These are some of the defaults, and [Shortcuts](shortcuts.md) has them all:

@@ -32,12 +32,13 @@ use crate::actions::{
     ExtendNext, ExtendPrevious, FindInText, FindNext, FindPrevious, FocusSidebar, FocusUrl,
     FolderSettings, FormatBody, GitHistory, GoBack, GoForward, ImportFile, NewCollection,
     NewExample, NewFolder, NewRequest, NextTab, OpenCollection, OpenExampleAsRequest, OpenPalette,
-    OpenSettings, PreviousTab, Quit, RemoveCollection, RenameItem, ReopenClosedTab, RevealItem,
-    RunCollection, RunFolder, SaveAsExample, SaveRequest, SelectAllText, SelectFirst, SelectLast,
-    SelectNext, SelectPrevious, SendRequest, SendSeveral, ShowApiSpec, ShowAuth, ShowBody,
-    ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw, ShowResponseHeaders,
-    ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars, SwitchCollection, ToggleChange,
-    ToggleCopySecrets, ToggleCopyVariables, ToggleFolder, ToggleHistory, ToggleSidebar,
+    OpenSettings, PreviousTab, Quit, RemoveCollection, RenameItem, ReopenClosedTab, ResetZoom,
+    RevealItem, RunCollection, RunFolder, SaveAsExample, SaveRequest, SelectAllText, SelectFirst,
+    SelectLast, SelectNext, SelectPrevious, SendRequest, SendSeveral, ShowApiSpec, ShowAuth,
+    ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw,
+    ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
+    SwitchCollection, ToggleChange, ToggleCopySecrets, ToggleCopyVariables, ToggleFolder,
+    ToggleHistory, ToggleSidebar, ZoomIn, ZoomOut,
 };
 use gpui_component::input::ShowCompletions;
 
@@ -278,6 +279,23 @@ pub const COMMANDS: &[Command] = &[
         Window,
         CycleAppearance,
         []
+    ),
+    command!(
+        "zoomIn",
+        "Zoom in",
+        General,
+        App,
+        ZoomIn,
+        ["ctrl-+", "ctrl-="]
+    ),
+    command!("zoomOut", "Zoom out", General, App, ZoomOut, ["ctrl--"]),
+    command!(
+        "resetZoom",
+        "Reset zoom",
+        General,
+        App,
+        ResetZoom,
+        ["ctrl-alt-0"]
     ),
     command!("quit", "Quit", General, App, Quit, ["ctrl-q"]),
     command!(
@@ -774,7 +792,28 @@ pub fn is_modifier(key: &str) -> bool {
 
 /// How Butter writes a pressed key.
 pub fn key_of(keystroke: &Keystroke) -> String {
+    let mut keystroke = keystroke.clone();
+    if let Some((_, sign)) = KEYPAD.iter().find(|(name, _)| *name == keystroke.key) {
+        (*sign).clone_into(&mut keystroke.key);
+    }
     keystroke.unparse(os())
+}
+
+/// The keypad's keys with a sign, as they arrive, and the sign: a shortcut
+/// with the sign works with both.
+const KEYPAD: [(&str, &str); 4] = [
+    ("add", "+"),
+    ("subtract", "-"),
+    ("multiply", "*"),
+    ("divide", "/"),
+];
+
+/// `key` with the keypad's key in place of its sign, if it has one.
+fn on_keypad(key: &str) -> Option<String> {
+    let mut keystroke = keystroke(key)?;
+    let (name, _) = KEYPAD.iter().find(|(_, sign)| *sign == keystroke.key)?;
+    (*name).clone_into(&mut keystroke.key);
+    Some(keystroke.unparse(os()))
 }
 
 /// The keystroke a key stands for, to draw it.
@@ -980,7 +1019,8 @@ pub fn apply(cx: &mut App) {
             || command.defaults.iter().map(|k| (*k).to_owned()).collect(),
             |k| k.keys(command),
         );
-        for key in list {
+        let keypad: Vec<String> = list.iter().filter_map(|key| on_keypad(key)).collect();
+        for key in list.into_iter().chain(keypad) {
             for context in command.scope.contexts() {
                 let predicate = context
                     .and_then(|c| KeyBindingContextPredicate::parse(c).ok())
@@ -1019,6 +1059,16 @@ mod tests {
             for key in command.defaults {
                 assert_eq!(normalize(key).as_deref(), Ok(*key), "{}", command.id);
             }
+        }
+    }
+
+    #[test]
+    fn the_keypad_has_the_same_shortcuts() {
+        assert_eq!(on_keypad("ctrl-+").as_deref(), Some("ctrl-add"));
+        assert_eq!(on_keypad("ctrl--").as_deref(), Some("ctrl-subtract"));
+        assert_eq!(on_keypad("ctrl-="), None);
+        for (pressed, written) in [("ctrl-add", "ctrl-+"), ("ctrl-subtract", "ctrl--")] {
+            assert_eq!(key_of(&keystroke(pressed).unwrap()), written);
         }
     }
 

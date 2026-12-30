@@ -83,6 +83,7 @@ mod var_scope;
 mod version_button;
 mod vim_mode;
 mod workspace;
+mod zoom;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

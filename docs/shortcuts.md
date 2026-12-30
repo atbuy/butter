@@ -18,29 +18,32 @@ Your own keys are kept in `~/.config/butter/keybindings.json`, which holds only 
 
 ## General
 
-| Keys           | What they do                          | Where                  | Name in the file     |
-|----------------|---------------------------------------|------------------------|----------------------|
-| `Ctrl+P`       | Search requests and commands          | Main window and search | `commandPalette`     |
-| `Ctrl+,`       | Open settings                         | Main window            | `openSettings`       |
-| None           | Check for updates                     | Main window            | `checkForUpdates`    |
-| `Ctrl+O`       | Open collection                       | Main window            | `openCollection`     |
-| `Ctrl+Shift+O` | Switch collection                     | Main window            | `switchCollection`   |
-| `Ctrl+Alt+N`   | New collection                        | Main window            | `newCollection`      |
-| `Ctrl+Alt+I`   | Import                                | Main window            | `import`             |
-| `Ctrl+B`       | Show or hide the sidebar              | Main window            | `toggleSidebar`      |
-| `Ctrl+H`       | Show the history or the requests      | Main window            | `toggleHistory`      |
-| `Ctrl+E`       | Choose environment                    | Main window            | `chooseEnvironment`  |
-| `Ctrl+Shift+E` | Edit environments                     | Main window            | `editEnvironments`   |
-| None           | Export the collection                 | Main window            | `exportCollection`   |
-| None           | Convert the collection                | Main window            | `convertCollection`  |
-| None           | Collection settings                   | Main window            | `collectionSettings` |
-| None           | Remove the collection from Butter     | Main window            | `removeCollection`   |
-| None           | Switch between system, light and dark | Main window            | `cycleAppearance`    |
-| `Ctrl+Q`       | Quit                                  | Everywhere             | `quit`               |
-| `Ctrl+0`       | Go to the requests                    | Main window            | `focusSidebar`       |
-| `Ctrl+Shift+G` | Open the Git panel                    | Main window            | `showGitPanel`       |
-| None           | Open the API spec                     | Main window            | `showApiSpec`        |
-| `Ctrl+Enter`   | Commit                                | Git panel              | `commitChanges`      |
+| Keys                 | What they do                          | Where                  | Name in the file     |
+|----------------------|---------------------------------------|------------------------|----------------------|
+| `Ctrl+P`             | Search requests and commands          | Main window and search | `commandPalette`     |
+| `Ctrl+,`             | Open settings                         | Main window            | `openSettings`       |
+| None                 | Check for updates                     | Main window            | `checkForUpdates`    |
+| `Ctrl+O`             | Open collection                       | Main window            | `openCollection`     |
+| `Ctrl+Shift+O`       | Switch collection                     | Main window            | `switchCollection`   |
+| `Ctrl+Alt+N`         | New collection                        | Main window            | `newCollection`      |
+| `Ctrl+Alt+I`         | Import                                | Main window            | `import`             |
+| `Ctrl+B`             | Show or hide the sidebar              | Main window            | `toggleSidebar`      |
+| `Ctrl+H`             | Show the history or the requests      | Main window            | `toggleHistory`      |
+| `Ctrl+E`             | Choose environment                    | Main window            | `chooseEnvironment`  |
+| `Ctrl+Shift+E`       | Edit environments                     | Main window            | `editEnvironments`   |
+| None                 | Export the collection                 | Main window            | `exportCollection`   |
+| None                 | Convert the collection                | Main window            | `convertCollection`  |
+| None                 | Collection settings                   | Main window            | `collectionSettings` |
+| None                 | Remove the collection from Butter     | Main window            | `removeCollection`   |
+| None                 | Switch between system, light and dark | Main window            | `cycleAppearance`    |
+| `Ctrl++` or `Ctrl+=` | Zoom in                               | Everywhere             | `zoomIn`             |
+| `Ctrl+-`             | Zoom out                              | Everywhere             | `zoomOut`            |
+| `Ctrl+Alt+0`         | Reset zoom                            | Everywhere             | `resetZoom`          |
+| `Ctrl+Q`             | Quit                                  | Everywhere             | `quit`               |
+| `Ctrl+0`             | Go to the requests                    | Main window            | `focusSidebar`       |
+| `Ctrl+Shift+G`       | Open the Git panel                    | Main window            | `showGitPanel`       |
+| None                 | Open the API spec                     | Main window            | `showApiSpec`        |
+| `Ctrl+Enter`         | Commit                                | Git panel              | `commitChanges`      |
 
 ## Requests
 

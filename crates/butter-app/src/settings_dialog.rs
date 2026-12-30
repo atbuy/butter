@@ -23,7 +23,8 @@ use gpui_component::{
 
 use crate::about_page::{AboutPage, AboutPageEvent};
 use crate::actions::{
-    self, CloseDialog, Quit, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+    self, CloseDialog, Quit, ResetZoom, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+    ZoomIn, ZoomOut,
 };
 use crate::agents_page::{AgentsPage, AgentsPageEvent};
 use crate::keymap::{self, COMMANDS, Command, Group, UserKeys};
@@ -589,6 +590,7 @@ impl SettingsDialog {
         v_flex()
             .gap_7()
             .child(field("Mode").child(h_flex().child(self.render_appearance_switch(cx))))
+            .child(field("Zoom").child(Self::render_zoom(cx)))
             .child(field("Motion").child(h_flex().child(self.render_motion_switch(cx))))
             .child(
                 field("Environment").child(
@@ -688,6 +690,50 @@ impl SettingsDialog {
                         ))
                     }),
             )
+    }
+
+    /// The zoom between the buttons that change it.
+    fn render_zoom(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let zoom = crate::zoom::current(cx);
+        h_flex()
+            .gap_1()
+            .child(
+                ui::button("zoom-out")
+                    .icon(IconName::Minus)
+                    .tooltip_with_action("Zoom out", &ZoomOut, None)
+                    .inactive(zoom.smaller().is_none())
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(ZoomOut), cx);
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(52.0))
+                    .text_center()
+                    .text_size(px(13.0))
+                    .child(zoom.label()),
+            )
+            .child(
+                ui::button("zoom-in")
+                    .debug_selector(|| "zoom-in".to_owned())
+                    .icon(IconName::Plus)
+                    .tooltip_with_action("Zoom in", &ZoomIn, None)
+                    .inactive(zoom.larger().is_none())
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(ZoomIn), cx);
+                    }),
+            )
+            .when(!zoom.is_default(), |d| {
+                d.child(
+                    ui::button("zoom-reset")
+                        .debug_selector(|| "zoom-reset".to_owned())
+                        .ghost()
+                        .label("Reset")
+                        .on_click(|_: &ClickEvent, window, cx| {
+                            window.dispatch_action(Box::new(ResetZoom), cx);
+                        }),
+                )
+            })
     }
 
     /// System, Reduced and Full side by side.

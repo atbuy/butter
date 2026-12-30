@@ -954,3 +954,28 @@ fn api_spec_changes() {
         keep(&mut stage, "done");
     }
 }
+
+/// Renders the window zoomed out and in, a small one zoomed in, and the
+/// setting.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn zoom() {
+    let (_home, root, dir) = prepare();
+    let mut stage = Stage::open(&root, "orders/create-order.butter", Appearance::Dark, 2.0);
+    stage.act(actions::SendRequest);
+    stage.wait(900);
+    let keep = |stage: &mut Stage, what: &str| {
+        let path = dir.join(format!("zoom-{what}.png"));
+        save_small(&stage.picture(), &path);
+        println!("{}", path.display());
+    };
+    stage.keys("ctrl-- ctrl-- ctrl--");
+    keep(&mut stage, "75");
+    stage.keys("ctrl-alt-0 ctrl-+ ctrl-+ ctrl-+");
+    keep(&mut stage, "150");
+    stage.keys("ctrl-+ ctrl-+");
+    keep(&mut stage, "200");
+    stage.keys("ctrl-alt-0 ctrl-+ ctrl-+ ctrl-,");
+    stage.wait(300);
+    keep(&mut stage, "settings");
+}
