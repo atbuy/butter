@@ -31,7 +31,6 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Enter, InputEvent, InputState, Undo};
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use tokio::task::JoinHandle;
@@ -51,6 +50,7 @@ use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsE
 use crate::script_help::ScriptPlace;
 use crate::session::{OpenSecrets, Session, SessionEvent};
 use crate::sidebar::sentence;
+use crate::split::Split;
 use crate::theme;
 use crate::together_view::LastTwo;
 use crate::ui;
@@ -2028,19 +2028,11 @@ impl Render for RequestView {
                     .min_h_0()
                     .border_t_1()
                     .border_color(border)
-                    .child(
-                        h_resizable("request-and-response")
-                            .child(
-                                resizable_panel()
-                                    .size_range(px(320.0)..px(f32::MAX))
-                                    .child(request),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .size_range(px(280.0)..px(f32::MAX))
-                                    .child(self.response.clone()),
-                            ),
-                    ),
+                    .child(Split::new(
+                        "request-and-response",
+                        request,
+                        self.response.clone(),
+                    )),
             )
     }
 }

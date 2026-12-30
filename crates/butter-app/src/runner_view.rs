@@ -29,7 +29,6 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::InputState;
-use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
 use crate::actions::{self, RunCollection};
@@ -40,6 +39,7 @@ use crate::response_panel::{
 };
 use crate::session::{Session, SessionEvent};
 use crate::sidebar::{ROW_HEIGHT, method_label};
+use crate::split::Split;
 use crate::theme;
 use crate::ui::{self, Inactive as _};
 
@@ -1669,6 +1669,10 @@ impl Render for RunnerView {
                 .track_scroll(&self.scroll)
                 .size_full(),
             );
+        let run = v_flex()
+            .size_full()
+            .children(self.render_summary(cx))
+            .child(div().flex_1().min_h_0().child(list));
         v_flex()
             .id("runner-view")
             .key_context(actions::RUNNER)
@@ -1687,22 +1691,7 @@ impl Render for RunnerView {
                     .min_h_0()
                     .border_t_1()
                     .border_color(border)
-                    .child(
-                        h_resizable("run-and-response")
-                            .child(
-                                resizable_panel().size_range(px(320.0)..px(f32::MAX)).child(
-                                    v_flex()
-                                        .size_full()
-                                        .children(self.render_summary(cx))
-                                        .child(div().flex_1().min_h_0().child(list)),
-                                ),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .size_range(px(280.0)..px(f32::MAX))
-                                    .child(self.response.clone()),
-                            ),
-                    ),
+                    .child(Split::new("run-and-response", run, self.response.clone())),
             )
     }
 }

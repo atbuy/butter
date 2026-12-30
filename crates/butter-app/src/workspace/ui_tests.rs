@@ -27,6 +27,7 @@ mod compare;
 mod docs;
 mod examples;
 mod palette;
+mod split;
 mod updates;
 mod zoom;
 

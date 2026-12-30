@@ -73,6 +73,7 @@ mod settings;
 mod settings_dialog;
 mod settings_view;
 mod sidebar;
+mod split;
 mod status_field;
 mod theme;
 mod toast;

@@ -30,6 +30,8 @@ Change any shortcut in Settings by pressing the new keys. These are some of the 
 
 Drag the sidebar's edge to make it wider or narrower, and double-click it to go back to the usual width. Butter remembers the width.
 
+In a narrow window the response goes below the request, and beside it again when there is room. The runner does the same with its list and the response. Drag the line between the two to give one more space.
+
 Settings also has Vim keys for the editors, and lets you choose between tabs, a preview tab or no tabs. The About page has Butter's version and [updates](install.md#update).
 
 ## History
