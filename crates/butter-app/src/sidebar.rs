@@ -1299,8 +1299,7 @@ impl Sidebar {
             old: old.to_owned(),
             new: new.to_owned(),
         });
-        let remap =
-            |p: &Path| -> Option<PathBuf> { p.strip_prefix(old).ok().map(|rest| new.join(rest)) };
+        let remap = |p: &Path| crate::paths::moved(p, old, new);
         self.expanded = self
             .expanded
             .iter()

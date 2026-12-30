@@ -781,16 +781,18 @@ fn a_refused_certificate_can_be_trusted_and_the_request_sent_again(cx: &mut Test
     );
 }
 
-/// Runs the app until `done`, for at most two seconds; work off the UI
-/// thread, such as reading files, takes real time.
+/// Runs the app until `done`, and fails when that takes too long; work off
+/// the UI thread, such as reading files, takes real time.
+#[track_caller]
 fn wait_until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
-    for _ in 0..200 {
+    for _ in 0..1500 {
         cx.run_until_parked();
         if done(cx) {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    panic!("not reached after 15 seconds");
 }
 
 /// A TLS server for `localhost` that wants a client certificate issued by
@@ -1320,7 +1322,6 @@ fn requests_go_through_the_collections_proxy(cx: &mut TestAppContext) {
         .port();
     set_proxy(format!("http://127.0.0.1:{closed}"), cx);
     cx.simulate_keystrokes("ctrl-enter");
-    wait_until(cx, |cx| cx.read_entity(&view, |v, _| v.is_sending()));
     wait_for_response(&view, cx);
     let buttons = labels(&a11y_tree(cx), "Button");
     assert!(

@@ -290,6 +290,17 @@ fn renaming_shows_the_list_when_it_is_hidden(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         shown(&w, cx).is_some_and(|v| v.read_with(cx, |v, _| v.name() == "Alive"))
     });
+    // That isn't an edit, let alone one that was also made elsewhere.
+    let view = shown(&w, cx).unwrap();
+    view.read_with(cx, |v, _| assert!(!v.is_dirty() && !v.has_conflict()));
+    // What is edited next is saved to the new file.
+    view.update(cx, |view, cx| {
+        view.set_method(butter_core::model::Method::Delete, cx);
+        view.save(cx).detach();
+    });
+    wait_until(cx, |cx| !view.read_with(cx, |v, _| v.is_dirty()));
+    let text = fs::read_to_string(f.root.join("alive.butter")).unwrap();
+    assert!(text.contains("DELETE"), "{text}");
 }
 
 #[gpui::test]

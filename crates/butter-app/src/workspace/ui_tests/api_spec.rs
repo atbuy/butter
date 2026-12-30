@@ -1015,7 +1015,8 @@ fn nothing_is_written_when_it_isnt_what_was_reviewed(cx: &mut TestAppContext) {
     assert_eq!(fs::read_to_string(&list).unwrap(), text);
     let said = toasts(cx);
     assert!(!said.iter().any(|t| t.starts_with("Added")), "{said:?}");
-    // The edit is seen now, and stays by default.
+    // Once its file is read again the edit is seen, and stays by default.
+    w.update_in(cx, Workspace::reload);
     wait_until(cx, |cx| {
         changes(&view, cx).contains(&"+ GET /parcels limit=yours sort=yours".to_owned())
     });

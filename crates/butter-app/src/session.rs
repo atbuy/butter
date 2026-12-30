@@ -660,8 +660,8 @@ impl Session {
     /// The folder `old` is at `new` now, and its API spec with it.
     pub fn specs_moved(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
         for place in self.specs.iter_mut().flatten() {
-            if let Ok(rest) = place.dir.strip_prefix(old) {
-                place.dir = new.join(rest);
+            if let Some(dir) = crate::paths::moved(&place.dir, old, new) {
+                place.dir = dir;
                 cx.notify();
             }
         }

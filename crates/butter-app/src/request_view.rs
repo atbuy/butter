@@ -1169,9 +1169,9 @@ impl RequestView {
         self.missing = false;
         // A rename in the sidebar changes the name on disk; it is not an edit.
         self.draft.name.clone_from(&request.name);
+        self.saved.name.clone_from(&request.name);
         let request = with_url_query(request.clone());
         if same_content(&request, &self.saved) {
-            self.saved.name.clone_from(&request.name);
             cx.notify();
             return;
         }

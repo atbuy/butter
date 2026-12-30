@@ -325,12 +325,8 @@ impl TogetherView {
     /// A request or folder was renamed or moved.
     pub fn moved(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
         for row in &mut self.rows {
-            if let Ok(rest) = row.path.strip_prefix(old) {
-                row.path = if rest.as_os_str().is_empty() {
-                    new.to_owned()
-                } else {
-                    new.join(rest)
-                };
+            if let Some(path) = crate::paths::moved(&row.path, old, new) {
+                row.path = path;
             }
         }
         if let Some((left, right)) = self.pair() {

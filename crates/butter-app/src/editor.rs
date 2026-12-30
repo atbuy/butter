@@ -1806,7 +1806,7 @@ impl Editor {
 
     /// A request or folder was renamed or moved in the tree.
     pub fn moved(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
-        let remap = |p: &Path| p.strip_prefix(old).ok().map(|rest| new.join(rest));
+        let remap = |p: &Path| crate::paths::moved(p, old, new);
         self.session
             .update(cx, |session, cx| session.specs_moved(old, new, cx));
         for tab in &self.tabs {

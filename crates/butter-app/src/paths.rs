@@ -11,6 +11,18 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+/// Where `path` is after what was at `old`, itself or a folder around it,
+/// moved to `new`; `None` when it wasn't in there.
+pub fn moved(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(old).ok()?;
+    // Joining nothing would leave a `/` at the end, which no file opens with.
+    Some(if rest.as_os_str().is_empty() {
+        new.to_owned()
+    } else {
+        new.join(rest)
+    })
+}
+
 /// Butter's settings folder.
 pub fn config_dir() -> Option<PathBuf> {
     base_dir("XDG_CONFIG_HOME", ".config")
