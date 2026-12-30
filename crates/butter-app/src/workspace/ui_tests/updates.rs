@@ -35,6 +35,8 @@ struct Releases {
     server: TestServer,
     /// Whether downloads never finish.
     hang: Arc<Mutex<bool>>,
+    /// The version released last.
+    latest: Arc<Mutex<&'static str>>,
     place: PathBuf,
     keys: String,
 }
@@ -69,6 +71,8 @@ impl Releases {
         );
         let hang = Arc::new(Mutex::new(false));
         let (hanging, files) = (Arc::clone(&hang), dir.join("files"));
+        let latest = Arc::new(Mutex::new("0.3.0"));
+        let released = Arc::clone(&latest);
         let server = serve(move |head| {
             let path = head.split(' ').nth(1).unwrap();
             if path == "/releases/latest" {
@@ -80,9 +84,10 @@ impl Releases {
                             .map(str::to_owned)
                     })
                     .unwrap();
+                let version = *released.lock().unwrap();
                 return Some(
                     format!(
-                        "HTTP/1.1 302 Found\r\nLocation: http://{host}/releases/tag/v0.3.0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        "HTTP/1.1 302 Found\r\nLocation: http://{host}/releases/tag/v{version}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     )
                     .into_bytes(),
                 );
@@ -104,6 +109,7 @@ impl Releases {
         Self {
             server,
             hang,
+            latest,
             place,
             keys: format!("butter {public}"),
         }
@@ -253,10 +259,11 @@ fn a_download_that_was_tampered_with_is_refused(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn butter_looks_when_it_starts_only_if_asked_and_once_a_day(cx: &mut TestAppContext) {
+fn butter_looks_at_every_start_if_asked_to(cx: &mut TestAppContext) {
     let f = fixture(cx);
     cx.executor().allow_parking();
     let releases = Releases::new(&f);
+    *releases.latest.lock().unwrap() = "0.2.1";
     releases.run_as("0.2.1", cx);
     let (_, vcx) = window(None, cx);
     std::thread::sleep(Duration::from_millis(50));
@@ -264,22 +271,11 @@ fn butter_looks_when_it_starts_only_if_asked_and_once_a_day(cx: &mut TestAppCont
     assert_eq!((status(vcx), releases.asked()), (Status::Unknown, 0));
 
     let (_, vcx) = with_check(cx);
-    wait_until(vcx, is_available);
+    wait_until(vcx, |s| *s == Status::Latest);
     assert_eq!(releases.asked(), 1);
 
-    // The next start that day knows it already.
-    cx.update(|cx| updates::pretend("0.2.1", Status::Unknown, cx));
-    let (_, vcx) = with_check(cx);
-    wait_until(vcx, is_available);
-    assert_eq!(releases.asked(), 1);
-
-    // Two days later it looks again.
-    let file = f.dir.path().join("home/.local/state/butter/updates.json");
-    let mut kept: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(kept["latest"], "0.3.0");
-    kept["checkedAt"] = (kept["checkedAt"].as_u64().unwrap() - 2 * 24 * 60 * 60).into();
-    fs::write(&file, kept.to_string()).unwrap();
+    // A version released right after is found by the next start.
+    *releases.latest.lock().unwrap() = "0.3.0";
     cx.update(|cx| updates::pretend("0.2.1", Status::Unknown, cx));
     let (_, vcx) = with_check(cx);
     wait_until(vcx, is_available);

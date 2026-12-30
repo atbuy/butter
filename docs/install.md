@@ -58,7 +58,7 @@ ssh-keygen -Y verify -f allowed_signers -I butter -n butter-v0.3.0 -s SHA256SUMS
 
 The app shows its version in the bottom right corner. Click it, and choose **Check for updates**. If there is a newer version, **Update** installs it, and **Restart Butter** opens it with the same collection, after asking about unsaved requests. Until then you can go on with the version you have.
 
-To have Butter look by itself, turn on **Check for updates when Butter starts** in Settings, under About. It then looks at most once a day, and shows a yellow dot beside the version when there is a newer one. This is off unless you turn it on, and never installs anything.
+To have Butter look by itself, turn on **Check for updates when Butter starts** in Settings, under About. It then looks each time it starts, and shows a yellow dot beside the version when there is a newer one. This is off unless you turn it on, and never installs anything.
 
 In a terminal, `butter update` installs the latest release over the one you have: the app and the command, or only the command if you have no app. `butter upgrade` does the same. Your collections and settings are left alone. To see whether there is a newer release without installing it:
 

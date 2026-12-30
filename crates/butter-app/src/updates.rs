@@ -1,21 +1,16 @@
 //! Whether there is a newer version of Butter, and installing it, as every
-//! view shows it. Butter looks only when it is asked to, or once a day when
-//! it starts and the user turned that on.
+//! view shows it. Butter looks only when it is asked to, or when it starts
+//! and the user turned that on.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
 
 use butter_core::update::{Error, Release, Updater, Version};
 use gpui::{App, Global};
-use serde::{Deserialize, Serialize};
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use crate::{engine, paths};
-
-/// How long a check at the start is good for.
-const DAY: u64 = 24 * 60 * 60;
+use crate::engine;
 
 /// What is known about newer versions.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -103,51 +98,6 @@ impl State {
     }
 }
 
-/// The last check at a start.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Kept {
-    /// In seconds since 1970.
-    checked_at: u64,
-    latest: String,
-}
-
-impl Kept {
-    fn file() -> Option<PathBuf> {
-        paths::state_dir().map(|dir| dir.join("updates.json"))
-    }
-
-    /// The last check, unless it was more than a day ago.
-    fn load() -> Option<Self> {
-        let text = std::fs::read_to_string(Self::file()?).ok()?;
-        let kept: Self = serde_json::from_str(&text).ok()?;
-        now()
-            .checked_sub(kept.checked_at)
-            .is_some_and(|age| age < DAY)
-            .then_some(kept)
-    }
-
-    fn save(file: &Path, latest: &Release) {
-        let kept = Self {
-            checked_at: now(),
-            latest: latest.name.clone(),
-        };
-        let saved = serde_json::to_vec(&kept)
-            .map_err(std::io::Error::other)
-            .and_then(|text| paths::write_atomic(file, &text));
-        if let Err(err) = saved {
-            log::warn!("can't keep when Butter looked for updates: {err}");
-        }
-    }
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs()
-}
-
 /// Gets ready, and when `check` is on looks for a newer version, without a
 /// word if that fails.
 pub fn init(check: bool, cx: &mut App) {
@@ -163,8 +113,7 @@ pub fn init(check: bool, cx: &mut App) {
     if !check || Version::parse(&state.current).is_none() || state.status != Status::Unknown {
         return;
     }
-    let kept = Kept::load().and_then(|kept| Release::named(&kept.latest));
-    look(kept, false, cx);
+    look(false, cx);
 }
 
 /// Looks for a newer version, now.
@@ -178,30 +127,20 @@ pub fn check(cx: &mut App) {
     ) {
         return;
     }
-    look(None, true, cx);
+    look(true, cx);
     set(Status::Checking, cx);
 }
 
-/// Compares this version with the latest release: `known`, or the one
-/// GitHub names.
-fn look(known: Option<Release>, asked: bool, cx: &mut App) {
+/// Compares this version with the latest release. A failure is told when
+/// the user `asked`.
+fn look(asked: bool, cx: &mut App) {
     let state = cx.global_mut::<State>();
     state.generation += 1;
     let generation = state.generation;
     let updater = state.updater();
-    let remembered = known.is_some();
-    let file = Kept::file();
     let work = engine::spawn(async move {
         let updater = blocking(updater).await??;
-        let latest = if let Some(known) = known {
-            known
-        } else {
-            let latest = updater.latest().await?;
-            if let Some(file) = file {
-                Kept::save(&file, &latest);
-            }
-            latest
-        };
+        let latest = updater.latest().await?;
         blocking(move || compare(&updater, latest)).await
     });
     cx.spawn(async move |cx| {
@@ -211,8 +150,6 @@ fn look(known: Option<Release>, asked: bool, cx: &mut App) {
                 return;
             }
             match result {
-                // There may be a newer one since.
-                Ok(Status::Latest | Status::Newer(_)) if remembered => {}
                 Ok(status) => set(status, cx),
                 Err(err) if asked => set(Status::NoResponse(err.to_string()), cx),
                 Err(err) => log::info!("can't look for updates: {err}"),
