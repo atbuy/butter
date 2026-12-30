@@ -1,6 +1,6 @@
-// What every page of the docs does: colours code, copies it, follows the
-// reader's place in the page, and switches between light and dark. Pages are
-// complete without it.
+// What every page of the docs does: colours code, copies it, draws keys,
+// follows the reader's place in the page, and switches between light and dark.
+// Pages are complete without it.
 
 (() => {
   const root = document.documentElement;
@@ -46,6 +46,8 @@
 
   const current = all('a', pages).find(link => link.pathname === location.pathname);
   current?.setAttribute('aria-current', 'page');
+
+  if (content) Keys.draw(content);
 
   // A comment such as `<!-- demo: request -->` turns what follows it into
   // something to try: the next element, or all of them up to `<!-- end demo -->`.

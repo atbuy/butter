@@ -25,6 +25,7 @@ additional-js = [
   "theme/icons.js",
   "theme/code.js",
   "theme/parts.js",
+  "theme/keys.js",
   "demos/toml.js",
   "demos/request-file.js",
   "demos/assertions.js",

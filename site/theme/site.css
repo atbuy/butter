@@ -24,6 +24,7 @@
   --code-function: light-dark(#2d68a6, #5b9bd5);
   --code-variable: light-dark(#17777a, #4fb6b0);
   --code-comment: light-dark(#6a6660, #8c8881);
+  --cap: light-dark(#cfcabf, #45424d);
   --mono: "JetBrains Mono", ui-monospace, monospace;
   --top: 4rem;
   --pat: light-dark(#fbe7a6, #f5c84c);
@@ -63,6 +64,14 @@ code, kbd { font-family: var(--mono); font-size: 0.875em; }
 /* `--env` keeps its two dashes. */
 code, kbd, pre, input, textarea { font-variant-ligatures: none !important; } /* `font` would reset it. */
 :not(pre) > code { padding: 0.12em 0.35em; border-radius: 4px; background: var(--raised); overflow-wrap: anywhere; }
+
+/* The keys of a shortcut, each a cap. The + between them has no size, so it is
+   still copied and found. */
+.keys { font-family: inherit; font-size: 1em; white-space: nowrap; }
+.keys kbd { display: inline-block; min-width: 1.75em; padding: 0 0.45em; border: 1px solid var(--cap); border-bottom-width: 3px; border-radius: 6px; background: var(--panel); color: var(--text); font: 500 0.8125em/1.6 Inter, system-ui, sans-serif; text-align: center; }
+.keys span { font-size: 0; }
+.unbroken { white-space: nowrap; }
+.keys span + kbd { margin-left: 0.25em; }
 
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 1rem; top: 0.75rem; z-index: 9; padding: 0.5rem 0.875rem; background: var(--panel); }

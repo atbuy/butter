@@ -36,7 +36,7 @@ else {
         return { block, heading: elements.includes(heading) && heading.matches('h2, h3, h4') ? heading : null, rows: [...table.tBodies[0].rows] };
       });
       const rows = groups.flatMap(group => group.rows);
-      const keysOf = row => [...row.cells[0].querySelectorAll('code, kbd')].map(key => Shortcuts.normal(key.textContent));
+      const keysOf = row => [...row.cells[0].querySelectorAll('code, .keys')].map(key => Shortcuts.normal(key.textContent));
 
       host.classList.add('shortcuts-demo');
       host.innerHTML = `
