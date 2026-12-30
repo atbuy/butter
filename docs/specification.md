@@ -79,11 +79,15 @@ A field marked `writeOnly`, such as a password, mustn't be in a response. Fields
 
 ### In the app
 
-The app compares every response with the API spec, of a single request and in a run. The differences are under **API spec** in the response's **Tests** tab and count as failed tests. In a JSON body the values are underlined too: point at one to see what is wrong. When something is missing, the bracket that opens its object is underlined.
+A collection with a specification has an **API spec** row above its requests, and so has a folder with its own. It opens a tab with every operation, what your requests and tests cover of it, and its parameters, body and responses. **Not tested** and **No request** narrow the list to what is left to do. **Add request** adds a missing one the way an import would. The specification is only read here; **Open in editor** opens its file.
+
+When the file isn't there, **Choose file…** points to where it is now, and **Remove link** keeps the requests without a specification.
+
+The app compares every response with the API spec, of a single request and in a run. The differences are under **API spec** in the response's **Tests** tab and count as failed tests. In a JSON body the values are underlined too: point at one to see what is wrong. When something is missing, the bracket that opens its object is underlined. **Show operation** goes to what the specification says about the operation.
 
 A request the spec doesn't have is sent as usual, and so is every request when the file is missing. A run says once that the file can't be read.
 
-To stop comparing, open the collection's settings and turn off **Check responses against the API spec** in **Tests**. The choice is for this collection on your computer. `butter run` and `butter test` compare only with `--check-spec`.
+To stop comparing, turn off **Check responses** in the **API spec** tab. The choice is for this collection on your computer. `butter run` and `butter test` compare only with `--check-spec`.
 
 ## What isn't tested
 

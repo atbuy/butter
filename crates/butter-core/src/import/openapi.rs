@@ -24,6 +24,8 @@ use crate::model::{
     ExampleRequest, ExampleResponse, FormPart, KeyValue, Method, PartValue, Request, Variable,
 };
 
+pub(crate) mod outline;
+
 /// How deep a schema is followed when making an example from it.
 const MAX_DEPTH: usize = 8;
 /// How many `$ref`s in a row are followed before giving up on a loop.
@@ -114,14 +116,7 @@ pub fn operation_key(method: &str, url: &str) -> String {
 }
 
 pub(crate) fn read(root: &Value, source: Source) -> Result<Import, ImportError> {
-    let mut spec = Spec {
-        root,
-        swagger: matches!(source, Source::OpenApi { major: 2, .. }),
-        report: Report::default(),
-        credentials: Vec::new(),
-        answering: false,
-        fields: Vec::new(),
-    };
+    let mut spec = Spec::new(root, source);
     let info = root.get("info");
     let title = info
         .str("title")
@@ -172,6 +167,17 @@ struct Spec<'a> {
 }
 
 impl<'a> Spec<'a> {
+    fn new(root: &'a Value, source: Source) -> Self {
+        Self {
+            root,
+            swagger: matches!(source, Source::OpenApi { major: 2, .. }),
+            report: Report::default(),
+            credentials: Vec::new(),
+            answering: false,
+            fields: Vec::new(),
+        }
+    }
+
     /// Follows `$ref`s to what they point at. A reference outside the file,
     /// or one that leads nowhere, is noted and reads as null.
     fn resolve(&mut self, mut value: &'a Value, at: &str) -> &'a Value {
@@ -455,16 +461,7 @@ impl<'a> Spec<'a> {
                 if !op.is_object() {
                     continue;
                 }
-                let folder = op
-                    .array("tags")
-                    .first()
-                    .map(|t| t.as_text().trim().to_owned())
-                    .filter(|t| !t.is_empty())
-                    .or_else(|| {
-                        path.split('/')
-                            .find(|s| !s.is_empty() && !s.starts_with('{'))
-                            .map(str::to_owned)
-                    });
+                let folder = folder_of(op, path);
                 let name = op_name(op, method, path);
                 let at = folder
                     .as_deref()
@@ -1572,8 +1569,22 @@ fn variable(name: &str, value: impl Into<String>, secret: bool) -> Variable {
     }
 }
 
+/// The folder of an operation: its first tag, or else the first fixed part
+/// of its path.
+pub(crate) fn folder_of(op: &Value, path: &str) -> Option<String> {
+    op.array("tags")
+        .first()
+        .map(|t| t.as_text().trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            path.split('/')
+                .find(|s| !s.is_empty() && !s.starts_with('{'))
+                .map(str::to_owned)
+        })
+}
+
 /// An operation's name: its summary, its id, or its method and path.
-fn op_name(op: &Value, method: Method, path: &str) -> String {
+pub(crate) fn op_name(op: &Value, method: Method, path: &str) -> String {
     let summary = op.text("summary");
     let summary = summary.trim().trim_end_matches('.');
     if !summary.is_empty() && summary.chars().count() <= 80 && !summary.contains('\n') {

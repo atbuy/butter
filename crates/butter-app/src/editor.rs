@@ -31,6 +31,7 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_f
 
 use crate::agent_view::{AgentView, AgentViewEvent, Shown as ShownAgent};
 use crate::agents_bar::AgentsBar;
+use crate::api_spec_view::{self, ApiSpecEvent, ApiSpecView, Wanted};
 use crate::example_view::{ExampleView, ExampleViewEvent};
 use crate::examples;
 use crate::flight::Target;
@@ -38,6 +39,7 @@ use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
 use crate::git_panel::{self, GitPanel, GitPanelEvent};
 use crate::history_view::{self, HistoryView, HistoryViewEvent};
 use crate::request_view::{RequestView, RequestViewEvent};
+use crate::response_panel::SentTo;
 use crate::runner_view::{self, RunnerEvent, RunnerView};
 use crate::session::Session;
 use crate::settings::TabMode;
@@ -62,6 +64,8 @@ pub enum EditorEvent {
     Notice(String),
     /// The Git panel changed the repository.
     GitChanged,
+    /// The collection's files were changed: read them again.
+    FilesChanged,
     /// Something was chosen on the page of what an agent did or asks.
     Agent(AgentViewEvent),
     /// A response was saved as the example that goes by this path.
@@ -79,6 +83,7 @@ pub enum TabView {
     History(Entity<HistoryView>),
     Git(Entity<GitHistoryView>),
     GitPanel(Entity<GitPanel>),
+    Spec(Entity<ApiSpecView>),
     Runner(Entity<RunnerView>),
     Together(Entity<TogetherView>),
     Example(Entity<ExampleView>),
@@ -95,6 +100,7 @@ impl TabView {
             TabView::History(view) => history_view::tab_path(view.read(cx).id()),
             TabView::Git(view) => git_history::tab_path(view.read(cx).request_path()),
             TabView::GitPanel(_) => PathBuf::from(git_panel::TAB_PATH),
+            TabView::Spec(view) => api_spec_view::tab_path(view.read(cx).dir()),
             TabView::Runner(view) => view.read(cx).path(),
             TabView::Together(view) => view.read(cx).path(),
             TabView::Example(view) => view.read(cx).path(),
@@ -115,6 +121,7 @@ impl TabView {
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => None,
+            TabView::Spec(view) => Some(api_spec_view::tab_path(view.read(cx).dir())),
             TabView::Git(view) => Some(view.read(cx).request_path().to_owned()),
             TabView::Example(view) => Some(view.read(cx).path()),
         }
@@ -127,6 +134,7 @@ impl TabView {
             TabView::History(view) => view.read(cx).name().to_owned(),
             TabView::Git(view) => view.read(cx).name().to_owned(),
             TabView::GitPanel(_) => "Git".to_owned(),
+            TabView::Spec(view) => view.read(cx).name(),
             TabView::Runner(view) => format!("Run · {}", view.read(cx).name()),
             TabView::Together(view) => view.read(cx).name(),
             TabView::Example(view) => view.read(cx).name().to_owned(),
@@ -143,6 +151,7 @@ impl TabView {
             TabView::History(view) => view.focus_handle(cx),
             TabView::Git(view) => view.focus_handle(cx),
             TabView::GitPanel(view) => view.focus_handle(cx),
+            TabView::Spec(view) => view.focus_handle(cx),
             TabView::Runner(view) => view.focus_handle(cx),
             TabView::Together(view) => view.focus_handle(cx),
             TabView::Example(view) => view.focus_handle(cx),
@@ -169,6 +178,7 @@ impl TabView {
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
+            | TabView::Spec(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => String::new(),
@@ -183,6 +193,7 @@ impl TabView {
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
+            | TabView::Spec(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => false,
@@ -207,6 +218,7 @@ impl TabView {
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
+            | TabView::Spec(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => Task::ready(true),
@@ -221,6 +233,7 @@ impl TabView {
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
+            | TabView::Spec(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => {}
@@ -235,6 +248,7 @@ impl TabView {
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
+            | TabView::Spec(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => {}
@@ -255,6 +269,7 @@ impl TabView {
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
+            | TabView::Spec(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => {}
@@ -269,6 +284,7 @@ impl TabView {
             TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
+            | TabView::Spec(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => {}
@@ -282,6 +298,7 @@ impl TabView {
             TabView::History(view) => view.clone().into_any_element(),
             TabView::Git(view) => view.clone().into_any_element(),
             TabView::GitPanel(view) => view.clone().into_any_element(),
+            TabView::Spec(view) => view.clone().into_any_element(),
             TabView::Runner(view) => view.clone().into_any_element(),
             TabView::Together(view) => view.clone().into_any_element(),
             TabView::Example(view) => view.clone().into_any_element(),
@@ -342,9 +359,11 @@ impl Editor {
         }
     }
 
-    /// Closes the tabs of sent requests removed from the history.
+    /// Closes the tabs of sent requests removed from the history, and of
+    /// API specs the collection no longer names.
     fn close_forgotten(&mut self, cx: &mut Context<Self>) {
         let history = self.session.read(cx).history();
+        let specs = self.session.read(cx).specs();
         let forgotten: Vec<_> = self
             .tabs
             .iter()
@@ -357,6 +376,10 @@ impl Editor {
                     .read(cx)
                     .past_id()
                     .is_some_and(|id| !self.session.read(cx).runs().iter().any(|r| r.id == id)),
+                TabView::Spec(view) => {
+                    let dir = view.read(cx).dir();
+                    specs.is_some_and(|specs| !specs.iter().any(|place| place.dir == dir))
+                }
                 _ => false,
             })
             .map(|t| t.view.clone())
@@ -424,6 +447,7 @@ impl Editor {
             | TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
+            | TabView::Spec(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_)
@@ -477,6 +501,7 @@ impl Editor {
             | TabView::History(_)
             | TabView::Git(_)
             | TabView::GitPanel(_)
+            | TabView::Spec(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_)
@@ -507,6 +532,10 @@ impl Editor {
         if let Some(id) = history_view::entry_id(path) {
             return self.session.read(cx).history().iter().any(|s| s.id == id);
         }
+        if let Some(dir) = api_spec_view::dir_of(path) {
+            let specs = self.session.read(cx).specs();
+            return specs.is_some_and(|specs| specs.iter().any(|place| place.dir == dir));
+        }
         if examples::parse(path).is_some() {
             return examples::find(&self.collection, path).is_some();
         }
@@ -532,6 +561,10 @@ impl Editor {
         if let Some(id) = history_view::entry_id(path) {
             let id = id.to_owned();
             self.open_history(&id, window, cx);
+            return;
+        }
+        if let Some(dir) = api_spec_view::dir_of(path) {
+            self.open_spec(dir, None, window, cx);
             return;
         }
         let settings = settings_dir(&self.collection, path);
@@ -1057,6 +1090,9 @@ impl Editor {
                     this.request_send_together(group.clone(), Some(view.clone()), window, cx);
                 }
                 TogetherEvent::GoTo(spot) => this.go_to(spot, window, cx),
+                TogetherEvent::ShowOperation(path, sent) => {
+                    this.show_operation(path, sent, window, cx);
+                }
                 TogetherEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
             });
         let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
@@ -1117,6 +1153,81 @@ impl Editor {
             },
         );
         self.activate(ix, true, cx);
+    }
+
+    /// Shows the API spec named for `dir`, at an operation when one is
+    /// wanted.
+    pub fn open_spec(
+        &mut self,
+        dir: &Path,
+        wanted: Option<Wanted>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ix = if let Some(ix) = self.position(&api_spec_view::tab_path(dir), cx) {
+            ix
+        } else {
+            let collection = Arc::clone(&self.collection);
+            let session = self.session.clone();
+            let dir = dir.to_owned();
+            let view = cx.new(|cx| ApiSpecView::new(collection, session, dir, window, cx));
+            let subscription =
+                cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                    ApiSpecEvent::Open(path) => this.open(path, true, window, cx),
+                    ApiSpecEvent::Changed => cx.emit(EditorEvent::FilesChanged),
+                    ApiSpecEvent::Notice(message) => {
+                        cx.emit(EditorEvent::Notice(message.clone()));
+                    }
+                });
+            let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
+            self.tabs.insert(
+                ix,
+                OpenTab {
+                    view: TabView::Spec(view),
+                    preview: false,
+                    _subscription: subscription,
+                },
+            );
+            ix
+        };
+        self.activate(ix, true, cx);
+        if let Some(TabView::Spec(view)) = self.active_tab().cloned() {
+            if let Some(wanted) = wanted {
+                view.update(cx, |view, cx| view.show(wanted, window, cx));
+            }
+            window.focus(&view.focus_handle(cx), cx);
+        }
+    }
+
+    /// Shows what the API spec of the request at `path` says of the
+    /// operation it was sent to.
+    fn show_operation(
+        &mut self,
+        path: &Path,
+        sent: &SentTo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dir) = self.session.read(cx).spec_for(path).map(|p| p.dir.clone()) else {
+            cx.emit(EditorEvent::Notice(
+                "The collection no longer has an API spec.".to_owned(),
+            ));
+            return;
+        };
+        let wanted = Wanted {
+            path: path.to_owned(),
+            sent: sent.clone(),
+        };
+        self.open_spec(&dir, Some(wanted), window, cx);
+    }
+
+    /// The API spec shown, if one is.
+    #[cfg(test)]
+    pub fn active_spec(&self) -> Option<&Entity<ApiSpecView>> {
+        match self.active_tab()? {
+            TabView::Spec(view) => Some(view),
+            _ => None,
+        }
     }
 
     /// Shows the Git panel next to the active tab, or brings it forward.
@@ -1346,6 +1457,9 @@ impl Editor {
         let subscription =
             cx.subscribe_in(view, window, |this, _, event, window, cx| match event {
                 RunnerEvent::GoTo(spot) => this.go_to(spot, window, cx),
+                RunnerEvent::ShowOperation(path, sent) => {
+                    this.show_operation(path, sent, window, cx);
+                }
                 RunnerEvent::Notice(message) => cx.emit(EditorEvent::Notice(message.clone())),
                 RunnerEvent::RunAgain { start, settings } => {
                     let view = this.open_runner(start, window, cx);
@@ -1417,6 +1531,10 @@ impl Editor {
             self.drop_hidden_clean(cx);
         }
         self.scroll.scroll_to_item(self.active.unwrap_or(0));
+        if let Some(TabView::Spec(view)) = self.active_tab().cloned() {
+            // Its file may have changed out of sight.
+            view.update(cx, ApiSpecView::refresh);
+        }
         cx.emit(EditorEvent::Shown(self.shown_in_tree(cx)));
         cx.notify();
     }
@@ -1618,6 +1736,12 @@ impl Editor {
                     self.collection.find(view.read(cx).request_path()),
                     Some(Node::Request(_))
                 ),
+                TabView::Spec(view) => {
+                    let collection = Arc::clone(&self.collection);
+                    view.update(cx, |view, cx| view.set_collection(collection, cx));
+                    // It closes once the collection no longer names it.
+                    true
+                }
                 TabView::GitPanel(view) => {
                     let collection = Arc::clone(&self.collection);
                     view.update(cx, |view, cx| view.set_collection(&collection, cx));
@@ -1652,6 +1776,8 @@ impl Editor {
     /// A request or folder was renamed or moved in the tree.
     pub fn moved(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
         let remap = |p: &Path| p.strip_prefix(old).ok().map(|rest| new.join(rest));
+        self.session
+            .update(cx, |session, cx| session.specs_moved(old, new, cx));
         for tab in &self.tabs {
             if let TabView::Git(view) = &tab.view
                 && let Some(path) = remap(view.read(cx).request_path())
@@ -1660,6 +1786,11 @@ impl Editor {
             }
             if let TabView::Together(view) = &tab.view {
                 view.update(cx, |view, cx| view.moved(old, new, cx));
+            }
+            if let TabView::Spec(view) = &tab.view
+                && let Some(dir) = remap(view.read(cx).dir())
+            {
+                view.update(cx, |view, _| view.set_dir(dir));
             }
             if let TabView::Runner(view) = &tab.view
                 && view.read(cx).past_id().is_none()
@@ -1740,6 +1871,10 @@ impl Editor {
                 self.compare_last_two(two.as_ref().clone(), window, cx);
             }
             RequestViewEvent::GoTo(spot) => self.go_to(spot, window, cx),
+            RequestViewEvent::ShowOperation(sent) => {
+                let path = view.read(cx).path().to_owned();
+                self.show_operation(&path, sent, window, cx);
+            }
             RequestViewEvent::ShowProxySettings => {
                 self.open_settings(Path::new(""), window, cx);
                 if let Some(settings) = self.active_settings().cloned() {
@@ -1869,6 +2004,7 @@ impl Editor {
             }
             TabView::Git(_) => tab_icon("icons/git-commit-horizontal.svg", colors.text_secondary),
             TabView::GitPanel(_) => tab_icon("icons/git-branch.svg", colors.text_secondary),
+            TabView::Spec(_) => tab_icon("icons/file-code.svg", colors.text_secondary),
             TabView::Runner(_) => tab_icon("icons/play.svg", colors.text_secondary),
             TabView::Together(view) if view.read(cx).is_pair() => {
                 tab_icon("icons/diff.svg", colors.text_secondary)

@@ -642,8 +642,7 @@ fn docs_images_demo() {
     stage.save_frames(&dir.join("demo"));
 }
 
-/// Renders a response that differs from the API spec, its Tests view and
-/// the switch in the collection's settings.
+/// Renders a response that differs from the API spec, and its Tests view.
 #[test]
 #[ignore = "renders PNGs for review; run with --ignored"]
 fn api_spec_check() {
@@ -697,9 +696,48 @@ paths:
         stage.act(actions::ShowTestResults);
         stage.wait(200);
         keep(&mut stage, "tests");
-        let mut stage = Stage::open(&root, "collection.butter", appearance, 2.0);
-        stage.act(actions::ShowTests);
+    }
+}
+
+/// Renders the API spec's tab: its operations, an example, a request that
+/// is missing, and the file gone.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn api_spec_tab() {
+    let (_home, root, dir) = prepare();
+    let spec = root.join("openapi.yaml");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/screenshots/openapi.yaml"),
+        &spec,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("collection.butter"),
+        format!("{}specification = \"openapi.yaml\"\n", FILES[0].1),
+    )
+    .unwrap();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        let keep = |stage: &mut Stage, what: &str| {
+            let path = dir.join(format!("api-spec-tab-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        };
+        stage.act(actions::ShowApiSpec);
+        stage.wait(900);
+        keep(&mut stage, "operations");
+        stage.keys("down");
         stage.wait(300);
-        keep(&mut stage, "settings");
+        keep(&mut stage, "body");
+        stage.keys("end");
+        stage.wait(300);
+        keep(&mut stage, "add");
+        let away = root.join("away.yaml");
+        std::fs::rename(&spec, &away).unwrap();
+        stage.act(actions::CloseTab);
+        stage.act(actions::ShowApiSpec);
+        stage.wait(900);
+        keep(&mut stage, "missing");
+        std::fs::rename(&away, &spec).unwrap();
     }
 }

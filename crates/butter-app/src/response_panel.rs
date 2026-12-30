@@ -124,6 +124,8 @@ pub enum ResponsePanelEvent {
     ShowProxySettings,
     /// Show the script line or assertion a result points to.
     GoTo(Location),
+    /// Show what the API spec says of the operation the response is of.
+    ShowOperation(SentTo),
     /// Compare the response with the one of the send before.
     CompareWithLast,
     /// Keep the response as an example of its request.
@@ -132,11 +134,22 @@ pub enum ResponsePanelEvent {
     FormatChosen(Format),
 }
 
+/// Where a request was sent, to find its operation by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentTo {
+    pub method: String,
+    pub url: String,
+}
+
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 pub struct ResponsePanel {
     state: State,
     /// Whether a refused certificate offers to trust it or skip checks:
     /// only where the request can be sent again.
     certificate_actions: bool,
+    /// Whether the comparison with the API spec leads to it: only where
+    /// something answers [`ResponsePanelEvent::ShowOperation`].
+    leads_to_spec: bool,
     /// Whether there is a send before this one to compare it with.
     has_last: bool,
     view: View,
@@ -157,6 +170,7 @@ impl ResponsePanel {
     pub fn new() -> Self {
         Self {
             certificate_actions: true,
+            leads_to_spec: false,
             state: State::Idle,
             has_last: false,
             view: View::Pretty,
@@ -171,6 +185,12 @@ impl ResponsePanel {
     /// A panel that only shows: a refused certificate offers nothing.
     pub fn read_only(mut self) -> Self {
         self.certificate_actions = false;
+        self
+    }
+
+    /// A panel whose comparison with the API spec leads to it.
+    pub fn leading_to_spec(mut self) -> Self {
+        self.leads_to_spec = true;
         self
     }
 
@@ -1362,7 +1382,13 @@ impl ResponsePanel {
             }
         }
         if !checks.is_empty() {
-            list = list.child(section_title("API spec", cx));
+            list = list.child(
+                h_flex()
+                    .justify_between()
+                    .items_end()
+                    .child(section_title("API spec", cx))
+                    .children(self.render_spec_link(cx)),
+            );
             for (ix, c) in checks.into_iter().enumerate() {
                 let name = check_name(&c);
                 let id = ("spec-check", ix);
@@ -1377,6 +1403,24 @@ impl ResponsePanel {
             .overflow_y_scroll()
             .child(list)
             .into_any_element()
+    }
+
+    fn render_spec_link(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let sent = &self.exchange()?.hops.first()?.request;
+        let to = SentTo {
+            method: sent.method.clone(),
+            url: sent.url.clone(),
+        };
+        self.leads_to_spec.then(|| {
+            ui::button("show-operation")
+                .debug_selector(|| "show-operation".to_owned())
+                .link()
+                .xsmall()
+                .label("Show operation")
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(ResponsePanelEvent::ShowOperation(to.clone()));
+                }))
+        })
     }
 
     fn assertion_row(ix: usize, a: &AssertionResult, cx: &mut Context<Self>) -> AnyElement {

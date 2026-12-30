@@ -38,7 +38,7 @@ use crate::flight::{
     self, Clock, DIVISIONS, Earlier, Flight, Label, State, Target, phase_colors, render_track,
 };
 use crate::history_list::{day_label, local_millis};
-use crate::response_panel::{ResponsePanel, ResponsePanelEvent, status_color};
+use crate::response_panel::{ResponsePanel, ResponsePanelEvent, SentTo, status_color};
 use crate::session::Session;
 use crate::sidebar::method_label;
 use crate::theme;
@@ -69,6 +69,9 @@ pub enum TogetherEvent {
     SendAgain(Group),
     /// Show this script line or assertion.
     GoTo(Spot),
+    /// Show what the API spec says of the operation this request was sent
+    /// to.
+    ShowOperation(PathBuf, SentTo),
     /// Something to tell, such as a link to a script that has gone.
     Notice(String),
 }
@@ -116,7 +119,7 @@ impl TogetherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let response = cx.new(|_| ResponsePanel::new().read_only());
+        let response = cx.new(|_| ResponsePanel::new().read_only().leading_to_spec());
         let compare = cx.new(|cx| CompareView::new(session.clone(), cx));
         let subscriptions = [
             cx.subscribe_in(&response, window, Self::on_response_event),
@@ -446,6 +449,12 @@ impl TogetherView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let ResponsePanelEvent::ShowOperation(sent) = event
+            && let Some(row) = self.rows.get(self.selected)
+        {
+            let path = row.path.clone();
+            cx.emit(TogetherEvent::ShowOperation(path, sent.clone()));
+        }
         if let ResponsePanelEvent::GoTo(location) = event {
             let root = self.session.read(cx).collection().root.clone();
             match butter_core::sending::locate(&root, location) {

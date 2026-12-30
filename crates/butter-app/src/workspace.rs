@@ -31,10 +31,10 @@ use crate::actions::{
     GoBack, GoForward, ImportFile, NewCollection, NewExample, NewFolder, NewRequest, NextTab,
     OpenCollection, OpenExampleAsRequest, OpenSettings, PreviousTab, Quit, RemoveCollection,
     ReopenClosedTab, RunCollection, SaveAsExample, SaveRequest, SendRequest, SendSeveral,
-    ShowAbout, ShowAuth, ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowHistory, ShowParams,
-    ShowPretty, ShowRaw, ShowRequests, ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests,
-    ShowTimeline, ShowVars, SwitchCollection, ToggleCopySecrets, ToggleCopyVariables,
-    ToggleHistory, ToggleSidebar,
+    ShowAbout, ShowApiSpec, ShowAuth, ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowHistory,
+    ShowParams, ShowPretty, ShowRaw, ShowRequests, ShowResponseHeaders, ShowScript,
+    ShowTestResults, ShowTests, ShowTimeline, ShowVars, SwitchCollection, ToggleCopySecrets,
+    ToggleCopyVariables, ToggleHistory, ToggleSidebar,
 };
 use crate::agents_bar::{AgentsBar, AgentsEdge};
 use crate::collection_switcher::{CollectionSwitcher, CollectionSwitcherEvent};
@@ -108,7 +108,7 @@ struct Open {
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
@@ -336,6 +336,7 @@ impl Workspace {
                 let session = cx.new(|cx| {
                     let mut session = Session::new(Arc::clone(&collection), environment);
                     session.set_recording(keep_history);
+                    session.look_for_specs(cx);
                     if let Some(base) = crate::paths::state_dir() {
                         let store = butter_core::history::Store::for_collection(
                             &base.join("history"),
@@ -361,6 +362,14 @@ impl Workspace {
                     cx.subscribe_in(&editor, window, Self::on_editor_event),
                     cx.subscribe(&session, |this, session, event, cx| {
                         this.on_session_event(&session, event, cx);
+                    }),
+                    cx.observe(&session, |this, session, cx| {
+                        if let Screen::Collection(open) = &this.screen
+                            && let Some(specs) = session.read(cx).specs().map(<[_]>::to_vec)
+                        {
+                            open.sidebar
+                                .update(cx, |sidebar, cx| sidebar.set_specs(&specs, cx));
+                        }
                     }),
                     cx.subscribe_in(&history, window, Self::on_history_event),
                     cx.subscribe_in(&agents, window, Self::on_agents_event),
@@ -679,6 +688,28 @@ impl Workspace {
         self.refresh_git(window, cx);
     }
 
+    /// Shows the API spec of the request or folder shown, or else the first
+    /// there is.
+    fn on_show_api_spec(&mut self, _: &ShowApiSpec, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Collection(open) = &self.screen else {
+            return;
+        };
+        let session = open.session.read(cx);
+        let shown = open.editor.read(cx).shown_in_tree(cx).unwrap_or_default();
+        let place = session
+            .spec_for(&shown)
+            .or_else(|| session.specs()?.first())
+            .map(|place| place.dir.clone());
+        if let Some(dir) = place {
+            self.with_editor(cx, |editor, cx| editor.open_spec(&dir, None, window, cx));
+        } else {
+            let toast = crate::toast::Toast::info("This collection has no API spec")
+                .detail("Import an OpenAPI or Swagger file to add one.");
+            crate::toast::show(toast, cx);
+            cx.notify();
+        }
+    }
+
     /// Shows the Git history of the request at `path`, or of the request in
     /// the active tab.
     fn git_history(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -729,6 +760,9 @@ impl Workspace {
                         .update(cx, |s, cx| s.request_moved(path, None, cx));
                 }
                 self.with_editor(cx, |editor, cx| editor.deleted(path, cx));
+            }
+            SidebarEvent::OpenSpec(dir) => {
+                self.with_editor(cx, |editor, cx| editor.open_spec(dir, None, window, cx));
             }
             SidebarEvent::OpenSettings(dir) => {
                 self.with_editor(cx, |editor, cx| editor.open_settings(dir, window, cx));
@@ -891,6 +925,7 @@ impl Workspace {
                 self.reload(window, cx);
             }
             EditorEvent::Agent(event) => self.on_agent_view(event, window, cx),
+            EditorEvent::FilesChanged => self.reload(window, cx),
             EditorEvent::GitChanged => {
                 self.refresh_git(window, cx);
                 if let Screen::Collection(open) = &self.screen {
@@ -2458,33 +2493,41 @@ impl Focusable for Workspace {
     }
 }
 
+impl Workspace {
+    /// What there is without a collection: the start screen, with the
+    /// buttons and the version where a collection has them.
+    fn render_start_page(&self, cx: &Context<Self>) -> AnyElement {
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .justify_end()
+                    .p_2()
+                    .child(self.appearance_button())
+                    .child(Self::settings_button()),
+            )
+            .child(div().flex_1().min_h_0().child(self.render_start(cx)))
+            // Where the status bar has it.
+            .child(
+                h_flex()
+                    .h(px(STATUS_HEIGHT))
+                    .flex_none()
+                    .justify_end()
+                    .px_2()
+                    .child(self.version.clone()),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let content = match &self.screen {
             Screen::Collection(open) => self.render_collection(open, window, cx),
             Screen::Opening { slow: false, .. } => div().into_any_element(),
-            Screen::Start | Screen::Opening { .. } => v_flex()
-                .size_full()
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .justify_end()
-                        .p_2()
-                        .child(self.appearance_button())
-                        .child(Self::settings_button()),
-                )
-                .child(div().flex_1().min_h_0().child(self.render_start(cx)))
-                // Where the status bar has it.
-                .child(
-                    h_flex()
-                        .h(px(STATUS_HEIGHT))
-                        .flex_none()
-                        .justify_end()
-                        .px_2()
-                        .child(self.version.clone()),
-                )
-                .into_any_element(),
+            Screen::Start | Screen::Opening { .. } => self.render_start_page(cx),
         };
         div()
             .key_context(actions::WORKSPACE)
@@ -2530,6 +2573,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowGitPanel, window, cx| {
                 this.git_panel(window, cx);
             }))
+            .on_action(cx.listener(Self::on_show_api_spec))
             .on_action(cx.listener(|this, _: &RunCollection, window, cx| {
                 this.run_collection(window, cx);
             }))

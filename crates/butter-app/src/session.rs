@@ -17,6 +17,7 @@ use butter_core::protect::Protection;
 use butter_core::python;
 use butter_core::secrets::SecretStore;
 use butter_core::sending::{Memory, Report};
+use butter_core::specification;
 use gpui::{AppContext as _, Context, EventEmitter, Task};
 
 use crate::engine::{Job, Outcome, PythonRun, RunJob, Sent};
@@ -28,6 +29,16 @@ pub enum SessionEvent {
     /// An environment was protected, unlocked, locked or stopped being
     /// protected.
     ProtectionChanged,
+}
+
+/// An API spec the collection names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecPlace {
+    /// The folder whose requests it is for, empty for all of them.
+    pub dir: PathBuf,
+    pub file: PathBuf,
+    /// Whether the file is there.
+    pub exists: bool,
 }
 
 /// How long an environment stays unlocked.
@@ -109,6 +120,9 @@ pub struct Session {
     /// The formats chosen for the responses of requests, by their paths.
     /// They last until Butter or the collection is closed.
     response_formats: BTreeMap<PathBuf, Format>,
+    /// The API specs the collection names; `None` until looked for.
+    specs: Option<Vec<SpecPlace>>,
+    looking: Task<()>,
 }
 
 /// Opens a collection's secret store, off the UI thread: the keyring may
@@ -143,6 +157,8 @@ impl Session {
             memory: Memory::new(),
             captured: BTreeMap::new(),
             response_formats: BTreeMap::new(),
+            specs: None,
+            looking: Task::ready(()),
             local,
             local_error,
             history: None,
@@ -564,10 +580,70 @@ impl Session {
         let changed = environment != self.environment;
         self.collection = collection;
         self.environment = environment;
+        // Importing or choosing an API spec may have written to them.
+        if self.local_error.is_none()
+            && let Ok(local) = LocalSettings::load(&self.collection.root)
+        {
+            self.local = local;
+        }
+        self.look_for_specs(cx);
         if changed {
             cx.emit(SessionEvent::EnvironmentChosen);
         }
         cx.notify();
+    }
+
+    // ----- API specs -----
+
+    /// The API specs the collection names, its own first; `None` until they
+    /// were looked for.
+    pub fn specs(&self) -> Option<&[SpecPlace]> {
+        self.specs.as_deref()
+    }
+
+    /// The one for the request or folder at `path`.
+    pub fn spec_for(&self, path: &Path) -> Option<&SpecPlace> {
+        self.specs
+            .iter()
+            .flatten()
+            .filter(|place| path.starts_with(&place.dir))
+            .max_by_key(|place| place.dir.components().count())
+    }
+
+    /// The folder `old` is at `new` now, and its API spec with it.
+    pub fn specs_moved(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+        for place in self.specs.iter_mut().flatten() {
+            if let Ok(rest) = place.dir.strip_prefix(old) {
+                place.dir = new.join(rest);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Finds out which API specs there are, off the UI thread.
+    pub fn look_for_specs(&mut self, cx: &mut Context<Self>) {
+        let collection = Arc::clone(&self.collection);
+        self.looking = cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    specification::files(&collection)
+                        .into_iter()
+                        .map(|(dir, file)| SpecPlace {
+                            exists: file.is_file(),
+                            dir,
+                            file,
+                        })
+                        .collect()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.specs.as_ref() != Some(&found) {
+                    this.specs = Some(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
     }
 
     pub fn captured(&self) -> &BTreeMap<String, String> {

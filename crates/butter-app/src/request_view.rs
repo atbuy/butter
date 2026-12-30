@@ -45,7 +45,7 @@ use crate::engine::{self, Outcome, Sent};
 use crate::example_dialogs::{self, Material};
 use crate::flight::Earlier;
 use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
-use crate::response_panel::{ResponsePanel, ResponsePanelEvent};
+use crate::response_panel::{ResponsePanel, ResponsePanelEvent, SentTo};
 use crate::script_editor::{ScriptEditorEvent, ScriptTexts, ScriptsEditor, TestsEditor};
 use crate::script_help::ScriptPlace;
 use crate::session::{OpenSecrets, Session};
@@ -184,6 +184,8 @@ pub enum RequestViewEvent {
     ExampleSaved(usize),
     /// Show the collection's proxy setting.
     ShowProxySettings,
+    /// Show what the API spec says of the operation it was sent to.
+    ShowOperation(SentTo),
     /// Show a script or assertion of a folder or the collection, such as a
     /// failed test's.
     GoTo(Spot),
@@ -406,7 +408,7 @@ impl RequestView {
         };
         let (scripts, tests) =
             Self::make_script_editors(&request, python, &place, &mut subscriptions, window, cx);
-        let response = cx.new(|_| ResponsePanel::new());
+        let response = cx.new(|_| ResponsePanel::new().leading_to_spec());
         let format = session.read(cx).response_format(&path);
         response.update(cx, |panel, cx| panel.set_format(format, cx));
         subscriptions.push(cx.subscribe_in(&response, window, Self::on_response_event));
@@ -571,6 +573,10 @@ impl RequestView {
             cx.emit(RequestViewEvent::ShowProxySettings);
             return;
         }
+        if let ResponsePanelEvent::ShowOperation(sent) = event {
+            cx.emit(RequestViewEvent::ShowOperation(sent.clone()));
+            return;
+        }
         if let ResponsePanelEvent::FormatChosen(format) = event {
             let (path, format) = (self.path.clone(), *format);
             self.session
@@ -622,6 +628,7 @@ impl RequestView {
             | ResponsePanelEvent::CompareWithLast
             | ResponsePanelEvent::SaveAsExample
             | ResponsePanelEvent::FormatChosen(_)
+            | ResponsePanelEvent::ShowOperation(_)
             | ResponsePanelEvent::GoTo(_) => Ok(()),
         });
         match kept {

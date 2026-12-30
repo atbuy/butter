@@ -36,6 +36,7 @@ fn icon(id: &str) -> &'static str {
         "saveAsExample" | "newExample" => "icons/bookmark.svg",
         "gitHistory" | "commitChanges" => "icons/git-commit-horizontal.svg",
         "showGitPanel" => "icons/git-branch.svg",
+        "showApiSpec" => "icons/file-code.svg",
         "renameItem" => "icons/pencil.svg",
         "deleteItem" => "icons/trash.svg",
         "revealItem" | "openCollection" | "switchCollection" => "icons/folder-open.svg",
@@ -480,6 +481,10 @@ fn offer(
         }
         "chooseEnvironment" => (Area::Collection, !open.collection.environments.is_empty()),
         "showGitPanel" => (Area::Collection, open.git.is_some()),
+        "showApiSpec" => {
+            let specs = open.session.read(cx).specs();
+            (Area::Collection, specs.is_some_and(|s| !s.is_empty()))
+        }
         "toggleSidebar" | "toggleHistory" | "focusSidebar" => (Area::App, true),
         id => {
             if let Some(section) = section(id) {

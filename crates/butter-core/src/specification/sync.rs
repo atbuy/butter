@@ -298,6 +298,23 @@ pub(super) fn set_link(root: &Path, dir: &Path, to: &str) -> Result<(), String> 
     synced.write(&path)
 }
 
+/// Leaves out which description it is; what was noted of it stays.
+pub(super) fn remove_link(root: &Path, dir: &Path) -> Result<(), String> {
+    let path = root.join(dir).join(FILE);
+    match Synced::read(&path)? {
+        Some(mut synced) if synced.specification.is_some() => {
+            synced.specification = None;
+            if synced.operations.is_empty() {
+                fs::remove_file(&path)
+                    .map_err(|err| format!("can't delete {}: {err}", path.display()))
+            } else {
+                synced.write(&path)
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
 fn key_of(name: &str) -> String {
     let (method, path) = name.split_once(' ').unwrap_or(("GET", name));
     operation_key(method, path)
@@ -661,20 +678,7 @@ impl Changes {
             }
         }
         if !new.is_empty() {
-            let made = collection
-                .add_operations(&self.dir, &self.import.items, &|r| {
-                    new.contains(&key_of_request(r))
-                })
-                .map_err(|err| err.to_string())?;
-            let files = collection.with_files_beside(&made);
-            backup.made(files.iter().map(|path| collection.root.join(path)));
-            let after = Collection::open(&collection.root).map_err(|err| err.to_string())?;
-            done.added = after
-                .requests()
-                .into_iter()
-                .map(|(_, entry)| entry.path.clone())
-                .filter(|path| made.iter().any(|made| path.starts_with(made)))
-                .collect();
+            done.added = self.make(collection, &new, backup)?;
         }
         for request in delete {
             backup.beside(&collection.root.join(&request))?;
@@ -687,6 +691,55 @@ impl Changes {
             synced.write(&file)?;
         }
         Ok(done)
+    }
+
+    /// Adds the requests of the operations with these keys, and says which
+    /// they are.
+    fn make(
+        &self,
+        collection: &Collection,
+        keys: &HashSet<String>,
+        backup: &mut Backup,
+    ) -> Result<Vec<PathBuf>, String> {
+        let made = collection
+            .add_operations(&self.dir, &self.import.items, &|r| {
+                keys.contains(&key_of_request(r))
+            })
+            .map_err(|err| err.to_string())?;
+        let files = collection.with_files_beside(&made);
+        backup.made(files.iter().map(|path| collection.root.join(path)));
+        let after = Collection::open(&collection.root).map_err(|err| err.to_string())?;
+        Ok(after
+            .requests()
+            .into_iter()
+            .map(|(_, entry)| entry.path.clone())
+            .filter(|path| made.iter().any(|made| path.starts_with(made)))
+            .collect())
+    }
+
+    /// Adds the request of the operation named `GET /orders/{id}`, also one
+    /// the user deleted before, and changes nothing else. Returns its path.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it couldn't be added, as a sentence without its period.
+    pub fn add(&self, collection: &Collection, operation: &str) -> Result<PathBuf, String> {
+        let is_it = |c: &Change| c.kind == Kind::New && c.operation == operation;
+        let added = if self.list.iter().any(is_it) {
+            let choices: Vec<Choice> = self
+                .list
+                .iter()
+                .map(|c| if is_it(c) { Choice::Do } else { Choice::Leave })
+                .collect();
+            self.apply(collection, &choices)?.added
+        } else {
+            let keys = HashSet::from([key_of(operation)]);
+            self.make(collection, &keys, &mut Backup::default())?
+        };
+        added
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("the specification has no {operation}"))
     }
 
     /// Puts what the description says for these values into a request's file.

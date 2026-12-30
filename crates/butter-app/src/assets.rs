@@ -125,6 +125,14 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/upload.svg"),
     ),
     (
+        "icons/file-code.svg",
+        include_bytes!("../assets/icons/file-code.svg"),
+    ),
+    (
+        "icons/unlink.svg",
+        include_bytes!("../assets/icons/unlink.svg"),
+    ),
+    (
         "icons/external-link.svg",
         include_bytes!("../assets/icons/external-link.svg"),
     ),

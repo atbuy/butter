@@ -39,6 +39,7 @@ Your own keys are kept in `~/.config/butter/keybindings.json`, which holds only 
 | `Ctrl+Q`       | Quit                                  | Everywhere             | `quit`               |
 | `Ctrl+0`       | Go to the requests                    | Main window            | `focusSidebar`       |
 | `Ctrl+Shift+G` | Open the Git panel                    | Main window            | `showGitPanel`       |
+| None           | Open the API spec                     | Main window            | `showApiSpec`        |
 | `Ctrl+Enter`   | Commit                                | Git panel              | `commitChanges`      |
 
 ## Requests
@@ -126,6 +127,9 @@ Your own keys are kept in `~/.config/butter/keybindings.json`, which holds only 
 | `Ctrl+A`                   | Select all the text                             | Response               |
 | `Up` or `Down`             | Go to the result above or below                 | Collection run         |
 | `Home` or `End`            | Go to the first or last result                  | Collection run         |
+| `Up` or `Down`             | Go to the operation above or below              | API spec               |
+| `Home` or `End`            | Go to the first or last operation               | API spec               |
+| `Enter`                    | Open the operation's request                    | API spec               |
 | `Up` or `Down`             | Go to the result above or below                 | Requests sent together |
 | `Shift+Up` or `Shift+Down` | Select several results                          | Requests sent together |
 | `Home` or `End`            | Go to the first or last result                  | Requests sent together |

@@ -61,6 +61,8 @@ actions!(
         GitHistory,
         /// Open the Git panel: changes, commits, pull and push.
         ShowGitPanel,
+        /// Open the API spec the requests come from.
+        ShowApiSpec,
         /// Commit what is staged, with the message typed in the Git panel.
         CommitChanges,
         /// Select the row above.
@@ -208,6 +210,8 @@ pub const SETTINGS_NAV: &str = "SettingsNav";
 pub const RESPONSE_TEXT: &str = "ResponseText";
 /// The key context of the Git panel.
 pub const GIT_PANEL: &str = "GitPanel";
+/// The key context of an API spec's tab.
+pub const API_SPEC: &str = "ApiSpec";
 /// The key context of the collection runner.
 pub const RUNNER: &str = "Runner";
 /// The key context of the results of requests sent together.

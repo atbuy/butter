@@ -94,6 +94,15 @@ const FIXED: &[Fixed] = &[
         ],
     ),
     (
+        "API spec",
+        actions::API_SPEC,
+        &[
+            (&["up", "down"], "Go to the operation above or below"),
+            (&["home", "end"], "Go to the first or last operation"),
+            (&["enter"], "Open the operation's request"),
+        ],
+    ),
+    (
         "Requests sent together",
         actions::TOGETHER,
         &[

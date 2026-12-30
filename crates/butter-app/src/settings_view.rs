@@ -13,7 +13,6 @@ use std::sync::Arc;
 use butter_core::collection::{Collection, Node, SettingsFile};
 use butter_core::model::{Auth, Defaults, KeyValue};
 use butter_core::sending::{Part, Spot};
-use butter_core::specification;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -163,11 +162,6 @@ pub struct SettingsView {
     python: Option<Entity<PythonView>>,
     /// What AI agents may do with the collection; none for a folder.
     agents: Option<Entity<AgentsView>>,
-    /// Whether the collection has an API spec; never for a folder.
-    has_spec: bool,
-    /// The collection last looked at for one, and the looking.
-    looked_at: Option<Arc<Collection>>,
-    looking: Task<()>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -234,10 +228,7 @@ impl SettingsView {
                 session.captured(),
             )
         });
-        let mut subscriptions = vec![cx.observe(&session, |this, _, cx| {
-            this.update_scope(cx);
-            this.look_for_spec(cx);
-        })];
+        let mut subscriptions = vec![cx.observe(&session, |this, _, cx| this.update_scope(cx))];
         let tables = List::ALL.map(|list| {
             let (table, subscription) = Self::make_table(list, &defaults, &scope, window, cx);
             subscriptions.push(subscription);
@@ -325,7 +316,7 @@ impl SettingsView {
             subscriptions.push(cx.observe_global::<agents::State>(|_, cx| cx.notify()));
             view
         });
-        let mut this = Self {
+        Self {
             collection_vars,
             session,
             scope,
@@ -346,51 +337,9 @@ impl SettingsView {
             proxy,
             python: python_view,
             agents,
-            has_spec: false,
-            looked_at: None,
-            looking: Task::ready(()),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
-        };
-        this.look_for_spec(cx);
-        this
-    }
-
-    /// Finds out whether the collection has an API spec, once each time it
-    /// is read.
-    fn look_for_spec(&mut self, cx: &mut Context<Self>) {
-        let collection = self.session.read(cx).collection();
-        let same = |last: &Arc<Collection>| Arc::ptr_eq(last, collection);
-        if !self.is_collection() || self.looked_at.as_ref().is_some_and(same) {
-            return;
         }
-        let collection = Arc::clone(collection);
-        self.looked_at = Some(Arc::clone(&collection));
-        self.looking = cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move { !specification::files(&collection).is_empty() })
-                .await;
-            this.update(cx, |this, cx| {
-                this.has_spec = found;
-                cx.notify();
-            })
-            .ok();
-        });
-    }
-
-    #[cfg(test)]
-    pub fn has_spec(&self) -> bool {
-        self.has_spec
-    }
-
-    fn set_checks_responses(&mut self, check: bool, cx: &mut Context<Self>) {
-        let saved = self.session.update(cx, |session, cx| {
-            session.change_local(|local| local.set_checks_responses(check), cx)
-        });
-        if let Err(message) = saved {
-            cx.emit(SettingsViewEvent::Notice(message));
-        }
-        cx.notify();
     }
 
     /// The Script and Tests sections' editors.
@@ -1017,26 +966,7 @@ impl SettingsView {
             Section::Vars => tables(&[&self.tables[1], &self.tables[2]]),
             Section::Auth => self.auth.clone().into_any_element(),
             Section::Script => self.scripts.clone().into_any_element(),
-            Section::Tests if !self.has_spec => self.tests.clone().into_any_element(),
-            Section::Tests => {
-                let checks = self.session.read(cx).local().checks_responses();
-                v_flex()
-                    .child(
-                        h_flex().px_3().pb_3().child(
-                            div().debug_selector(|| "check-responses".to_owned()).child(
-                                ui::switch("check-responses")
-                                    .small()
-                                    .checked(checks)
-                                    .label("Check responses against the API spec")
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.set_checks_responses(*on, cx);
-                                    })),
-                            ),
-                        ),
-                    )
-                    .child(self.tests.clone())
-                    .into_any_element()
-            }
+            Section::Tests => self.tests.clone().into_any_element(),
             Section::Docs => self.docs.clone().into_any_element(),
             Section::Certificates => self
                 .certificates

@@ -1,6 +1,7 @@
 //! Remembering a collection's API description, comparing responses with
 //! it, and finding what no test covers.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,8 +10,10 @@ use butter_core::http::Response;
 use butter_core::import::{self, Options};
 use butter_core::local::LocalSettings;
 use butter_core::secrets::MemoryStore;
+use butter_core::specification::sync::{self, Changes};
 use butter_core::specification::{
-    Missing, Remembered, Specification, Specifications, files, remember,
+    Covered, Field, Missing, Operation, Outline, Remembered, Specification, Specifications, files,
+    forget, remember,
 };
 
 const V30: &str = r#"
@@ -507,4 +510,329 @@ fn untested_operations_and_statuses_are_listed() {
     let collection = Collection::open(&collection.root).unwrap();
     let coverage = Specifications::of(&collection).untested(&collection, Path::new(""));
     assert_eq!(coverage.untested.len(), 2);
+}
+
+// ----- To be read -----
+
+const READ: &str = r#"
+openapi: 3.0.3
+info: {title: " Shop API ", version: 2.4}
+tags: [{name: Orders}, {name: Unused}]
+paths:
+  /health:
+    get: {tags: [Status], responses: {"204": {description: Fine}}}
+  /{any}:
+    get: {responses: {}}
+  /orders:
+    parameters: [{name: X-Trace, in: header, schema: {type: string, maxLength: 40}}]
+    get:
+      tags: [Orders, Other]
+      summary: List orders.
+      description: Newest first.
+      deprecated: true
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [open, shipped, cancelled]}}
+        - {name: limit, in: query, description: How many, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        "200":
+          description: |
+            A page
+            of orders
+          headers: {X-Total: {required: true, schema: {type: integer, minimum: 0}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orders]
+                properties:
+                  orders: {type: array, minItems: 1, items: {$ref: '#/components/schemas/Order'}}
+                  labels: {type: object, additionalProperties: {type: string}}
+        default: {$ref: '#/components/responses/Wrong'}
+    post:
+      tags: [Orders]
+      operationId: createOrder
+      requestBody:
+        content:
+          text/plain: {}
+          application/json:
+            schema: {$ref: '#/components/schemas/Order'}
+            example: {total: 5}
+      responses: {"201": {description: Created}}
+components:
+  responses:
+    Wrong: {description: Wrong, content: {application/json: {schema: {oneOf: [{$ref: '#/components/schemas/Late'}, {type: object, title: Busy, properties: {until: {type: string, format: date}}}]}}}}
+  schemas:
+    Late: {type: object, properties: {by: {type: number, exclusiveMinimum: true, minimum: 0}}}
+    Order:
+      type: object
+      required: [total]
+      properties:
+        id: {type: integer, readOnly: true}
+        note: {type: string, writeOnly: true}
+        total: {type: number}
+        parent: {$ref: '#/components/schemas/Order'}
+"#;
+
+fn outline(specification: &Specification, name: &str) -> Outline {
+    specification.outline(&specification.operation(name).unwrap())
+}
+
+/// Each field on a line, those inside it below.
+fn lines(fields: &[Field], depth: usize, out: &mut Vec<String>) {
+    for f in fields {
+        let required = match f.required {
+            Some(true) => " required",
+            Some(false) => "",
+            None => " any",
+        };
+        out.push(format!(
+            "{}{}: {}{required} | {}",
+            "  ".repeat(depth),
+            f.name,
+            f.kind,
+            f.description
+        ));
+        lines(&f.fields, depth + 1, out);
+    }
+}
+
+fn listed(fields: &[Field]) -> Vec<String> {
+    let mut out = Vec::new();
+    lines(fields, 0, &mut out);
+    out
+}
+
+#[test]
+fn operations_are_grouped_by_tag_in_the_order_listed() {
+    let specification = read(READ);
+    assert_eq!(specification.title(), Some("Shop API"));
+    assert_eq!(specification.version().as_deref(), Some("2.4"));
+    let tags: Vec<(String, Vec<String>)> = specification
+        .by_tag()
+        .into_iter()
+        .map(|(tag, list)| (tag, list.iter().map(Operation::title).collect()))
+        .collect();
+    let owned = |list: &[&str]| list.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        tags,
+        [
+            ("Orders".to_owned(), owned(&["List orders", "createOrder"])),
+            ("Status".to_owned(), owned(&["GET /health"])),
+            (String::new(), owned(&["GET /{any}"])),
+        ]
+    );
+}
+
+#[test]
+fn an_outline_says_what_an_operation_takes_and_answers() {
+    let specification = read(READ);
+    let list = outline(&specification, "GET /orders");
+    assert!(list.deprecated);
+    assert_eq!(list.description, "Newest first.");
+    assert_eq!(list.body, None);
+    let places: Vec<&str> = list.parameters.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(places, ["header", "query", "query"]);
+    let parameters: Vec<Field> = list.parameters.into_iter().map(|(_, f)| f).collect();
+    assert_eq!(
+        listed(&parameters),
+        [
+            "X-Trace: string | at most 40 characters",
+            "status: string | open, shipped or cancelled",
+            "limit: integer | How many: 1 to 100, 50 if left out",
+        ]
+    );
+
+    let [page, wrong] = list.responses.as_slice() else {
+        panic!("{:?}", list.responses);
+    };
+    assert_eq!(
+        (page.code.as_str(), page.description.as_str()),
+        ("200", "A page of orders")
+    );
+    assert_eq!(
+        listed(&page.headers),
+        ["X-Total: integer required | 0 or more"]
+    );
+    let content = page.content.as_ref().unwrap();
+    assert_eq!(content.media, "application/json");
+    assert_eq!(content.whole.kind, "object");
+    // An order inside an order isn't followed again, and what is only sent
+    // isn't in a response.
+    assert_eq!(
+        listed(&content.whole.fields),
+        [
+            "orders: array of object required | at least 1 item",
+            "  id: integer | ",
+            "  total: number required | ",
+            "  parent: object | ",
+            "labels: object | ",
+            "  *: string any | ",
+        ]
+    );
+    assert!(
+        content.example.contains("\"orders\": ["),
+        "{}",
+        content.example
+    );
+
+    assert_eq!(wrong.code, "default");
+    assert_eq!(
+        listed(&wrong.content.as_ref().unwrap().whole.fields),
+        [
+            "Late: object any | ",
+            "  by: number | more than 0",
+            "Busy: object any | ",
+            "  until: string (date) | ",
+        ]
+    );
+
+    let create = outline(&specification, "createOrder");
+    let body = create.body.unwrap();
+    assert_eq!(
+        listed(&body.whole.fields),
+        [
+            "note: string | ",
+            "total: number required | ",
+            "parent: object | "
+        ]
+    );
+    assert_eq!(body.example, "{\n  \"total\": 5\n}");
+    assert_eq!(create.responses[0].content, None);
+}
+
+#[test]
+fn an_outline_reads_swagger_too() {
+    let specification = read(
+        r#"
+swagger: "2.0"
+info: {title: Old, version: "1"}
+consumes: [application/json]
+produces: [application/json]
+paths:
+  /login:
+    post:
+      parameters:
+        - {name: body, in: body, schema: {type: object, required: [email], properties: {email: {type: string, format: email}}}}
+      responses:
+        "200": {description: In, schema: {type: array, items: {type: string}}, examples: {application/json: [a]}}
+  /upload:
+    post:
+      consumes: [multipart/form-data]
+      parameters:
+        - {name: photo, in: formData, type: file, required: true, description: A picture}
+      responses: {"204": {description: Kept}}
+"#,
+    );
+    let login = outline(&specification, "POST /login");
+    let body = login.body.unwrap();
+    assert_eq!(
+        listed(&body.whole.fields),
+        ["email: string (email) required | "]
+    );
+    assert!(body.example.contains("user@example.com"));
+    let answer = login.responses[0].content.as_ref().unwrap();
+    assert_eq!(answer.whole.kind, "array of string");
+    assert_eq!(answer.whole.fields, []);
+    assert_eq!(answer.example, "[\n  \"a\"\n]");
+    let upload = outline(&specification, "POST /upload");
+    let (place, photo) = &upload.parameters[0];
+    assert_eq!(
+        (place.as_str(), listed(std::slice::from_ref(photo))),
+        ("form", vec!["photo: file required | A picture".to_owned()])
+    );
+}
+
+#[test]
+fn schemas_that_lead_to_each_other_stay_readable() {
+    // Each of twelve has all of them: followed freely that is 12^8 fields.
+    let mut schemas = String::new();
+    for a in 0..12 {
+        writeln!(schemas, "    S{a}:\n      type: object\n      properties:").unwrap();
+        for b in 0..12 {
+            writeln!(
+                schemas,
+                "        p{b}: {{$ref: '#/components/schemas/S{b}'}}"
+            )
+            .unwrap();
+        }
+    }
+    let text = format!(
+        "openapi: 3.0.0\ninfo: {{title: T, version: '1'}}\npaths:\n  /a:\n    get:\n      responses:\n        '200': {{description: OK, content: {{application/json: {{example: {{}}, schema: {{$ref: '#/components/schemas/S0'}}}}}}}}\ncomponents:\n  schemas:\n{schemas}"
+    );
+    let specification = read(&text);
+    let outline = outline(&specification, "GET /a");
+    let content = outline.responses[0].content.as_ref().unwrap();
+    assert!(listed(&content.whole.fields).len() <= 1000);
+}
+
+#[test]
+fn covered_lists_the_requests_of_each_operation_and_the_others() {
+    let (_dir, collection, _) = imported(Format::Butter);
+    fs::write(
+        collection.root.join("health.butter"),
+        "format = 1\nname = \"Health\"\n\n[request]\nmethod = \"GET\"\nurl = \"{{baseUrl}}/health/deep\"\n",
+    )
+    .unwrap();
+    let collection = Collection::open(&collection.root).unwrap();
+    let covered = Specifications::of(&collection).covered(&collection, Path::new(""));
+    assert_eq!(covered.operations.len(), 3);
+    for operation in &covered.operations {
+        assert_eq!(operation.requests.len(), 1);
+        assert_eq!(operation.missing, Some(Missing::Tests));
+    }
+    assert_eq!(covered.others, [PathBuf::from("health.butter")]);
+    // A folder without a specification of its own.
+    let none = Specifications::of(&collection).covered(&collection, Path::new("orders"));
+    assert_eq!(none, Covered::default());
+}
+
+#[test]
+fn one_operations_request_is_added_again_after_it_was_deleted() {
+    for format in [Format::Butter, Format::Bru, Format::OpenCollection] {
+        let (_dir, collection, _) = imported(format);
+        let open = || Collection::open(&collection.root).unwrap();
+        let recent = |c: &Collection| {
+            let requests = c.requests();
+            let found = requests
+                .iter()
+                .find(|(_, e)| e.request.url.ends_with("/recent"));
+            found.map(|(_, e)| e.path.clone())
+        };
+        let path = recent(&collection).unwrap();
+        fs::remove_file(collection.root.join(&path)).unwrap();
+        let before = open();
+        let (_, file) = files(&before).remove(0);
+        let specification = Specification::read(&file).unwrap();
+        let changes = Changes::of(&before, Path::new(""), &specification).unwrap();
+        let added = changes.add(&before, "GET /orders/recent").unwrap();
+        assert_eq!(recent(&open()), Some(added), "{format:?}");
+        assert_eq!(open().requests().len(), before.requests().len() + 1);
+        assert!(changes.add(&before, "GET /nowhere").is_err());
+    }
+}
+
+#[test]
+fn a_forgotten_specification_leaves_everything_else() {
+    for format in [Format::Butter, Format::Bru, Format::OpenCollection] {
+        let (_dir, collection, _) = imported(format);
+        assert_eq!(files(&collection).len(), 1);
+        let requests = collection.requests().len();
+        forget(&collection, Path::new("")).unwrap();
+        forget(&collection, Path::new("")).unwrap();
+        let collection = Collection::open(&collection.root).unwrap();
+        assert_eq!(files(&collection), [], "{format:?}");
+        assert_eq!(collection.requests().len(), requests);
+        // What was synced is still known once it is chosen again.
+        assert!(collection.root.join(sync::FILE).exists());
+    }
+    // One that was only on this computer.
+    let (dir, collection, _) = imported(Format::Butter);
+    forget(&collection, Path::new("")).unwrap();
+    let mut local = LocalSettings::load(&collection.root).unwrap();
+    let file = dir.path().join("elsewhere.yaml");
+    local.set_specification(Path::new(""), Some(&file.to_string_lossy()));
+    local.save(&collection.root).unwrap();
+    assert_eq!(files(&collection).len(), 1);
+    forget(&collection, Path::new("")).unwrap();
+    assert_eq!(files(&collection), []);
 }

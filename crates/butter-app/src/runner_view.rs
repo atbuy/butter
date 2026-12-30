@@ -33,7 +33,7 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
 use crate::actions::{self, RunCollection};
 use crate::engine::{self, Outcome, RunHandle, RunUpdate, Sent};
-use crate::response_panel::{ResponsePanel, ResponsePanelEvent, status_color};
+use crate::response_panel::{ResponsePanel, ResponsePanelEvent, SentTo, status_color};
 use crate::session::Session;
 use crate::sidebar::{ROW_HEIGHT, method_label};
 use crate::theme;
@@ -64,6 +64,9 @@ pub fn past_tab_path(id: &str) -> PathBuf {
 pub enum RunnerEvent {
     /// Show this script line or assertion.
     GoTo(Spot),
+    /// Show what the API spec says of the operation this request was sent
+    /// to.
+    ShowOperation(PathBuf, SentTo),
     /// Something to tell, such as a link to a script that has gone.
     Notice(String),
     /// Run the folder at `start` again, set up as this run was.
@@ -215,7 +218,7 @@ impl RunnerView {
         let iterations = cx.new(|cx| InputState::new(window, cx).default_value("1"));
         let delay = cx.new(|cx| InputState::new(window, cx).default_value("0"));
         let at_once = cx.new(|cx| InputState::new(window, cx).default_value("1"));
-        let response = cx.new(|_| ResponsePanel::new().read_only());
+        let response = cx.new(|_| ResponsePanel::new().read_only().leading_to_spec());
         let subscriptions = vec![
             cx.subscribe_in(&response, window, Self::on_response_event),
             // A new environment or collection: the plan may change.
@@ -757,6 +760,13 @@ impl RunnerView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let ResponsePanelEvent::ShowOperation(sent) = event {
+            let selected = self.selected.and_then(|ix| self.done.get(ix));
+            if let Some(done) = selected {
+                let path = PathBuf::from(&done.result.path);
+                cx.emit(RunnerEvent::ShowOperation(path, sent.clone()));
+            }
+        }
         if let ResponsePanelEvent::GoTo(location) = event {
             let root = self.session.read(cx).collection().root.clone();
             match butter_core::sending::locate(&root, location) {

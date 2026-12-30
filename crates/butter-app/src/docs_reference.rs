@@ -238,11 +238,11 @@ impl Reference {
 }
 
 /// A read-only view of `text`, laid out as responses are.
-fn code_view(
+pub(crate) fn code_view(
     name: &'static str,
     text: &str,
     media: Option<&str>,
-    cx: &mut Context<Reference>,
+    cx: &mut App,
 ) -> Entity<DocView> {
     let doc = response_text::pretty(text.as_bytes(), media, &[])
         .unwrap_or_else(|| response_text::plain(text));
@@ -374,13 +374,23 @@ fn note(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
         .child(text.into())
 }
 
-/// A text at its own height, up to the most one takes.
+/// A text at its own height, up to the most one takes here.
 fn code(view: &Entity<DocView>, window: &Window, cx: &App) -> gpui::Div {
+    code_up_to(CODE_HEIGHT, view, window, cx)
+}
+
+/// A text at its own height, up to `most`; a longer one scrolls.
+pub(crate) fn code_up_to(
+    most: f32,
+    view: &Entity<DocView>,
+    window: &Window,
+    cx: &App,
+) -> gpui::Div {
     #[allow(clippy::cast_precision_loss)]
     let lines = view.read(cx).doc().len() as f32 * LINE_HEIGHT;
     let focused = view.focus_handle(cx).is_focused(window);
     div()
-        .h(px((lines + 16.0).clamp(LEAST_CODE_HEIGHT, CODE_HEIGHT)))
+        .h(px((lines + 16.0).clamp(LEAST_CODE_HEIGHT, most)))
         .py_1()
         .border_1()
         .border_color(if focused {

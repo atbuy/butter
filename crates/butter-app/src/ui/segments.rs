@@ -18,6 +18,8 @@ struct Segment<T> {
     value: T,
     label: &'static str,
     tip: Option<&'static str>,
+    /// How many there are of it, beside the label.
+    count: Option<usize>,
     /// Drawn in the accent colour while chosen: the choice that allows most.
     strong: bool,
 }
@@ -52,6 +54,7 @@ impl<T: Copy + PartialEq + 'static> Segments<T> {
             value,
             label,
             tip: None,
+            count: None,
             strong: false,
         });
         self
@@ -61,6 +64,14 @@ impl<T: Copy + PartialEq + 'static> Segments<T> {
     pub fn tip(mut self, tip: &'static str) -> Self {
         if let Some(last) = self.choices.last_mut() {
             last.tip = Some(tip);
+        }
+        self
+    }
+
+    /// Says how many there are of the choice added last.
+    pub fn count(mut self, count: usize) -> Self {
+        if let Some(last) = self.choices.last_mut() {
+            last.count = Some(count);
         }
         self
     }
@@ -105,7 +116,10 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for Segments<T> {
                     .id(name)
                     .debug_selector(move || selector)
                     .role(Role::RadioButton)
-                    .aria_label(segment.label)
+                    .aria_label(match segment.count {
+                        Some(count) => format!("{}, {count}", segment.label).into(),
+                        None => SharedString::from(segment.label),
+                    })
                     .aria_toggled(if selected {
                         Toggled::True
                     } else {
@@ -144,7 +158,13 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for Segments<T> {
                     .when_some(segment.tip, |d, tip| {
                         d.tooltip(move |window, cx| super::tooltip(tip).build(window, cx))
                     })
+                    .gap_1p5()
                     .child(segment.label)
+                    .children(segment.count.map(|count| {
+                        gpui::div()
+                            .text_color(colors.text_secondary)
+                            .child(count.to_string())
+                    }))
                     .when_some(self.on_pick.clone(), |d, pick| {
                         d.on_click(move |_, window, cx| {
                             if !selected {

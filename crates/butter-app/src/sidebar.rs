@@ -37,8 +37,10 @@ use crate::actions::{
     NewFolder, NewRequest, OpenExampleAsRequest, RenameItem, RevealItem, RunCollection, RunFolder,
     SelectFirst, SelectLast, SelectNext, SelectPrevious, SendRequest, SendSeveral, ToggleFolder,
 };
+use crate::api_spec_view;
 use crate::examples::{self, Change};
 use crate::response_panel::status_text;
+use crate::session::SpecPlace;
 use crate::theme::{self, Colors};
 use crate::ui;
 
@@ -61,6 +63,8 @@ pub enum SidebarEvent {
     Moved { old: PathBuf, new: PathBuf },
     /// A request or folder was deleted.
     Deleted(PathBuf),
+    /// Show the API spec of this folder; empty for the collection.
+    OpenSpec(PathBuf),
     /// Show the settings of this folder.
     OpenSettings(PathBuf),
     /// Export this folder to another format.
@@ -97,6 +101,8 @@ enum RowKind {
     /// A request file that couldn't be read. Shown so the problem is visible
     /// where the file is, but it can't be moved or renamed until fixed.
     Broken,
+    /// The API spec of the folder it is in, or of the collection.
+    Spec,
 }
 
 struct Row {
@@ -125,6 +131,9 @@ impl Row {
     fn folder(&self) -> PathBuf {
         if self.kind == RowKind::Folder {
             return self.path.clone();
+        }
+        if let Some(dir) = api_spec_view::dir_of(&self.path) {
+            return dir.to_owned();
         }
         let file = examples::parse(&self.path).map_or(self.path.as_path(), |(request, _)| request);
         file.parent().map_or_default(Path::to_path_buf)
@@ -205,6 +214,8 @@ pub struct Sidebar {
     /// What Git says about the collection's files, when it is in a
     /// repository.
     git: Option<Arc<git::Status>>,
+    /// The API specs, each with a row in its folder.
+    specs: Vec<SpecPlace>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -235,14 +246,39 @@ impl Sidebar {
             events: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             git: None,
+            specs: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
         };
         this.rebuild_rows();
         this
     }
 
-    /// Takes the collection as it now is on disk, keeping what is open and
-    /// selected where those still exist.
+    /// Shows a row for each of the collection's API specs.
+    pub fn set_specs(&mut self, specs: &[SpecPlace], cx: &mut Context<Self>) {
+        if self.specs != specs {
+            self.specs = specs.to_vec();
+            self.rebuild_rows();
+            cx.notify();
+        }
+    }
+
+    /// The row of the API spec named for `dir`, if one is.
+    fn spec_row(&self, dir: &Path, depth: usize) -> Option<Row> {
+        let place = self.specs.iter().find(|place| place.dir == dir)?;
+        Some(Row {
+            path: api_spec_view::tab_path(dir),
+            depth,
+            kind: RowKind::Spec,
+            name: "API spec".into(),
+            method: None,
+            status: None,
+            count: 0,
+            expanded: false,
+            problems: (!place.exists)
+                .then(|| format!("{} isn’t there", crate::paths::display_path(&place.file)).into()),
+        })
+    }
+
     /// Marks the files Git sees as new, changed or conflicted; `None` when
     /// the collection isn't in a repository.
     pub fn set_git_status(&mut self, status: Option<Arc<git::Status>>, cx: &mut Context<Self>) {
@@ -258,7 +294,7 @@ impl Sidebar {
     fn git_state(&self, row: &Row) -> Option<git::FileState> {
         let git = self.git.as_ref()?;
         match row.kind {
-            RowKind::Example => None,
+            RowKind::Example | RowKind::Spec => None,
             RowKind::Request => git.state_of(&row.path, false).or_else(|| {
                 match git.state_of(&examples::file_of(&row.path), false)? {
                     git::FileState::Conflicted => Some(git::FileState::Conflicted),
@@ -269,6 +305,8 @@ impl Sidebar {
         }
     }
 
+    /// Takes the collection as it now is on disk, keeping what is open and
+    /// selected where those still exist.
     pub fn set_collection(
         &mut self,
         collection: Arc<Collection>,
@@ -336,6 +374,7 @@ impl Sidebar {
         problems: &Problems,
         rows: &mut Vec<Row>,
     ) {
+        rows.extend(self.spec_row(dir, depth));
         for item in items {
             match item {
                 Node::Folder(folder) => {
@@ -414,7 +453,9 @@ impl Sidebar {
 
     /// Opens every folder above `path`, so its row is shown.
     fn reveal(&mut self, path: &Path) {
-        for dir in path.ancestors().skip(1) {
+        // An API spec's row is inside the folder it is for.
+        let folder = api_spec_view::dir_of(path).or_else(|| path.parent());
+        for dir in folder.into_iter().flat_map(Path::ancestors) {
             if dir.as_os_str().is_empty() {
                 break;
             }
@@ -622,8 +663,14 @@ impl Sidebar {
         let row = &self.rows[ix];
         if row.expanded {
             self.set_expanded(ix, false, cx);
-        } else if let Some(parent) = row.path.parent().and_then(|p| self.row_of(p)) {
-            self.select_row(parent, cx);
+        } else {
+            let parent = match row.kind {
+                RowKind::Spec => self.row_of(&row.folder()),
+                _ => row.path.parent().and_then(|p| self.row_of(p)),
+            };
+            if let Some(parent) = parent {
+                self.select_row(parent, cx);
+            }
         }
     }
 
@@ -646,6 +693,10 @@ impl Sidebar {
 
     fn on_toggle_folder(&mut self, _: &ToggleFolder, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected_row() {
+            if self.rows[ix].kind == RowKind::Spec {
+                cx.emit(SidebarEvent::OpenSpec(self.rows[ix].folder()));
+                return;
+            }
             if matches!(self.rows[ix].kind, RowKind::Request | RowKind::Example) {
                 cx.emit(SidebarEvent::Open {
                     path: self.rows[ix].path.clone(),
@@ -697,6 +748,7 @@ impl Sidebar {
             return;
         };
         let (path, kind, open) = (row.path.clone(), row.kind, row.expanded);
+        let folder = row.folder();
         let modifiers = event.modifiers();
         if modifiers.shift {
             self.extend_to(ix, cx);
@@ -714,6 +766,7 @@ impl Sidebar {
                 path,
                 keep: event.click_count() > 1,
             }),
+            RowKind::Spec => cx.emit(SidebarEvent::OpenSpec(folder)),
             RowKind::Broken => {}
         }
         cx.notify();
@@ -836,6 +889,7 @@ impl Sidebar {
             RowKind::Folder => Target::Folder(path),
             RowKind::Example => Target::Example(path),
             RowKind::Broken => Target::Broken(path),
+            RowKind::Spec => return None,
         })
     }
 
@@ -852,7 +906,7 @@ impl Sidebar {
         let Some(row) = self.only_row().map(|ix| &self.rows[ix]) else {
             return;
         };
-        if row.kind == RowKind::Broken {
+        if matches!(row.kind, RowKind::Broken | RowKind::Spec) {
             return;
         }
         let path = row.path.clone();
@@ -970,7 +1024,7 @@ impl Sidebar {
             return;
         };
         let row = &self.rows[ix];
-        if row.kind == RowKind::Broken {
+        if matches!(row.kind, RowKind::Broken | RowKind::Spec) {
             return;
         }
         let path = row.path.clone();
@@ -994,7 +1048,7 @@ impl Sidebar {
         let ok = match row.kind {
             RowKind::Folder => "Delete folder",
             RowKind::Example => "Delete example",
-            RowKind::Request | RowKind::Broken => "Delete request",
+            RowKind::Request | RowKind::Broken | RowKind::Spec => "Delete request",
         };
         ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
             let this = this.clone();
@@ -1194,6 +1248,12 @@ impl Sidebar {
         if let Some(path) = &self.selected
             && self.picked.is_empty()
         {
+            if let Some(dir) = api_spec_view::dir_of(path) {
+                if let Some(place) = self.specs.iter().find(|place| place.dir == dir) {
+                    cx.reveal_path(&place.file);
+                }
+                return;
+            }
             let file = match examples::parse(path) {
                 Some((request, _)) => examples::file_of(request),
                 None => path.clone(),
@@ -1206,7 +1266,7 @@ impl Sidebar {
     fn editable_selection(&self) -> Option<PathBuf> {
         let ix = self.only_row()?;
         let row = &self.rows[ix];
-        (row.kind != RowKind::Broken).then(|| row.path.clone())
+        (!matches!(row.kind, RowKind::Broken | RowKind::Spec)).then(|| row.path.clone())
     }
 
     /// Carries open folders and the selection over to an item's new path.
@@ -1565,7 +1625,7 @@ impl Sidebar {
         row: &Row,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if self.renaming.is_none() && row.kind != RowKind::Broken {
+        if self.renaming.is_none() && !matches!(row.kind, RowKind::Broken | RowKind::Spec) {
             let dragged = Dragged {
                 path: row.path.clone(),
                 kind: row.kind,
@@ -1756,6 +1816,7 @@ fn tree_item(
 /// wrong with its file.
 fn row_description(row: &Row) -> Option<SharedString> {
     match (row.kind, row.method) {
+        (RowKind::Spec, _) => row.problems.clone(),
         (RowKind::Broken, _) => Some(
             row.problems
                 .clone()
@@ -1793,6 +1854,17 @@ fn row_leading(
                 })
                 .small(),
             )
+            .into_any_element(),
+        // In line with the folders' carets.
+        RowKind::Spec => Icon::empty()
+            .path(if row.problems.is_some() {
+                "icons/unlink.svg"
+            } else {
+                "icons/file-code.svg"
+            })
+            .small()
+            .flex_none()
+            .text_color(muted)
             .into_any_element(),
         RowKind::Example => ui::status_badge(row.status, cx)
             .w(px(ui::BADGE_COLUMN_WIDTH))
@@ -1873,7 +1945,9 @@ struct Turn {
 
 /// A problem marker, or a folder's request count.
 fn row_trailing(ix: usize, row: &Row, muted: Hsla, colors: &Colors) -> Option<AnyElement> {
-    if let Some(problems) = row.problems.clone() {
+    // A missing API spec has an icon of its own: the requests work without.
+    let problems = row.problems.clone().filter(|_| row.kind != RowKind::Spec);
+    if let Some(problems) = problems {
         Some(
             div()
                 .id(("problem", ix))
@@ -1941,7 +2015,7 @@ fn row_menu(
     let reveal = PopupMenuItem::new("Show in file manager")
         .icon(IconName::FolderOpen)
         .action(Box::new(RevealItem));
-    if kind == RowKind::Broken {
+    if matches!(kind, RowKind::Broken | RowKind::Spec) {
         return menu.item(reveal);
     }
     if kind == RowKind::Example {
@@ -2063,11 +2137,9 @@ impl Render for DragPreview {
                         .small()
                         .text_color(theme.muted_foreground),
                 ),
-                (RowKind::Request | RowKind::Broken, method) => d.child(ui::method_badge(
-                    method,
-                    method.map_or("—", method_label),
-                    cx,
-                )),
+                (RowKind::Request | RowKind::Broken | RowKind::Spec, method) => d.child(
+                    ui::method_badge(method, method.map_or("—", method_label), cx),
+                ),
             })
             .child(self.0.name.clone())
     }

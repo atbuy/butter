@@ -53,6 +53,9 @@ impl Harness {
                 SidebarEvent::Deleted(path) => {
                     this.events.push(format!("delete {}", path.display()));
                 }
+                SidebarEvent::OpenSpec(dir) => {
+                    this.events.push(format!("spec {}", dir.display()));
+                }
                 SidebarEvent::OpenSettings(path) => {
                     this.events.push(format!("settings {}", path.display()));
                 }
@@ -225,6 +228,47 @@ const START: [&str; 7] = [
 #[gpui::test]
 fn shows_the_tree_with_top_level_folders_open(cx: &mut TestAppContext) {
     let (f, cx) = open(cx);
+    assert_eq!(f.rows(cx), START);
+}
+
+#[gpui::test]
+fn api_specs_have_rows_that_only_open(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let sidebar = f.sidebar(cx);
+    let place = |dir: &str| crate::session::SpecPlace {
+        dir: dir.into(),
+        file: f.root.join("openapi.yaml"),
+        exists: true,
+    };
+    let specs = [place(""), place("orders")];
+    sidebar.update(cx, |s, cx| s.set_specs(&specs, cx));
+    cx.run_until_parked();
+    let mut rows = START.to_vec();
+    rows.insert(3, "  API spec");
+    rows.insert(0, "API spec");
+    assert_eq!(f.rows(cx), rows);
+
+    cx.simulate_click(row_point(0, 0.5), Modifiers::none());
+    cx.simulate_click(row_point(4, 0.5), Modifiers::none());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(f.events(cx), ["spec ", "spec orders", "spec orders"]);
+
+    // Neither renamed, deleted, duplicated nor dragged.
+    cx.simulate_keystrokes("f2 delete ctrl-d");
+    drag(cx, row_point(4, 0.5), row_point(1, 0.5));
+    assert_eq!(f.rows(cx), rows);
+    assert_eq!(f.notices(cx), [""; 0]);
+    cx.simulate_keystrokes("left");
+    assert_eq!(f.selected(cx).as_deref(), Some(Path::new("orders")));
+    cx.simulate_keystrokes("left");
+    assert!(!f.rows(cx).contains(&"  API spec".to_owned()));
+
+    // Shown from its tab, its folder opens.
+    let tab = crate::api_spec_view::tab_path(Path::new("orders"));
+    sidebar.update(cx, |s, cx| s.show(&tab, cx));
+    assert_eq!(f.rows(cx), rows);
+
+    sidebar.update(cx, |s, cx| s.set_specs(&[], cx));
     assert_eq!(f.rows(cx), START);
 }
 

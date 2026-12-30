@@ -13,7 +13,7 @@
 mod schema;
 pub mod sync;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -22,6 +22,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use toml_edit::{DocumentMut, Item, value};
 
+pub use crate::import::openapi::outline::{Answer, Content, Field, Outline};
 pub use schema::Problem;
 use schema::{At, Checker, Rules, grouped};
 
@@ -29,10 +30,11 @@ use crate::assertions::{self, AssertionResult, Operator};
 use crate::collection::{Collection, Folder, Format, Node, RequestEntry};
 use crate::git::Repo;
 use crate::http::Response;
+use crate::import::openapi::{self, outline};
 use crate::import::structured::{self, Value};
 use crate::import::{Source, operation_key};
 use crate::local::LocalSettings;
-use crate::model::{Defaults, KeyValue, Request};
+use crate::model::{Defaults, KeyValue, Method, Request};
 
 /// The key in `collection.butter` and `folder.butter`.
 const KEY: &str = "specification";
@@ -73,6 +75,15 @@ impl Operation<'_> {
     /// Its `operationId`, which stays when its path changes.
     pub fn id(&self) -> Option<&str> {
         self.value.str("operationId").filter(|id| !id.is_empty())
+    }
+
+    /// What a request for it is called: its summary, its id, or its method
+    /// and path.
+    pub fn title(&self) -> String {
+        match self.method.parse::<Method>() {
+            Ok(method) => openapi::op_name(self.value, method, self.path),
+            Err(_) => self.name(),
+        }
     }
 }
 
@@ -226,6 +237,49 @@ impl Specification {
             }
         }
         out
+    }
+
+    /// The API's name, when it says one.
+    pub fn title(&self) -> Option<&str> {
+        let title = self.root.get("info").str("title")?.trim();
+        (!title.is_empty()).then_some(title)
+    }
+
+    /// The API's version, when it says one.
+    pub fn version(&self) -> Option<String> {
+        let version = self.root.get("info").text("version").trim().to_owned();
+        (!version.is_empty()).then_some(version)
+    }
+
+    /// Every operation under its tag, as an import puts them in folders:
+    /// tags in the order they are listed, then as met. Those without one
+    /// come last, under an empty name.
+    pub fn by_tag(&self) -> Vec<(String, Vec<Operation<'_>>)> {
+        let mut tags: Vec<(String, Vec<Operation<'_>>)> = Vec::new();
+        for tag in self.root.array("tags") {
+            let name = tag.text("name").trim().to_owned();
+            if !name.is_empty() && !tags.iter().any(|(n, _)| *n == name) {
+                tags.push((name, Vec::new()));
+            }
+        }
+        let mut rest = Vec::new();
+        for operation in self.operations() {
+            match openapi::folder_of(operation.value, operation.path) {
+                None => rest.push(operation),
+                Some(tag) => match tags.iter_mut().find(|(n, _)| *n == tag) {
+                    Some((_, list)) => list.push(operation),
+                    None => tags.push((tag, vec![operation])),
+                },
+            }
+        }
+        tags.push((String::new(), rest));
+        tags.retain(|(_, list)| !list.is_empty());
+        tags
+    }
+
+    /// What `operation` takes and answers with, to be read.
+    pub fn outline(&self, operation: &Operation<'_>) -> Outline {
+        outline::outline(&self.root, self.source, operation.item, operation.value)
     }
 
     /// The operation named `GET /orders/{id}`, or by its `operationId`.
@@ -700,8 +754,43 @@ pub fn remember(collection: &Collection, dir: &Path, file: &Path) -> Result<Reme
     Ok(remembered)
 }
 
+/// Forgets the specification named for `dir`. Its file, the requests and
+/// what was noted at the last sync stay.
+///
+/// # Errors
+///
+/// Returns why it couldn't be written down.
+pub fn forget(collection: &Collection, dir: &Path) -> Result<(), String> {
+    let root = &collection.root;
+    let mut local = LocalSettings::load(root)?;
+    if local.specification(dir).is_some() {
+        local.set_specification(dir, None);
+        local
+            .save(root)
+            .map_err(|err| format!("can't forget the specification: {err}"))?;
+    }
+    if collection.format != Format::Butter {
+        return sync::remove_link(root, dir);
+    }
+    let file = settings_path(collection, dir);
+    let shown = file.display();
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("can't read {shown}: {err}")),
+    };
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|_| format!("{shown} isn't valid TOML"))?;
+    if doc.remove(KEY).is_none() {
+        return Ok(());
+    }
+    crate::collection::request_file::write_atomically(&file, &doc.to_string())
+        .map_err(|err| format!("can't write {shown}: {err}"))
+}
+
 /// `file` from `root`, with `/` between its parts: `../openapi.yaml`.
-fn relative(root: &Path, file: &Path) -> Option<String> {
+pub fn relative(root: &Path, file: &Path) -> Option<String> {
     let mut up = root.components().peekable();
     let mut down = file.components().peekable();
     while up.peek().is_some() && up.peek() == down.peek() {
@@ -967,44 +1056,24 @@ impl Specifications {
 
     /// The operations that aren't fully tested, for the requests in `start`.
     pub fn untested(&self, collection: &Collection, start: &Path) -> Coverage {
-        let requests = collection.requests();
         let mut coverage = Coverage::default();
         for (dir, specification) in self.all() {
             if !(dir.starts_with(start) || start.starts_with(dir)) {
                 continue;
             }
-            let mut covering: Vec<(String, Vec<&Found<'_>>)> = specification
-                .operations()
-                .iter()
-                .map(|o| (o.name(), Vec::new()))
-                .collect();
-            for request in &requests {
-                let path = &request.1.path;
-                // One with a specification of its own isn't for this one.
-                let here = self
-                    .at(path)
-                    .is_some_and(|s| s.is_ok_and(|s| std::ptr::eq(s, specification)));
-                if here
-                    && let Some((_, operation)) = self.operation_of(request.1, None)
-                    && let Some((_, found)) =
-                        covering.iter_mut().find(|(n, _)| *n == operation.name())
-                {
-                    found.push(request);
-                }
-            }
-            for (operation, (name, requests)) in specification.operations().iter().zip(covering) {
+            let covered = self.covered(collection, dir).operations;
+            for (operation, covered) in specification.operations().iter().zip(covered) {
                 // Of a folder, only what it has requests for.
-                let inside = requests.iter().any(|(_, e)| e.path.starts_with(start));
+                let inside = covered.requests.iter().any(|path| path.starts_with(start));
                 if !inside && !dir.starts_with(start) {
                     continue;
                 }
                 coverage.operations += 1;
-                let missing = missing(collection, operation, &requests);
-                if let Some(missing) = missing {
+                if let Some(missing) = covered.missing {
                     coverage.untested.push(Untested {
-                        operation: name,
+                        operation: operation.name(),
                         summary: operation.summary.map(str::to_owned),
-                        requests: requests.iter().map(|(_, e)| e.path.clone()).collect(),
+                        requests: covered.requests,
                         missing,
                     });
                 }
@@ -1012,6 +1081,69 @@ impl Specifications {
         }
         coverage
     }
+
+    /// What the requests cover of the specification named for `dir`: every
+    /// operation in its order, and the requests it doesn't have.
+    pub fn covered(&self, collection: &Collection, dir: &Path) -> Covered {
+        let named = self.found.iter().find(|(d, _)| d == dir);
+        let Some((_, Ok(specification))) = named else {
+            return Covered::default();
+        };
+        let operations = specification.operations();
+        let places: HashMap<String, usize> = operations
+            .iter()
+            .enumerate()
+            .map(|(ix, o)| (o.name(), ix))
+            .collect();
+        let requests = collection.requests();
+        let mut covering: Vec<Vec<&Found<'_>>> = vec![Vec::new(); operations.len()];
+        let mut others = Vec::new();
+        for request in &requests {
+            let path = &request.1.path;
+            // One with a specification of its own isn't for this one.
+            let here = self
+                .at(path)
+                .is_some_and(|s| s.is_ok_and(|s| std::ptr::eq(s, specification)));
+            if !here {
+                continue;
+            }
+            let place = self
+                .operation_of(request.1, None)
+                .and_then(|(_, operation)| places.get(&operation.name()));
+            match place {
+                Some(&ix) => covering[ix].push(request),
+                None => others.push(path.clone()),
+            }
+        }
+        Covered {
+            operations: operations
+                .iter()
+                .zip(covering)
+                .map(|(operation, requests)| CoveredOperation {
+                    missing: missing(collection, operation, &requests),
+                    requests: requests.iter().map(|(_, e)| e.path.clone()).collect(),
+                })
+                .collect(),
+            others,
+        }
+    }
+}
+
+/// What the requests of a collection cover of one specification.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Covered {
+    /// In the order of [`Specification::operations`].
+    pub operations: Vec<CoveredOperation>,
+    /// The files of the requests it doesn't have.
+    pub others: Vec<PathBuf>,
+}
+
+/// What covers one operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoveredOperation {
+    /// The files of the requests for it.
+    pub requests: Vec<PathBuf>,
+    pub missing: Option<Missing>,
 }
 
 /// What the tests cover of a specification.
