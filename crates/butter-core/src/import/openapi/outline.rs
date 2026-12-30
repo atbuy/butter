@@ -1,7 +1,7 @@
 //! What an operation takes and answers with, to be read: its parameters,
 //! and the fields and an example of its body and of each response.
 
-use super::{MAX_DEPTH, Source, Spec, Value, body_text, is_binary, one_line, rank};
+use super::{MAX_DEPTH, Source, Spec, Value, body_text, is_binary, is_nullable, one_line, rank};
 use crate::model::ContentKind;
 
 /// The most fields listed of one body: schemas that lead to each other can
@@ -34,13 +34,39 @@ pub struct Field {
     pub required: Option<bool>,
     /// What it is for and which values it takes.
     pub description: String,
+    /// The only values it takes; empty when it takes any.
+    pub allowed: Vec<String>,
+    /// What leaving it out means, where it is sent.
+    pub default: Option<String>,
+    pub nullable: bool,
+    pub limits: Limits,
     pub fields: Vec<Field>,
 }
+
+/// How large, long or many a value may be.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Limits {
+    /// Such as `1 to 100`.
+    pub words: Vec<String>,
+    /// The least and the most of the value itself, of its length and of its
+    /// items, each with whether the limit itself is left out.
+    pub ranges: [(Option<Limit>, Option<Limit>); 3],
+    pub pattern: Option<String>,
+}
+
+/// A number as written, and whether it is itself left out.
+pub type Limit = (String, bool);
 
 /// A body, by its preferred media type.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Content {
     pub media: String,
+    /// All the media types there are, that one included.
+    pub medias: Vec<String>,
+    /// Whether it must be sent.
+    pub required: bool,
+    /// Whether it has more fields than are listed.
+    pub cut: bool,
     /// The whole: its kind and description, and the fields in it.
     pub whole: Field,
     /// Empty when there is none.
@@ -57,9 +83,17 @@ pub struct Answer {
     pub content: Option<Content>,
 }
 
-/// The operation whose `value` is in the path's `item`.
-pub(crate) fn outline(root: &Value, source: Source, item: &Value, value: &Value) -> Outline {
+/// The operation whose `value` is in the path's `item`, with at most `most`
+/// fields of each body, or [`MOST_FIELDS`] and an example of each.
+pub(crate) fn outline(
+    root: &Value,
+    source: Source,
+    item: &Value,
+    value: &Value,
+    most: Option<usize>,
+) -> Outline {
     let mut spec = Spec::new(root, source);
+    spec.most = most;
     let mut out = Outline {
         description: value.text("description").trim().to_owned(),
         deprecated: value.is_true("deprecated"),
@@ -71,7 +105,9 @@ pub(crate) fn outline(root: &Value, source: Source, item: &Value, value: &Value)
         if spec.swagger && place == "body" {
             let consumes = media_types(root, value, "consumes");
             let example = Some(param.get("x-example")).filter(|e| !e.is_null());
-            out.body = Some(spec.content(consumes, param.get("schema"), example));
+            let mut body = spec.content(consumes, param.get("schema"), example);
+            body.required = param.is_true("required");
+            out.body = Some(body);
             continue;
         }
         let place = if place == "formData" {
@@ -86,6 +122,9 @@ pub(crate) fn outline(root: &Value, source: Source, item: &Value, value: &Value)
     if !spec.swagger {
         let body = spec.resolve(value.get("requestBody"), "");
         out.body = spec.preferred(body);
+        if let Some(content) = &mut out.body {
+            content.required = body.is_true("required");
+        }
     }
     spec.answering = true;
     for (code, response) in value.get("responses").entries() {
@@ -117,22 +156,22 @@ pub(crate) fn outline(root: &Value, source: Source, item: &Value, value: &Value)
     out
 }
 
-/// The media type Swagger 2.0 gives for the whole of an operation.
-fn media_types(root: &Value, operation: &Value, key: &str) -> String {
+/// The media types Swagger 2.0 gives for the whole of an operation.
+fn media_types(root: &Value, operation: &Value, key: &str) -> Vec<String> {
     let own = operation.get(key).as_array();
-    own.or_else(|| root.get(key).as_array())
-        .unwrap_or_default()
-        .iter()
-        .map(Value::as_text)
-        .min_by_key(|m| rank(m))
-        .unwrap_or_else(|| "application/json".to_owned())
+    let given = own.or_else(|| root.get(key).as_array()).unwrap_or_default();
+    if given.is_empty() {
+        return vec!["application/json".to_owned()];
+    }
+    given.iter().map(Value::as_text).collect()
 }
 
 impl<'a> Spec<'a> {
     /// The preferred media type of an OpenAPI 3 body or response.
     fn preferred(&mut self, holder: &'a Value) -> Option<Content> {
-        let content = holder.get("content").entries().iter();
-        let (media, spec) = content.min_by_key(|(m, _)| rank(m))?;
+        let content = holder.get("content").entries();
+        let medias = content.iter().map(|(media, _)| media.clone()).collect();
+        let (_, spec) = content.iter().min_by_key(|(m, _)| rank(m))?;
         let spec = self.resolve(spec, "");
         let mut example = Some(spec.get("example")).filter(|e| !e.is_null());
         if example.is_none()
@@ -141,17 +180,24 @@ impl<'a> Spec<'a> {
             let value = self.resolve(first, "").get("value");
             example = Some(value).filter(|e| !e.is_null());
         }
-        Some(self.content(media.clone(), spec.get("schema"), example))
+        Some(self.content(medias, spec.get("schema"), example))
     }
 
-    fn content(&mut self, media: String, schema: &'a Value, example: Option<&Value>) -> Content {
-        let mut left = MOST_FIELDS;
+    fn content(
+        &mut self,
+        medias: Vec<String>,
+        schema: &'a Value,
+        example: Option<&Value>,
+    ) -> Content {
+        let media = medias.iter().min_by_key(|m| rank(m)).cloned();
+        let media = media.unwrap_or_default();
+        let mut left = self.most.unwrap_or(MOST_FIELDS);
         let whole = self.field(schema, None, 0, &mut Vec::new(), &mut left);
         // Forms are lists of fields already.
         let is_form = matches!(rank(&media), 2 | 3);
         let is_json = ContentKind::of_media(&media) == ContentKind::Json;
         let example = match example {
-            _ if is_form => String::new(),
+            _ if is_form || self.most.is_some() => String::new(),
             Some(given) => body_text(given),
             None if is_binary(self.resolve(schema, "")) => String::new(),
             None => match self.sample(schema, 0, "") {
@@ -162,6 +208,9 @@ impl<'a> Spec<'a> {
         };
         Content {
             media,
+            medias,
+            required: false,
+            cut: left == 0,
             whole,
             example,
         }
@@ -207,6 +256,10 @@ impl<'a> Spec<'a> {
             kind: self.kind(schema, 0, ""),
             required,
             description: self.about_values(&text, schema),
+            allowed: self.allowed(schema, 0, ""),
+            default: self.default_of(schema),
+            nullable: self.is_nullable(schema),
+            limits: self.limits(schema),
             fields: self.fields_of(schema, depth, stack, left),
         }
     }
@@ -300,13 +353,55 @@ impl<'a> Spec<'a> {
             .map_or_else(|| format!("Option {}", ix + 1), str::to_owned)
     }
 
+    /// What leaving a value out means, where it is sent.
+    fn default_of(&mut self, schema: &'a Value) -> Option<String> {
+        let default = self.resolve(schema, "").get("default");
+        if self.answering || default.is_null() {
+            return None;
+        }
+        Some(match default {
+            Value::Array(_) | Value::Object(_) => default.to_json(),
+            Value::String(text) if text.is_empty() => "empty".to_owned(),
+            other => other.as_text(),
+        })
+    }
+
+    fn is_nullable(&mut self, schema: &'a Value) -> bool {
+        let schema = self.resolve(schema, "");
+        is_nullable(schema)
+            || schema.str("type") == Some("null")
+            || ["oneOf", "anyOf"].iter().any(|choice| {
+                let mut choices = schema.array(choice).iter();
+                choices.any(|one| one.str("type") == Some("null") || is_nullable(one))
+            })
+    }
+
+    /// The limits of a schema, or of the only one it has beside null.
+    fn limits(&mut self, schema: &'a Value) -> Limits {
+        let mut schema = self.resolve(schema, "");
+        for _ in 0..MAX_DEPTH {
+            let found = limits(schema);
+            if found != Limits::default() {
+                return found;
+            }
+            let only = ["oneOf", "anyOf", "allOf"].iter().find_map(|choice| {
+                let real = schema.array(choice).iter();
+                let mut real = real.filter(|s| s.str("type") != Some("null"));
+                real.next().filter(|_| real.next().is_none())
+            });
+            let Some(only) = only else { break };
+            schema = self.resolve(only, "");
+        }
+        Limits::default()
+    }
+
     /// `text`, then which values `schema` takes.
     fn about_values(&mut self, text: &str, schema: &'a Value) -> String {
         let mut values = Vec::new();
         let allowed = self.allowed(schema, 0, "");
         let schema = self.resolve(schema, "");
         match allowed.as_slice() {
-            [] => values.extend(limits(schema)),
+            [] => values.extend(limits(schema).words),
             [only] => values.push(format!("always {only}")),
             [most @ .., last] if allowed.len() <= MOST_VALUES => {
                 values.push(format!("{} or {last}", most.join(", ")));
@@ -317,13 +412,7 @@ impl<'a> Spec<'a> {
                 allowed.len() - MOST_VALUES
             )),
         }
-        let default = schema.get("default");
-        if !self.answering && !default.is_null() {
-            let default = match default {
-                Value::Array(_) | Value::Object(_) => default.to_json(),
-                Value::String(text) if text.is_empty() => "empty".to_owned(),
-                other => other.as_text(),
-            };
+        if let Some(default) = self.default_of(schema) {
             values.push(format!("{default} if left out"));
         }
         let values = values.join(", ");
@@ -337,8 +426,7 @@ impl<'a> Spec<'a> {
     }
 }
 
-/// How large, long or many a value may be, in words.
-fn limits(schema: &Value) -> Vec<String> {
+fn limits(schema: &Value) -> Limits {
     let number = |key: &str| match schema.get(key) {
         Value::Number(number) => Some(number.as_str()),
         _ => None,
@@ -351,6 +439,8 @@ fn limits(schema: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let least = side("minimum", "exclusiveMinimum");
     let most = side("maximum", "exclusiveMaximum");
+    let owned = |limit: Option<(&str, bool)>| limit.map(|(n, out)| (n.to_owned(), out));
+    let mut ranges = [(owned(least), owned(most)), (None, None), (None, None)];
     match (least, most) {
         (Some((a, false)), Some((b, false))) => out.push(format!("{a} to {b}")),
         (least, most) => {
@@ -370,13 +460,18 @@ fn limits(schema: &Value) -> Vec<String> {
             }));
         }
     }
-    for (least, most, one, several) in [
+    for (range, (least, most, one, several)) in ranges[1..].iter_mut().zip([
         ("minLength", "maxLength", "character", "characters"),
         ("minItems", "maxItems", "item", "items"),
-    ] {
+    ]) {
         let unit = |n: &str| if n == "1" { one } else { several };
         let least = number(least).filter(|n| *n != "0");
-        out.extend(match (least, number(most)) {
+        let most = number(most);
+        *range = (
+            owned(least.map(|n| (n, false))),
+            owned(most.map(|n| (n, false))),
+        );
+        out.extend(match (least, most) {
             (Some(a), Some(b)) if a == b => Some(format!("{a} {}", unit(a))),
             (Some(a), Some(b)) => Some(format!("{a} to {b} {several}")),
             (Some(a), None) => Some(format!("at least {a} {}", unit(a))),
@@ -384,8 +479,13 @@ fn limits(schema: &Value) -> Vec<String> {
             (None, None) => None,
         });
     }
-    if let Some(pattern) = schema.str("pattern") {
+    let pattern = schema.str("pattern").map(str::to_owned);
+    if let Some(pattern) = &pattern {
         out.push(format!("matches {pattern}"));
     }
-    out
+    Limits {
+        words: out,
+        ranges,
+        pattern,
+    }
 }

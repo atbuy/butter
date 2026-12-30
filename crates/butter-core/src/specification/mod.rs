@@ -11,6 +11,7 @@
 //!
 //! Only files on this computer are read, and nothing they refer to.
 
+pub mod across;
 pub mod address;
 mod schema;
 pub mod sync;
@@ -24,7 +25,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use toml_edit::{DocumentMut, Item, value};
 
-pub use crate::import::openapi::outline::{Answer, Content, Field, Outline};
+pub use crate::import::openapi::outline::{Answer, Content, Field, Limits, Outline};
 pub use address::Address;
 pub use schema::Problem;
 use schema::{At, Checker, Rules, grouped};
@@ -284,7 +285,13 @@ impl Specification {
 
     /// What `operation` takes and answers with, to be read.
     pub fn outline(&self, operation: &Operation<'_>) -> Outline {
-        outline::outline(&self.root, self.source, operation.item, operation.value)
+        outline::outline(
+            &self.root,
+            self.source,
+            operation.item,
+            operation.value,
+            None,
+        )
     }
 
     /// The operation named `GET /orders/{id}`, or by its `operationId`.

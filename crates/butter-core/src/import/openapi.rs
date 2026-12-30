@@ -176,6 +176,8 @@ struct Spec<'a> {
     fields: Vec<Field>,
     /// Where the description was fetched from.
     address: Option<url::Url>,
+    /// For an outline that is compared: how many fields of a body to list.
+    most: Option<usize>,
 }
 
 impl<'a> Spec<'a> {
@@ -188,6 +190,7 @@ impl<'a> Spec<'a> {
             answering: false,
             fields: Vec::new(),
             address: None,
+            most: None,
         }
     }
 
