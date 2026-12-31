@@ -294,3 +294,129 @@ fn what_cannot_be_used_is_said() {
     let both = fails(dir.path(), &["api.yaml", "--spec", "api.yaml"]);
     assert!(both.contains("--spec goes with a collection"), "{both}");
 }
+
+#[test]
+fn a_client_that_goes_away_does_not_stop_it() {
+    let dir = shop();
+    // Too long to be sent in one go.
+    let long = EXAMPLES.replace("{\"id\": 7}", &format!("\"{}\"", "x".repeat(4_000_000)));
+    fs::write(dir.path().join("shop/orders/create.examples.toml"), long).unwrap();
+    let mut server = Server::start(dir.path(), &["shop", "--delay", "20ms"]);
+    for _ in 0..10 {
+        let mut stream = TcpStream::connect(&server.host).unwrap();
+        let request = "POST /orders HTTP/1.1\r\nHost: x\r\n\r\n";
+        stream.write_all(request.repeat(3).as_bytes()).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(server.child.try_wait().unwrap().is_none());
+    assert_eq!(server.ask("GET /orders/5").0, 200);
+}
+
+/// Beside a shell script.
+#[cfg(unix)]
+mod beside {
+    use super::*;
+
+    fn with(dir: &Path, script: &str) -> Command {
+        command(dir, &["shop", "--port", "0", "--", "sh", "-c", script])
+    }
+
+    #[test]
+    fn a_command_gets_the_address_and_its_exit_code_is_kept() {
+        let dir = shop();
+        // It asks the address it was given.
+        let butter = env!("CARGO_BIN_EXE_butter");
+        let request = r#"name = "Ask"\nmethod = "GET"\nurl = "%s/orders/5"\n"#;
+        let script = format!(
+            "printf '{request}' $BUTTER_MOCK_URL > shop/ask.butter; '{butter}' run shop/ask.butter > asked; echo mine; exit 7"
+        );
+        let output = with(dir.path(), &script).output().unwrap();
+        assert_eq!(output.status.code(), Some(7), "{output:?}");
+        assert_eq!(output.stdout, b"mine\n");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(log.starts_with("Shop on http://127.0.0.1:"), "{log}");
+        assert!(log.contains("\n4 requests, 3 with an answer.\n"), "{log}");
+        assert!(log.contains("/orders/5"), "{log}");
+        assert!(log.ends_with("Specification\n"), "{log}");
+    }
+
+    #[test]
+    fn a_command_ended_by_a_signal_is_told_as_a_shell_does() {
+        let dir = shop();
+        let status = with(dir.path(), "kill -KILL $$").output().unwrap().status;
+        assert_eq!(status.code(), Some(137));
+    }
+
+    #[test]
+    fn a_request_to_stop_is_passed_on() {
+        let dir = shop();
+        let script = "trap 'echo cleaned; exit 3' TERM; echo ready; while :; do sleep 0.05; done";
+        let mut child = with(dir.path(), script)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "ready");
+        let id = child.id().to_string();
+        let kill = Command::new("kill").args(["-TERM", &id]).status().unwrap();
+        assert!(kill.success());
+        assert_eq!(lines.next().unwrap().unwrap(), "cleaned");
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+    }
+
+    // For `env --default-signal`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ctrl_c_is_left_to_the_command() {
+        use std::os::unix::process::CommandExt as _;
+
+        let dir = shop();
+        let script = "trap 'echo cleaned; exit 4' INT; echo ready; while :; do sleep 0.05; done";
+        let butter = with(dir.path(), script);
+        // A test run in the background ignores Ctrl+C, and so would these.
+        let mut child = Command::new("env");
+        child.arg("--default-signal=INT").arg(butter.get_program());
+        child.args(butter.get_args()).current_dir(dir.path());
+        for (name, value) in butter.get_envs() {
+            match value {
+                Some(value) => child.env(name, value),
+                None => child.env_remove(name),
+            };
+        }
+        let mut child = child
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "ready");
+        // To both, as a terminal does.
+        let group = format!("-{}", child.id());
+        let kill = Command::new("kill")
+            .args(["-INT", "--", &group])
+            .status()
+            .unwrap();
+        assert!(kill.success());
+        assert_eq!(lines.next().unwrap().unwrap(), "cleaned");
+        assert_eq!(child.wait().unwrap().code(), Some(4));
+    }
+
+    #[test]
+    fn a_command_that_is_not_there_is_said() {
+        let dir = shop();
+        let output = command(
+            dir.path(),
+            &["shop", "--port", "0", "--", "no-such-command"],
+        )
+        .output()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            said.contains("error: can't run `no-such-command`: "),
+            "{said}"
+        );
+    }
+}

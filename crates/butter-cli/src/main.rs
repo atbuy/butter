@@ -129,6 +129,7 @@ Examples:
   butter mock shop-api --port 8080 --delay 400ms
   butter mock shop-api --answer \"Create order=Out of stock\"
   butter mock shop-api --answer \"GET /orders/{id}=404\"
+  butter mock shop-api -- npm test
 
 Which answer:
   The example saved from the same address, with the same query, comes first.
@@ -148,12 +149,18 @@ While it runs:
   a browser may read the answers, whatever address they are at. A value hidden
   in an example is sent as `hidden`.
 
+Beside a command:
+  What follows -- runs once the server answers, with its address in the
+  BUTTER_MOCK_URL environment variable. When the command ends the server
+  stops, and the exit code is the command's. The log goes to standard error.
+
 Output for scripts:
   --output json prints a document per line: first one with the url, then one
   for each request.
 
 Exit codes:
-  2    the collection or file can't be read, or the port is in use
+  2    the collection or file can't be read, the port is in use, or the
+       command can't be run
   130  it was stopped with Ctrl+C";
 
 #[derive(Debug, Args)]
@@ -186,6 +193,10 @@ pub struct MockArgs {
     /// Output format
     #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
     output: Format,
+
+    /// Run this command beside the server, and stop with it
+    #[arg(last = true, value_name = "COMMAND")]
+    command: Vec<String>,
 }
 
 const CHECK_SECRETS_EXAMPLES: &str = "\
@@ -1670,7 +1681,7 @@ fn main() -> ExitCode {
                 .enable_all()
                 .build()
                 .expect("the async runtime starts");
-            runtime.block_on(mock::mock(args))
+            return runtime.block_on(mock::mock(args));
         }
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "butter", &mut std::io::stdout());

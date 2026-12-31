@@ -131,7 +131,9 @@ fn block(out: &mut String, title: &str, lines: &[&str]) {
 fn argument(out: &mut String, command: &str, arg: &Arg) {
     let mut name = arg.to_string();
     // As the usage line has it: required arguments aren't in brackets.
-    if arg.is_positional() && !arg.is_required_set() {
+    if arg.is_last_set() {
+        name = format!("-- <{}>...", name.trim_matches(['<', '>', '[', ']', '.']));
+    } else if arg.is_positional() && !arg.is_required_set() {
         name = format!("[{}]", name.trim_matches(['<', '>', '[', ']']));
     }
     let _ = write!(out, "### `{command} {name}`\n\n");

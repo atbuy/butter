@@ -987,6 +987,7 @@ dependencies = [
  "dotenvy",
  "jiff 0.2.46",
  "rmcp",
+ "rustix",
  "serde",
  "serde_json",
  "sigpipe",

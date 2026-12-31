@@ -1,23 +1,27 @@
 //! `butter mock`: a server that answers as the API of a collection would.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::process::{ExitCode, ExitStatus};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use anstream::println;
 use butter_core::collection::{Collection, Node, environments_dir};
 use butter_core::import::operation_key;
 use butter_core::mock::server::{Exchange, Server, Settings, next_free};
 use butter_core::mock::{Choice, Mock, Origin, Reason};
 use butter_core::specification::{Specification, Specifications};
 use serde_json::json;
+#[cfg(unix)]
+use tokio::process::Child;
+use tokio::process::Command;
 
 use crate::import::plural;
-use crate::report::{usage_error, warning};
+use crate::report::usage_error;
 use crate::style::{self, BOLD, DIM, WARN};
 use crate::{Format, MockArgs, Outcome};
 
@@ -45,17 +49,52 @@ struct Read {
 /// The files that were read, and when they last changed.
 type Stamps = BTreeMap<PathBuf, Option<(SystemTime, u64)>>;
 
-pub async fn mock(args: MockArgs) -> Outcome {
-    match serve(&args).await {
-        Ok(never) => match never {},
-        Err(message) => {
-            usage_error(&message);
-            Outcome::Usage
+/// The address, for the command that runs beside the server.
+const URL: &str = "BUTTER_MOCK_URL";
+
+/// Where the server says what it does. Beside a command that is standard
+/// error, so that standard output is the command's alone.
+#[derive(Clone, Copy)]
+struct Log {
+    output: Format,
+    beside: bool,
+}
+
+impl Log {
+    fn line(self, line: &str) {
+        if self.beside {
+            // The command goes on, even when nobody reads this.
+            let _ = writeln!(anstream::stderr(), "{line}");
+        } else if writeln!(anstream::stdout(), "{line}").is_err() {
+            // The reader went away, as in `butter mock | head`.
+            std::process::exit(0);
         }
     }
 }
 
-async fn serve(args: &MockArgs) -> Result<std::convert::Infallible, String> {
+/// Says what the server goes on without, even when nobody reads it.
+fn warning(text: &str) {
+    let _ = writeln!(anstream::stderr(), "{WARN}warning:{WARN:#} {text}");
+}
+
+/// Exits as the command beside it does. Without one, it runs until it is
+/// stopped.
+pub async fn mock(args: MockArgs) -> ExitCode {
+    // A client that goes away before its answer would otherwise stop the
+    // server. The signal stays caught when this is dropped.
+    #[cfg(unix)]
+    let _ = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::pipe());
+    serve(&args).await.unwrap_or_else(|message| {
+        usage_error(&message);
+        ExitCode::from(Outcome::Usage as u8)
+    })
+}
+
+async fn serve(args: &MockArgs) -> Result<ExitCode, String> {
+    let log = Log {
+        output: args.output,
+        beside: !args.command.is_empty(),
+    };
     let source = Source::of(args)?;
     let Read {
         mut mock,
@@ -77,18 +116,71 @@ async fn serve(args: &MockArgs) -> Result<std::convert::Infallible, String> {
     };
     let server = bind(SocketAddr::from((ip, args.port))).await?;
     let started = Started::new(&mock, name, server.address(), args);
-    started.print(args.output);
+    log.line(&started.text(log));
 
     let settings = Arc::new(Settings::new(mock, args.delay));
-    let output = args.output;
-    let running = server.run(Arc::clone(&settings), move |exchange| match output {
-        Format::Pretty => print_pretty(&exchange),
-        Format::Json => print_json(&exchange),
+    let running = server.run(Arc::clone(&settings), move |exchange| {
+        log.line(&match log.output {
+            Format::Pretty => pretty(&exchange),
+            Format::Json => json(&exchange),
+        });
     });
     tokio::select! {
         () = running => unreachable!("the server runs until it is stopped"),
-        never = follow(source, stamps, &settings, &args.answer) => Ok(never),
+        never = follow(source, stamps, &settings, &args.answer) => match never {},
+        ended = beside(&args.command, &started.urls[0]) => ended,
     }
+}
+
+/// Runs the command with the server's address, and exits as it does.
+async fn beside(command: &[String], url: &str) -> Result<ExitCode, String> {
+    let Some((program, args)) = command.split_first() else {
+        return std::future::pending().await;
+    };
+    let failed = |err| format!("can't run `{program}`: {err}");
+    #[cfg(unix)]
+    let mut stop = {
+        use tokio::signal::unix::{SignalKind, signal};
+        signal(SignalKind::terminate()).map_err(failed)?
+    };
+    let mut child = Command::new(program)
+        .args(args)
+        .env(URL, url)
+        .spawn()
+        .map_err(failed)?;
+    // Ctrl+C reaches the command too, which decides what to do with it. The
+    // server answers until the command has ended.
+    #[cfg(unix)]
+    let _ = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+    #[cfg(unix)]
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break status,
+            _ = stop.recv() => terminate(&child),
+        }
+    };
+    #[cfg(not(unix))]
+    let status = child.wait().await;
+    status.map(exit_code).map_err(failed)
+}
+
+/// Passes on a request to stop, which only this process got.
+#[cfg(unix)]
+fn terminate(child: &Child) {
+    let id = child.id().and_then(|id| i32::try_from(id).ok());
+    if let Some(id) = id.and_then(rustix::process::Pid::from_raw) {
+        let _ = rustix::process::kill_process(id, rustix::process::Signal::TERM);
+    }
+}
+
+/// The command's own code, or what a shell says when a signal ended it.
+fn exit_code(status: ExitStatus) -> ExitCode {
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal: Option<i32> = None;
+    let code = status.code().or(signal.map(|signal| 128 + signal));
+    ExitCode::from(code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
 }
 
 async fn bind(address: SocketAddr) -> Result<Server, String> {
@@ -220,7 +312,7 @@ async fn follow(
     mut known: Stamps,
     settings: &Settings,
     chosen: &[(String, String)],
-) -> std::convert::Infallible {
+) -> Infallible {
     let source = Arc::new(source);
     let mut wait = LOOK;
     let mut last = Vec::new();
@@ -371,33 +463,34 @@ impl Started {
         }
     }
 
-    fn print(&self, output: Format) {
+    fn text(&self, log: Log) -> String {
         let (name, count) = (&self.name, self.requests);
-        if output == Format::Json {
-            println!(
-                "{}",
-                json!({
-                    "event": "started",
-                    "name": name,
-                    "url": self.urls[0],
-                    "urls": self.urls,
-                    "requests": count,
-                    "answered": self.answered,
-                })
-            );
-            return;
+        if log.output == Format::Json {
+            return json!({
+                "event": "started",
+                "name": name,
+                "url": self.urls[0],
+                "urls": self.urls,
+                "requests": count,
+                "answered": self.answered,
+            })
+            .to_string();
         }
-        println!("{BOLD}{name}{BOLD:#} on {BOLD}{}{BOLD:#}", self.urls[0]);
-        for url in &self.urls[1..] {
-            println!("For other devices: {BOLD}{url}{BOLD:#}");
-        }
+        let mut lines = vec![format!(
+            "{BOLD}{name}{BOLD:#} on {BOLD}{}{BOLD:#}",
+            self.urls[0]
+        )];
+        let others = self.urls[1..].iter();
+        lines.extend(others.map(|url| format!("For other devices: {BOLD}{url}{BOLD:#}")));
         let requests = plural(count, "request", "requests");
         let with = if self.answered == count {
             String::new()
         } else {
             format!(", {} with an answer", self.answered)
         };
-        println!("{requests}{with}. Stop with Ctrl+C.\n");
+        let stop = if log.beside { "" } else { " Stop with Ctrl+C." };
+        lines.push(format!("{requests}{with}.{stop}\n"));
+        lines.join("\n")
     }
 }
 
@@ -411,7 +504,7 @@ fn own_address() -> Option<std::net::IpAddr> {
     (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
-fn print_pretty(exchange: &Exchange) {
+fn pretty(exchange: &Exchange) -> String {
     let at = jiff::Timestamp::try_from(exchange.at)
         .unwrap_or_default()
         .to_zoned(jiff::tz::TimeZone::system())
@@ -428,13 +521,13 @@ fn print_pretty(exchange: &Exchange) {
         let why = exchange.problem().unwrap_or_default();
         format!("{WARN}{why}{WARN:#}")
     };
-    println!(
+    format!(
         "{DIM}{at}{DIM:#}  {method_style}{method:<7}{method_style:#} {:<24} {status_style}{status}{status_style:#}  {by}",
         exchange.target
-    );
+    )
 }
 
-fn print_json(exchange: &Exchange) {
+fn json(exchange: &Exchange) -> String {
     let at = jiff::Timestamp::try_from(exchange.at).unwrap_or_default();
     let mut line = json!({
         "event": "request",
@@ -464,5 +557,5 @@ fn print_json(exchange: &Exchange) {
         }
         Err(_) => line["problem"] = json!(exchange.problem()),
     }
-    println!("{line}");
+    line.to_string()
 }

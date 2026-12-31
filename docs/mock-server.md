@@ -74,6 +74,22 @@ Pages in a browser may read the answers from any address, so the app you are mak
 
 Only your computer can reach the server. To try the app on a phone in the same network, add `--lan`, which also prints the address to use there. Anyone in that network can then read the answers.
 
+## Beside your tests
+
+Give a command after `--`, and it runs with the server beside it:
+
+```sh
+butter mock shop-api -- npm test
+```
+
+The command starts once the server answers. When it ends, the server stops, and the exit code is the command's, so a failed test fails the job in CI too. The log goes to standard error, apart from what the command prints.
+
+The address is in the `BUTTER_MOCK_URL` environment variable. If your app reads it from another one, set that in a shell. With `--port 0`, several can run at once:
+
+```sh
+butter mock shop-api --port 0 -- sh -c 'API_URL=$BUTTER_MOCK_URL npm test'
+```
+
 ## In scripts
 
 `--port 0` takes any free port, and `--output json` prints a line for each event. The first has the address:

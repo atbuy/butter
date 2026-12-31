@@ -436,7 +436,7 @@ Answer as the API would, from saved examples and the specification.
 Starts a server on this computer that answers the requests of a collection, or the operations of an OpenAPI or Swagger file, for an app you are making or testing. Nothing is sent to the real API.
 
 ```sh
-butter mock [OPTIONS] [PATH]
+butter mock [OPTIONS] [PATH] [-- <COMMAND>...]
 ```
 
 ### `mock [PATH]`
@@ -472,6 +472,10 @@ Output format. Short form: `-o`. The default is `pretty`.
 | `pretty` | Readable, colored lines        |
 | `json`   | One JSON document, for scripts |
 
+### `mock -- <COMMAND>...`
+
+Run this command beside the server, and stop with it.
+
 ### `mock`: examples
 
 ```sh
@@ -480,6 +484,7 @@ butter mock openapi.yaml
 butter mock shop-api --port 8080 --delay 400ms
 butter mock shop-api --answer "Create order=Out of stock"
 butter mock shop-api --answer "GET /orders/{id}=404"
+butter mock shop-api -- npm test
 ```
 
 ### `mock`: which answer
@@ -494,16 +499,20 @@ The example saved from the same address, with the same query, comes first. Then 
 
 Examples and requests you change are read again within a second or two. Paths work with and without that of the API's address, such as /v1. Pages in a browser may read the answers, whatever address they are at. A value hidden in an example is sent as `hidden`.
 
+### `mock`: beside a command
+
+What follows `--` runs once the server answers, with its address in the `BUTTER_MOCK_URL` environment variable. When the command ends the server stops, and the exit code is the command's. The log goes to standard error.
+
 ### `mock`: output for scripts
 
 `--output` json prints a document per line: first one with the url, then one for each request.
 
 ### `mock`: exit codes
 
-| Code | Meaning                                                     |
-|------|-------------------------------------------------------------|
-| 2    | the collection or file can't be read, or the port is in use |
-| 130  | it was stopped with Ctrl+C                                  |
+| Code | Meaning                                                                               |
+|------|---------------------------------------------------------------------------------------|
+| 2    | the collection or file can't be read, the port is in use, or the command can't be run |
+| 130  | it was stopped with Ctrl+C                                                            |
 
 ## butter new
 

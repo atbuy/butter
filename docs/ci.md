@@ -122,6 +122,10 @@ Tags are set on the request's Docs tab in the app, or in its file: `tags = ["smo
 
 `--check-tests` also fails tests that would pass whatever the API answers. See [Tests that can't fail](scripts.md#tests-that-cant-fail).
 
+## Testing an app without its API
+
+`butter mock shop-api -- npm test` runs your app's tests with a server that answers as the API would, and exits as they do. See [Mock server](mock-server.md#beside-your-tests).
+
 ## Rounds and data files
 
 `--iterations 5` runs the requests five times. `--data rows.csv` runs them once for each row of a CSV file, whose first line names the columns, or of a JSON file holding a list of objects. A row's values fill `{{placeholders}}` and are there for scripts as iteration data. `--delay 200ms` waits between requests, and `--bail` stops at the first failure.
