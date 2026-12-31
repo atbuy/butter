@@ -279,15 +279,16 @@ fn the_specification_answers_what_has_no_example() {
     assert_eq!(mock.routes()[6].path, "/reports/{name}.csv");
 }
 
-#[test]
-fn every_answer_of_a_specification_fits_it() {
-    let shop = Shop::new();
-    let specification = specification(&shop);
-    let mock = Mock::of_specification(&specification);
-    assert_eq!(mock.routes().len(), 6);
-    for operation in specification.operations() {
+/// The body of every answer, each found to fit the specification.
+fn fitting_answers(specification: &Specification) -> Vec<String> {
+    let mock = Mock::of_specification(specification);
+    let operations = specification.operations();
+    assert_eq!(mock.routes().len(), operations.len());
+    let mut bodies = Vec::new();
+    for operation in operations {
         let target = operation.path.replace("{id}", "7").replace("{name}", "may");
         let answer = mock.answer(&ask(operation.method, &target)).unwrap();
+        bodies.push(String::from_utf8(answer.body.clone()).unwrap());
         let response = Response {
             version: "HTTP/1.1".to_owned(),
             status: answer.status,
@@ -298,8 +299,134 @@ fn every_answer_of_a_specification_fits_it() {
             decode_error: None,
         };
         let checked = specification.check(&operation, &response);
-        assert!(checked.matches(), "{checked:?}");
+        assert!(checked.matches(), "{checked:?}\n{}", bodies.last().unwrap());
     }
+    bodies
+}
+
+#[test]
+fn every_answer_of_a_specification_fits_it() {
+    assert_eq!(fitting_answers(&specification(&Shop::new())).len(), 6);
+}
+
+const LIMITED: &str = r##"
+openapi: 3.0.3
+info: { title: Shop, version: "1" }
+paths:
+  /products:
+    get:
+      responses:
+        "200":
+          description: All
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  products: { type: array, items: { $ref: "#/components/schemas/Product" } }
+                  total: { type: integer }
+  /limits:
+    get:
+      responses:
+        "200": { description: Odd, content: { application/json: { schema: { $ref: "#/components/schemas/Limits" } } } }
+  /broken:
+    get:
+      responses:
+        "404": { description: No, content: { application/json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+components:
+  schemas:
+    Status: { type: string, enum: [open, closed] }
+    Product:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        price: { type: number }
+        status: { allOf: [{ $ref: "#/components/schemas/Status" }], description: Where it is }
+        maker: { $ref: "#/components/schemas/Company" }
+        tags: { type: array, items: { type: string } }
+        createdAt: { type: string, format: date-time }
+        inStock: { type: boolean }
+    Company: { type: object, properties: { name: { type: string }, email: { type: string } } }
+    Problem:
+      type: object
+      properties: { status: { type: integer }, code: { type: string }, message: { type: string } }
+    Limits:
+      type: object
+      properties:
+        sku: { type: string, pattern: "^[A-Z]{3}-\\d{4}$" }
+        country: { type: string, maxLength: 2 }
+        secret: { type: string, minLength: 32, maxLength: 40 }
+        note: { type: string, maxLength: 5 }
+        id: { type: integer, minimum: 1000 }
+        price: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 0.5 }
+        pack: { type: integer, multipleOf: 12, maximum: 30 }
+        share: { type: number, multipleOf: 0.01, maximum: 1 }
+        depth: { type: integer, maximum: -5 }
+        time: { type: string, format: time }
+        codes: { type: array, minItems: 3, uniqueItems: true, items: { type: string, pattern: "^[a-z]{2}$" } }
+        only: { type: array, maxItems: 1, items: { type: integer } }
+        none: { type: array, maxItems: 0, items: { type: integer } }
+"##;
+
+#[test]
+fn an_answer_made_from_a_schema_is_believable() {
+    let shop = Shop::new();
+    shop.write("limited.yaml", LIMITED);
+    let specification = Specification::read(&shop.0.path().join("limited.yaml")).unwrap();
+    let bodies = fitting_answers(&specification);
+    let read = |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap();
+    let product = |id: u8,
+                   name: &str,
+                   price: serde_json::Value,
+                   status: &str,
+                   maker: &str,
+                   email: &str,
+                   tag: &str,
+                   day: u8| {
+        serde_json::json!({
+            "id": id, "name": name, "price": price, "status": status,
+            "maker": { "name": maker, "email": email }, "tags": [tag],
+            "createdAt": format!("2026-01-{day}T09:30:00Z"), "inStock": true,
+        })
+    };
+    let products = [
+        product(
+            1,
+            "Desk lamp",
+            24.5.into(),
+            "open",
+            "Harbor Supply",
+            "maya@example.com",
+            "home",
+            15,
+        ),
+        product(
+            2,
+            "Oak chair",
+            89.into(),
+            "closed",
+            "Cedar Works",
+            "omar@example.com",
+            "office",
+            16,
+        ),
+    ];
+    assert_eq!(
+        read(&bodies[0]),
+        serde_json::json!({ "products": products, "total": 2 })
+    );
+    let limits = read(&bodies[1]);
+    assert_eq!(limits["sku"], "ABC-5678");
+    assert_eq!(limits["country"], "US");
+    assert_eq!(limits["codes"].as_array().unwrap().len(), 3);
+    assert_eq!(limits["none"], serde_json::json!([]));
+    assert_eq!(
+        read(&bodies[2]),
+        serde_json::json!({ "status": 404, "code": "not_found", "message": "Not Found" })
+    );
+    // The same every time.
+    assert_eq!(fitting_answers(&specification), bodies);
 }
 
 #[test]

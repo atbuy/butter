@@ -24,11 +24,21 @@ use crate::model::{
     About, ApiKeyPlacement, Auth, Body, ContentKind, Defaults, Environment, Example,
     ExampleRequest, ExampleResponse, FormPart, KeyValue, Method, PartValue, Request, Variable,
 };
+use crate::specification::{self, Fitting};
 
+mod believable;
 pub(crate) mod outline;
+
+use believable::Place;
 
 /// How deep a schema is followed when making an example from it.
 const MAX_DEPTH: usize = 8;
+/// How many items a list in an answer has, unless it is in another one.
+const ITEMS: usize = 2;
+/// The most it has, whatever its schema asks for.
+const MOST_ITEMS: usize = 20;
+/// The longest text that is made up to be long enough.
+const MOST_LETTERS: usize = 10_000;
 /// How many `$ref`s in a row are followed before giving up on a loop.
 const MAX_HOPS: usize = 32;
 
@@ -176,11 +186,14 @@ type Security = (Auth, Option<KeyValue>);
 struct Spec<'a> {
     root: &'a Value,
     swagger: bool,
+    fitting: Fitting<'a>,
     report: Report,
     /// Variables the auth fills in: secret, set per environment.
     credentials: Vec<String>,
     /// While responses are read: samples have what only the server sets.
     answering: bool,
+    /// What is known of the value being made, while responses are read.
+    place: Place,
     /// The fields of the body of the operation being read.
     fields: Vec<Field>,
     /// Where the description was fetched from.
@@ -196,9 +209,11 @@ impl<'a> Spec<'a> {
         Self {
             root,
             swagger: matches!(source, Source::OpenApi { major: 2, .. }),
+            fitting: Fitting::new(root, source),
             report: Report::default(),
             credentials: Vec::new(),
             answering: false,
+            place: Place::default(),
             fields: Vec::new(),
             address: None,
             within: None,
@@ -987,10 +1002,9 @@ impl<'a> Spec<'a> {
             if !response.is_object() {
                 continue;
             }
-            // `2XX` stands for any such status, `default` for all others.
-            let status = code.to_ascii_uppercase().replace("XX", "00").parse::<u16>();
-            let status = status.ok().filter(|s| (100..1000).contains(s));
-            let reason = status.map_or("", crate::http::status_reason).to_owned();
+            self.place.status = status_of(code);
+            let (status, reason) = self.place.status.clone().unzip();
+            let reason = reason.unwrap_or_default();
             let described = response.text("description");
             let mut headers = self.response_headers(response, at);
             let (media, bodies) = self.response_bodies(op, response, at);
@@ -1409,7 +1423,10 @@ impl<'a> Spec<'a> {
             }
             stack.push(target);
             let resolved = self.resolve(schema, at);
+            let name = target.rsplit('/').next().unwrap_or_default().to_owned();
+            let before = std::mem::replace(&mut self.place.schema, name);
             let value = self.sample_in(resolved, depth, stack, at);
+            self.place.schema = before;
             stack.pop();
             return value;
         }
@@ -1421,14 +1438,17 @@ impl<'a> Spec<'a> {
                 return schema.get(given).clone();
             }
         }
-        if let Some(first) = schema.array("examples").first() {
-            return first.clone();
-        }
-        if let Some(first) = schema.array("enum").first() {
-            return first.clone();
+        for given in ["examples", "enum"] {
+            let given = schema.array(given);
+            if !given.is_empty() {
+                // The items of a list aren't all the same.
+                return given[self.place.nth % given.len()].clone();
+            }
         }
         for choice in ["oneOf", "anyOf"] {
-            if let Some(first) = schema.array(choice).first() {
+            let choices = schema.array(choice);
+            let first = choices.iter().find(|c| c.str("type") != Some("null"));
+            if let Some(first) = first.or(choices.first()) {
                 return self.sample_in(first, depth + 1, stack, at);
             }
         }
@@ -1442,37 +1462,19 @@ impl<'a> Spec<'a> {
         };
         let has_properties = !schema.get("properties").is_null() || !schema.get("allOf").is_null();
         match kind.as_str() {
-            "object" | "" if has_properties => {
-                let mut entries = Vec::new();
-                for (name, property) in self.properties_in(schema, stack, at) {
-                    // Set by the server, or only ever sent to it.
-                    let hidden = if self.answering {
-                        "writeOnly"
-                    } else {
-                        "readOnly"
-                    };
-                    if property.is_true(hidden) {
-                        continue;
-                    }
-                    let value = self.sample_in(property, depth + 1, stack, at);
-                    // Left out: a schema holding itself, or one too deep.
-                    if !value.is_null() || is_nullable(property) {
-                        entries.push((name, value));
-                    }
-                }
-                Value::Object(entries)
-            }
+            "object" | "" if has_properties => self.sample_object(schema, depth, stack, at),
             "object" => Value::Object(Vec::new()),
-            "array" => {
-                let item = self.sample_in(schema.get("items"), depth + 1, stack, at);
-                Value::Array(if item.is_null() {
-                    Vec::new()
-                } else {
-                    vec![item]
-                })
+            "array" => self.sample_list(schema, depth, stack, at),
+            "integer" | "number" if self.answering => {
+                let numbers = believable::numbers(&self.place, kind == "integer");
+                self.number(schema, numbers)
             }
             "integer" | "number" => Value::Number("0".to_owned()),
-            "boolean" => Value::Bool(false),
+            "boolean" => Value::Bool(self.answering && believable::is_true(&self.place)),
+            "string" if self.answering => {
+                let texts = believable::texts(&self.place, &schema.text("format"));
+                self.text(schema, texts)
+            }
             "string" => Value::String(
                 match schema.text("format").as_str() {
                     "date-time" => "2026-01-01T00:00:00Z",
@@ -1491,6 +1493,196 @@ impl<'a> Spec<'a> {
             ),
             _ => Value::Null,
         }
+    }
+
+    fn sample_object(
+        &mut self,
+        schema: &'a Value,
+        depth: usize,
+        stack: &mut Vec<&'a str>,
+        at: &str,
+    ) -> Value {
+        let properties = self.properties_in(schema, stack, at);
+        if properties.is_empty() {
+            // Such as a `$ref` to an enum, with a description beside it.
+            for part in schema.array("allOf") {
+                let value = self.sample_in(part, depth + 1, stack, at);
+                if !value.is_null() {
+                    return value;
+                }
+            }
+        }
+        let inside = Place {
+            owner: self.place.own_words(),
+            name: String::new(),
+            schema: String::new(),
+            ..self.place.clone()
+        };
+        let outside = std::mem::replace(&mut self.place, inside);
+        let mut entries = Vec::new();
+        for (name, property) in &properties {
+            // Set by the server, or only ever sent to it.
+            let hidden = if self.answering {
+                "writeOnly"
+            } else {
+                "readOnly"
+            };
+            if property.is_true(hidden) {
+                continue;
+            }
+            self.place.name.clone_from(name);
+            let value = self.sample_in(property, depth + 1, stack, at);
+            // Left out: a schema holding itself, or one too deep.
+            if !value.is_null() || is_nullable(property) {
+                entries.push((name.clone(), value));
+            }
+        }
+        self.place = outside;
+        if self.answering {
+            self.count_items(&properties, &mut entries, at);
+        }
+        Value::Object(entries)
+    }
+
+    /// Makes a total beside a list the number of its items.
+    fn count_items(
+        &mut self,
+        properties: &[(String, &'a Value)],
+        entries: &mut [(String, Value)],
+        at: &str,
+    ) {
+        let lists: Vec<(String, usize)> = entries
+            .iter()
+            .filter_map(|(name, value)| Some((name.clone(), value.as_array()?.len())))
+            .collect();
+        for (name, value) in entries {
+            let mut counted = lists
+                .iter()
+                .filter(|(list, _)| believable::counts(name, list));
+            let (Some((_, count)), None) = (counted.next(), counted.next()) else {
+                continue;
+            };
+            let property = properties.iter().find(|(n, _)| n == name);
+            let schema = property.map_or(&Value::Null, |(_, p)| self.resolve(p, at));
+            let given = ["example", "examples", "default", "const", "enum"];
+            let count = Value::Number(count.to_string());
+            if schema.str("type") == Some("integer")
+                && given.iter().all(|key| schema.get(key).is_null())
+                && self.fitting.fits(schema, &count)
+            {
+                *value = count;
+            }
+        }
+    }
+
+    fn sample_list(
+        &mut self,
+        schema: &'a Value,
+        depth: usize,
+        stack: &mut Vec<&'a str>,
+        at: &str,
+    ) -> Value {
+        let items = schema.get("items");
+        let size = |key: &str| schema.text(key).parse::<usize>().ok();
+        let least = size("minItems").unwrap_or(0).min(MOST_ITEMS);
+        let count = if self.answering {
+            let usual = if self.place.listed { 1 } else { ITEMS };
+            usual.max(least).min(size("maxItems").unwrap_or(usize::MAX))
+        } else {
+            1
+        };
+        let outside = self.place.clone();
+        self.place.listed = true;
+        let mut out: Vec<Value> = Vec::new();
+        for i in 0..count {
+            self.place.nth = outside.nth + i;
+            let item = self.sample_in(items, depth + 1, stack, at);
+            if item.is_null() {
+                break;
+            }
+            // Its schema has only one to give.
+            if out.len() < least || !out.contains(&item) {
+                out.push(item);
+            }
+        }
+        self.place = outside;
+        Value::Array(out)
+    }
+
+    /// The first of `numbers` that the schema allows, or one near its
+    /// limits.
+    fn number(&mut self, schema: &'a Value, mut numbers: Vec<String>) -> Value {
+        let limit = |key: &str| schema.text(key).parse::<f64>().ok();
+        let step = limit("multipleOf").filter(|step| *step > 0.0);
+        let low = limit("minimum").or(limit("exclusiveMinimum"));
+        let high = limit("maximum").or(limit("exclusiveMaximum"));
+        if step.is_some() || low.is_some() || high.is_some() {
+            let by = step.unwrap_or(1.0);
+            let nth = f64::from(u32::try_from(self.place.nth).unwrap_or(0));
+            let from = low.map(|low| (low / by).ceil() * by);
+            let to = high.map(|high| (high / by).floor() * by);
+            let near = [
+                from.map(|n| n + by * (nth + 1.0)),
+                from.map(|n| n + by),
+                from,
+                to.map(|n| n - by * (nth + 1.0)),
+                to.map(|n| n - by),
+                to,
+                low.zip(high).map(|(low, high)| f64::midpoint(low, high)),
+                Some(by * (nth + 1.0)),
+            ];
+            numbers.extend(near.into_iter().flatten().map(|n| {
+                let text = format!("{n:.6}");
+                text.trim_end_matches('0').trim_end_matches('.').to_owned()
+            }));
+        }
+        self.first_fitting(schema, numbers.into_iter().map(Value::Number))
+    }
+
+    /// The first of `texts` that the schema allows, or one made for its
+    /// pattern or length.
+    fn text(&mut self, schema: &'a Value, mut texts: Vec<String>) -> Value {
+        let size = |key: &str| schema.text(key).parse::<usize>().ok();
+        let (least, most) = (size("minLength"), size("maxLength"));
+        if let Some(pattern) = schema.str("pattern") {
+            let pattern = specification::ascii_classes(pattern);
+            let least = least.unwrap_or(0);
+            texts.extend(believable::matching(&pattern, least, self.place.nth));
+        }
+        let first = texts[0].clone();
+        if let Some(most) = most {
+            let cut: String = first.chars().take(most).collect();
+            texts.extend([cut.trim_end().to_owned(), cut]);
+        }
+        if let Some(least) = least.filter(|least| (1..=MOST_LETTERS).contains(least)) {
+            let filled = if first.is_empty() { "a" } else { &first };
+            texts.push(filled.chars().cycle().take(least).collect());
+        }
+        self.first_fitting(schema, texts.into_iter().map(Value::String))
+    }
+
+    /// The first value the schema has nothing against, or the first of all.
+    fn first_fitting(&mut self, schema: &'a Value, values: impl Iterator<Item = Value>) -> Value {
+        const LIMITS: [&str; 9] = [
+            "pattern",
+            "minLength",
+            "maxLength",
+            "minimum",
+            "maximum",
+            "exclusiveMinimum",
+            "exclusiveMaximum",
+            "multipleOf",
+            "not",
+        ];
+        let limited = LIMITS.iter().any(|key| !schema.get(key).is_null());
+        let mut values = values.peekable();
+        let first = values.peek().cloned().unwrap_or_default();
+        if !limited {
+            return first;
+        }
+        values
+            .find(|value| self.fitting.fits(schema, value))
+            .unwrap_or(first)
     }
 
     /// The addresses a Swagger description gives, one per scheme.
@@ -1679,6 +1871,14 @@ fn server_name(url: &str, title: Option<&str>) -> String {
 }
 
 /// Whether a schema allows null, so a null example of it is kept.
+/// The status a response is for, and its words. `2XX` stands for any such
+/// status, and `default` for all others.
+fn status_of(code: &str) -> Option<(u16, String)> {
+    let status = code.to_ascii_uppercase().replace("XX", "00").parse().ok();
+    let status = status.filter(|s| (100..1000).contains(s))?;
+    Some((status, crate::http::status_reason(status).to_owned()))
+}
+
 fn is_nullable(schema: &Value) -> bool {
     schema.is_true("nullable")
         || schema

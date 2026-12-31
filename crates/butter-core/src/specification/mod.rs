@@ -31,6 +31,7 @@ pub use crate::import::openapi::outline::{Answer, Content, Field, Limits, Outlin
 pub use address::Address;
 pub use elsewhere::{Elsewhere, Fit, Others, Standing, Unlike};
 pub use schema::Problem;
+pub(crate) use schema::ascii_classes;
 use schema::{At, Checker, Rules, grouped};
 
 use crate::assertions::{self, AssertionResult, Operator};
@@ -144,6 +145,27 @@ impl Checked {
     }
 }
 
+fn rules(source: Source) -> Rules {
+    match source {
+        Source::OpenApi { major: 3, minor } if minor > 0 => Rules::New,
+        _ => Rules::Old,
+    }
+}
+
+/// Tells whether values fit schemas of one description.
+pub(crate) struct Fitting<'a>(Checker<'a>);
+
+impl<'a> Fitting<'a> {
+    pub(crate) fn new(root: &'a Value, source: Source) -> Self {
+        Self(Checker::new(root, rules(source)))
+    }
+
+    /// Whether `schema` has nothing against `value`.
+    pub(crate) fn fits(&mut self, schema: &'a Value, value: &Value) -> bool {
+        self.0.fits(schema, value, &At::Root(""))
+    }
+}
+
 impl Specification {
     /// Reads the description in `file`.
     ///
@@ -200,10 +222,7 @@ impl Specification {
     }
 
     fn rules(&self) -> Rules {
-        match self.source {
-            Source::OpenApi { major: 3, minor } if minor > 0 => Rules::New,
-            _ => Rules::Old,
-        }
+        rules(self.source)
     }
 
     /// Follows a chain of `$ref`s; null when it leads nowhere.

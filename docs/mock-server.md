@@ -42,6 +42,8 @@ Otherwise it is a 404 that says why, and names the closest request when it looks
 
 The path of your API's address, such as `/v1` in `https://api.example.com/v1`, may be there or not. A path that matches word for word goes before one with a parameter: `/orders/latest` before `/orders/{id}`.
 
+An answer made from a schema has values that suit each field's name and keep to its limits: a product's `name` is "Desk lamp", and a `createdAt` is a date. They are the same every time. Examples in the specification always go before them.
+
 Answers don't depend on the body that was sent, so GraphQL requests to one address all get the same one. Values hidden in an example, such as a token, are sent as `hidden`.
 
 ## Choose an answer

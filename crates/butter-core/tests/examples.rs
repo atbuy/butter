@@ -182,7 +182,7 @@ fn swagger_2_responses_too() {
             ("Default response", None)
         ]
     );
-    assert_eq!(examples[0].response.body, "[\n  \"string\"\n]");
+    assert_eq!(examples[0].response.body, "[\n  \"Example\"\n]");
     assert_eq!(examples[1].response.content, ContentKind::Text);
     assert_eq!(examples[1].response.body, "nothing here");
     assert_eq!(examples[2].response.body, "");

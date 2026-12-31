@@ -1027,6 +1027,7 @@ dependencies = [
  "rc2",
  "rcgen",
  "regex",
+ "regex-syntax",
  "rquickjs",
  "rustls",
  "rustls-native-certs",

@@ -935,7 +935,7 @@ fn is_multiple(number: &str, step: &str) -> bool {
 }
 
 /// `\d` and `\w` as JavaScript has them, for ASCII only.
-fn ascii_classes(pattern: &str) -> String {
+pub(crate) fn ascii_classes(pattern: &str) -> String {
     let mut out = String::with_capacity(pattern.len());
     let mut chars = pattern.chars();
     while let Some(c) = chars.next() {

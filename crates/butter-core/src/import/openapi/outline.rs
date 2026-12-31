@@ -1,7 +1,9 @@
 //! What an operation takes and answers with, to be read: its parameters,
 //! and the fields and an example of its body and of each response.
 
-use super::{MAX_DEPTH, Source, Spec, Value, body_text, is_binary, is_nullable, one_line, rank};
+use super::{
+    MAX_DEPTH, Source, Spec, Value, body_text, is_binary, is_nullable, one_line, rank, status_of,
+};
 use crate::model::ContentKind;
 
 /// The most fields listed of one body: schemas that lead to each other can
@@ -137,6 +139,7 @@ pub(crate) fn outline(
     spec.answering = true;
     for (code, response) in value.get("responses").entries() {
         let response = spec.resolve(response, "");
+        spec.place.status = status_of(code);
         let content = if spec.swagger {
             let schema = response.get("schema");
             let example = response.get("examples").entries().iter();
