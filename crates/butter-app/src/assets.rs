@@ -17,6 +17,13 @@ pub const BUILT_IN_THEMES: &[&str] = &[
     include_str!("../assets/themes/slate.json"),
     include_str!("../assets/themes/sage.json"),
     include_str!("../assets/themes/plum.json"),
+    include_str!("../assets/themes/clay.json"),
+    include_str!("../assets/themes/rose.json"),
+    include_str!("../assets/themes/tide.json"),
+    include_str!("../assets/themes/ink.json"),
+    include_str!("../assets/themes/nord.json"),
+    include_str!("../assets/themes/gruvbox.json"),
+    include_str!("../assets/themes/catppuccin.json"),
 ];
 
 /// The UI font and the code font.

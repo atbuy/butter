@@ -1233,3 +1233,38 @@ fn zoom() {
     stage.wait(300);
     keep(&mut stage, "settings");
 }
+
+/// Renders the window in every theme that comes with Butter, and the choice
+/// of them in the settings.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn every_theme() {
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let (_home, root, dir) = prepare();
+        let mut stage = Stage::open(&root, "orders/create-order.butter", appearance, 1.0);
+        stage.act(actions::SendRequest);
+        stage.wait(900);
+        let themes: Vec<String> = stage.cx.update(|cx| {
+            let families = crate::theme::families(cx).iter();
+            families.map(|family| family.name.to_string()).collect()
+        });
+        for theme in &themes {
+            stage
+                .cx
+                .update_window(stage.window.into(), |_, window, cx| {
+                    assert!(crate::theme::select(theme, cx));
+                    crate::theme::apply(appearance, window, cx);
+                })
+                .unwrap();
+            stage.wait(200);
+            let path = dir.join(format!("theme-{}-{name}.png", theme.to_lowercase()));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        }
+        stage.keys("ctrl-,");
+        stage.wait(300);
+        let path = dir.join(format!("theme-settings-{name}.png"));
+        save_small(&stage.picture(), &path);
+        println!("{}", path.display());
+    }
+}

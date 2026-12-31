@@ -513,7 +513,22 @@ mod tests {
             .iter()
             .map(|json| family(json, &base, None).unwrap().name.to_string())
             .collect();
-        assert_eq!(names, ["Butter", "Slate", "Sage", "Plum"]);
+        assert_eq!(
+            names,
+            [
+                "Butter",
+                "Slate",
+                "Sage",
+                "Plum",
+                "Clay",
+                "Rose",
+                "Tide",
+                "Ink",
+                "Nord",
+                "Gruvbox",
+                "Catppuccin"
+            ]
+        );
     }
 
     /// WCAG contrast ratio between two `#RRGGBB` colours.
