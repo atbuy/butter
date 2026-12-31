@@ -11,6 +11,7 @@
 
 - [Scripts and tests](scripts.md)
 - [Check against the specification](specification.md)
+- [Mock server](mock-server.md)
 - [Run tests in CI](ci.md)
 - [AI agents](agents.md)
 - [Git and secrets](git.md)

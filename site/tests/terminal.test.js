@@ -230,3 +230,22 @@ test('the agents guide connects an agent as shown', async t => {
   assert.equal(lines(stdout).replace(/^y\n/, '').replace('[y/N] ✓', '[y/N] y\n✓'), lines(printed));
   assert.match(fs.readFileSync(path.join(home, '.codex/config.toml'), 'utf8'), /\[mcp_servers\.butter\]/);
 });
+
+test('the mock server guide shows real answers', async t => {
+  const { args, printed } = guide('mock-server');
+  const { start, write } = await shop(t);
+  const example = (name, method, path, status) =>
+    `[[example]]\nname = "${name}"\n\n[example.request]\nmethod = "${method}"\nurl = "{{baseUrl}}${path}"\n\n[example.response]\nstatus = ${status}\n`;
+  write('orders/create-order.butter', 'name = "Create order"\nmethod = "POST"\nurl = "{{baseUrl}}/orders"\n');
+  write('orders/create-order.examples.toml', example('Created', 'POST', '/orders', 201));
+  write('orders/get-order.examples.toml', example('Paid order', 'GET', '/orders/1042', 200));
+  const line = start(...args, '--port', '0');
+  const got = [await line(), await line(), await line()];
+  const url = got[0].match(/http:\S+/)[0];
+  for (const [method, path] of [['GET', '/orders/1042'], ['POST', '/orders'], ['GET', '/orders'], ['GET', '/ordrs']]) {
+    await (await fetch(url + path, { method })).text();
+    got.push(await line());
+  }
+  const plain = text => text.replace(/127\.0\.0\.1:\d+/, 'HOST').replace(/^\d\d:\d\d:\d\d/gm, 'TIME').trim();
+  assert.equal(plain(got.join('\n')), plain(printed));
+});

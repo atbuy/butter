@@ -9,11 +9,13 @@
 //! 4. the request's first successful example, or else its first;
 //! 5. the first successful response of the API description.
 //!
-//! Nothing here uses the network.
+//! [`server`] answers over HTTP; nothing else here uses the network.
 
 mod path;
+pub mod server;
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -134,6 +136,31 @@ pub enum Unanswered {
     NoAnswer { route: usize },
     /// The caller asked for an answer there isn't, such as `code=418`.
     NotFound { route: usize, asked: String },
+}
+
+impl Unanswered {
+    /// Why, as sentences: `Nothing answers GET /ordrs. The closest is
+    /// GET /orders.`
+    pub fn text(&self, mock: &Mock, received: &Received<'_>) -> String {
+        let name = |route: usize| mock.routes.get(route).map_or("", |r| r.name.as_str());
+        match self {
+            Unanswered::NoMatch { closest } => {
+                let path = received.target.split('?').next().unwrap_or_default();
+                let mut text = format!("Nothing answers {} {path}.", received.method);
+                if let Some(route) = closest.and_then(|ix| mock.routes.get(ix)) {
+                    let _ = write!(text, " The closest is {} {}.", route.method, route.path);
+                }
+                text
+            }
+            Unanswered::NoAnswer { route } => format!(
+                "{} has no example, and isn't in an API description.",
+                name(*route)
+            ),
+            Unanswered::NotFound { route, asked } => {
+                format!("{} has no answer with {asked}.", name(*route))
+            }
+        }
+    }
 }
 
 /// One of a route's answers.
@@ -480,6 +507,12 @@ impl Route {
     /// Whether it has anything to answer with.
     pub fn has_answer(&self) -> bool {
         !self.examples.is_empty() || !self.described.is_empty()
+    }
+
+    /// Whether the API description says anything of a status, by itself, its
+    /// range or as one of the rest.
+    pub fn describes(&self, status: u16) -> bool {
+        self.described_as(status).is_some()
     }
 
     fn chosen(&self, choice: &Choice) -> Option<Found<'_>> {

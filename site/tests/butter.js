@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
+const readline = require('node:readline');
 
 const root = path.join(__dirname, '../..');
 const command = process.env.BUTTER ?? path.join(process.env.CARGO_TARGET_DIR ?? path.join(root, 'target'), 'debug/butter');
@@ -52,7 +53,14 @@ function collection(t, baseUrl) {
         resolve({ code: error?.code ?? 0, stdout, stderr });
       });
     });
-  return { folder, write: text => fs.writeFileSync(file, text), run, shell };
+  /** Runs `butter` until `t` ends. Each call of the function returned waits for its next line. */
+  const start = (...args) => {
+    const child = spawn(command, args, { cwd: folder, env: quiet, stdio: ['ignore', 'pipe', 'inherit'] });
+    t.after(() => child.kill());
+    const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    return async () => (await lines.next()).value;
+  };
+  return { folder, write: text => fs.writeFileSync(file, text), run, shell, start };
 }
 
 module.exports = { serve, collection };

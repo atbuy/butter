@@ -103,6 +103,8 @@ More about [writing tests](docs/scripts.md) and [running them in CI](docs/ci.md)
 
 Butter can also compare every response with your OpenAPI file, update your requests when it changes without losing your edits, list what no test covers, and find tests that would pass whatever the API answers. [Check against the specification](docs/specification.md)
 
+`butter mock` answers as your API would, from saved examples and your OpenAPI file, to build an app before the API is ready. [Mock server](docs/mock-server.md)
+
 ## Let AI agents help
 
 Claude Code, opencode and Codex can send your requests and write their tests through Butter, as far as you allow: which environments, which hosts and which changes. Secrets stay hidden from them, and the app shows what they did and can ask you before each request. It is all off until you turn it on. [Using AI agents](docs/agents.md)

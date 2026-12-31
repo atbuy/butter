@@ -24,7 +24,7 @@ MAN1 := $(DESTDIR)$(DATADIR)/man/man1
 BASH_COMPLETION := $(DESTDIR)$(DATADIR)/bash-completion/completions/butter
 ZSH_COMPLETION := $(DESTDIR)$(DATADIR)/zsh/site-functions/_butter
 FISH_COMPLETION := $(DESTDIR)$(DATADIR)/fish/vendor_completions.d/butter.fish
-CLI_COMMANDS := run test new list import convert export check-secrets spec spec-untested spec-show spec-changes spec-sync spec-compare mcp mcp-setup update completions man
+CLI_COMMANDS := run test mock new list import convert export check-secrets spec spec-untested spec-show spec-changes spec-sync spec-compare mcp mcp-setup update completions man
 
 # What `make dist` packs, for a release.
 PACKAGE := butter-app-x86_64-linux

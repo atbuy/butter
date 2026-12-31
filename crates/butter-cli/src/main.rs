@@ -10,6 +10,7 @@ mod import;
 mod junit;
 mod list;
 mod mcp;
+mod mock;
 #[cfg(test)]
 mod reference;
 mod report;
@@ -54,6 +55,14 @@ enum Command {
     /// Run a collection's tests, for CI: reports, filters, rounds and data files
     #[command(after_long_help = TEST_EXAMPLES)]
     Test(TestArgs),
+
+    /// Answer as the API would, from saved examples and the specification
+    ///
+    /// Starts a server on this computer that answers the requests of a
+    /// collection, or the operations of an OpenAPI or Swagger file, for an app
+    /// you are making or testing. Nothing is sent to the real API.
+    #[command(after_long_help = MOCK_EXAMPLES)]
+    Mock(MockArgs),
 
     /// Make a new, empty collection
     #[command(after_long_help = NEW_EXAMPLES)]
@@ -111,6 +120,72 @@ enum Command {
         /// A command to print the page of, such as `run` or `spec-show`
         command: Option<String>,
     },
+}
+
+const MOCK_EXAMPLES: &str = "\
+Examples:
+  butter mock shop-api
+  butter mock openapi.yaml
+  butter mock shop-api --port 8080 --delay 400ms
+  butter mock shop-api --answer \"Create order=Out of stock\"
+  butter mock shop-api --answer \"GET /orders/{id}=404\"
+
+Which answer:
+  The example saved from the same address, with the same query, comes first.
+  Then the first example of the request that succeeded, or its first. Without
+  examples, it is the first successful response of the specification, by its
+  own example or made from its schemas. A request nothing fits gets a 404 that
+  names the closest one.
+
+Another answer:
+  --answer sets it until the server stops. A single request can ask for one
+  with a Prefer header: code=404 for a status, or example= and the name of an
+  example.
+
+While it runs:
+  Examples and requests you change are read again within a second or two.
+  Paths work with and without that of the API's address, such as /v1. Pages in
+  a browser may read the answers, whatever address they are at. A value hidden
+  in an example is sent as `hidden`.
+
+Output for scripts:
+  --output json prints a document per line: first one with the url, then one
+  for each request.
+
+Exit codes:
+  2    the collection or file can't be read, or the port is in use
+  130  it was stopped with Ctrl+C";
+
+#[derive(Debug, Args)]
+pub struct MockArgs {
+    /// The collection, or an OpenAPI or Swagger file; @name works too
+    #[arg(default_value = ".")]
+    path: PathBuf,
+
+    /// The port to answer on; 0 for any that is free
+    #[arg(short, long, value_name = "PORT", default_value_t = butter_core::mock::server::PORT)]
+    port: u16,
+
+    /// Wait before each answer, such as 400ms or 1.5s
+    #[arg(long, value_name = "TIME", value_parser = parse_delay, default_value = "0")]
+    delay: Duration,
+
+    /// Always give this answer to a request: the name or status of an example,
+    /// or a status the specification has. Can be given more than once
+    #[arg(long, value_name = "REQUEST=ANSWER", value_parser = parse_answer)]
+    answer: Vec<(String, String)>,
+
+    /// Use this API description instead of the one the collection names
+    #[arg(long, value_name = "FILE")]
+    spec: Option<PathBuf>,
+
+    /// Let other devices in your network use it, such as a phone
+    #[arg(long)]
+    lan: bool,
+
+    /// Output format
+    #[arg(short, long, value_enum, value_name = "FORMAT", default_value_t = Format::Pretty)]
+    output: Format,
 }
 
 const CHECK_SECRETS_EXAMPLES: &str = "\
@@ -1298,6 +1373,16 @@ fn parse_reporter(text: &str) -> Result<ReporterArg, String> {
     Ok(ReporterArg { format, file })
 }
 
+/// `Create order=Out of stock`, as the request and its answer.
+fn parse_answer(text: &str) -> Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((request, answer)) if !request.trim().is_empty() && !answer.trim().is_empty() => {
+            Ok((request.trim().to_owned(), answer.trim().to_owned()))
+        }
+        _ => Err("expected REQUEST=ANSWER, such as \"Create order=404\"".to_owned()),
+    }
+}
+
 /// A wait between requests: 0 is allowed.
 fn parse_delay(text: &str) -> Result<Duration, String> {
     if text
@@ -1518,6 +1603,7 @@ fn resolve_names(command: &mut Command) -> Result<(), String> {
     let path = match command {
         Command::Run(args) => Some(&mut args.path),
         Command::Test(args) => Some(&mut args.path),
+        Command::Mock(args) => Some(&mut args.path),
         Command::Import(args) => args.into.as_mut(),
         Command::Convert(args) => Some(&mut args.collection),
         Command::Export(args) => Some(&mut args.dir),
@@ -1578,6 +1664,13 @@ fn main() -> ExitCode {
                 .build()
                 .expect("the async runtime starts");
             runtime.block_on(test::test(args))
+        }
+        Command::Mock(args) => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("the async runtime starts");
+            runtime.block_on(mock::mock(args))
         }
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "butter", &mut std::io::stdout());

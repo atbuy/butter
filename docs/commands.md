@@ -429,6 +429,82 @@ Python scripts aren't sandboxed, so they run only once allowed: Butter asks at a
 | 2    | wrong usage, a broken request file, no request matched the filters, the collection, environment or data file can't be used, a report can't be written, or sending or Python scripts weren't allowed |
 | 3    | a request got no response: DNS, connection, TLS or timeout                                                                                                                                          |
 
+## butter mock
+
+Answer as the API would, from saved examples and the specification.
+
+Starts a server on this computer that answers the requests of a collection, or the operations of an OpenAPI or Swagger file, for an app you are making or testing. Nothing is sent to the real API.
+
+```sh
+butter mock [OPTIONS] [PATH]
+```
+
+### `mock [PATH]`
+
+The collection, or an OpenAPI or Swagger file; `@name` works too. The default is `.`.
+
+### `mock --port <PORT>`
+
+The port to answer on; 0 for any that is free. Short form: `-p`. The default is `4010`.
+
+### `mock --delay <TIME>`
+
+Wait before each answer, such as 400ms or 1.5s. The default is `0`.
+
+### `mock --answer <REQUEST=ANSWER>`
+
+Always give this answer to a request: the name or status of an example, or a status the specification has. Can be given more than once.
+
+### `mock --spec <FILE>`
+
+Use this API description instead of the one the collection names.
+
+### `mock --lan`
+
+Let other devices in your network use it, such as a phone.
+
+### `mock --output <FORMAT>`
+
+Output format. Short form: `-o`. The default is `pretty`.
+
+| Value    | Meaning                        |
+|----------|--------------------------------|
+| `pretty` | Readable, colored lines        |
+| `json`   | One JSON document, for scripts |
+
+### `mock`: examples
+
+```sh
+butter mock shop-api
+butter mock openapi.yaml
+butter mock shop-api --port 8080 --delay 400ms
+butter mock shop-api --answer "Create order=Out of stock"
+butter mock shop-api --answer "GET /orders/{id}=404"
+```
+
+### `mock`: which answer
+
+The example saved from the same address, with the same query, comes first. Then the first example of the request that succeeded, or its first. Without examples, it is the first successful response of the specification, by its own example or made from its schemas. A request nothing fits gets a 404 that names the closest one.
+
+### `mock`: another answer
+
+`--answer` sets it until the server stops. A single request can ask for one with a Prefer header: `code=404` for a status, or `example=` and the name of an example.
+
+### `mock`: while it runs
+
+Examples and requests you change are read again within a second or two. Paths work with and without that of the API's address, such as /v1. Pages in a browser may read the answers, whatever address they are at. A value hidden in an example is sent as `hidden`.
+
+### `mock`: output for scripts
+
+`--output` json prints a document per line: first one with the url, then one for each request.
+
+### `mock`: exit codes
+
+| Code | Meaning                                                     |
+|------|-------------------------------------------------------------|
+| 2    | the collection or file can't be read, or the port is in use |
+| 130  | it was stopped with Ctrl+C                                  |
+
 ## butter new
 
 Make a new, empty collection.
