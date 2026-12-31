@@ -526,7 +526,8 @@ mod tests {
                 "Ink",
                 "Nord",
                 "Gruvbox",
-                "Catppuccin"
+                "Catppuccin",
+                "Ilford"
             ]
         );
     }

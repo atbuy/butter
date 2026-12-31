@@ -24,6 +24,7 @@ pub const BUILT_IN_THEMES: &[&str] = &[
     include_str!("../assets/themes/nord.json"),
     include_str!("../assets/themes/gruvbox.json"),
     include_str!("../assets/themes/catppuccin.json"),
+    include_str!("../assets/themes/ilford.json"),
 ];
 
 /// The UI font and the code font.
@@ -39,6 +40,12 @@ const FONTS: &[&[u8]] = &[
 
 /// The logo, which [`crate::ui::logo`] draws.
 pub const LOGO: &[u8] = include_bytes!("../assets/logo.svg");
+
+/// The logo while the Ilford theme is in use: a pug, tongue out.
+pub const ILFORD_LOGO: &[u8] = include_bytes!("../assets/logo-ilford.svg");
+
+/// The same pug with fewer lines and bigger eyes, for the header.
+pub const ILFORD_LOGO_SMALL: &[u8] = include_bytes!("../assets/logo-ilford-small.svg");
 
 /// Butter's own files, by the path the UI asks for.
 const FILES: &[(&str, &[u8])] = &[
