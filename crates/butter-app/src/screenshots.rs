@@ -533,8 +533,8 @@ impl Render for Logos {
             .p_3()
             .gap_4()
             .bg(colors.panel)
-            .child(gpui::img("logo.svg").size(px(22.0)))
-            .child(ui::logo(22.0))
+            .child(gpui::img("logo.svg").size(px(28.0)))
+            .child(ui::logo(28.0))
             .child(gpui::img("logo.svg").size(px(44.0)))
             .child(ui::logo(44.0))
     }
@@ -851,7 +851,7 @@ impl Render for ToastWindow {
                             .border_b_1()
                             .border_color(theme.border)
                             .bg(colors.panel)
-                            .child(ui::logo(22.0))
+                            .child(ui::logo(28.0))
                             .child(
                                 div()
                                     .text_size(px(13.0))

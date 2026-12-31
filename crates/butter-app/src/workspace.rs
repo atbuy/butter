@@ -2303,7 +2303,7 @@ impl Workspace {
             .bg(colors.panel)
             .border_b_1()
             .border_color(theme.border)
-            .child(ui::logo(22.0))
+            .child(ui::logo(28.0))
             .child(div().min_w_0().ml(px(-6.0)).child(open.collections.clone()))
             .child(div().flex_1())
             .child(open.environments.clone())
