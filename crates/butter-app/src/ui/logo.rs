@@ -29,22 +29,17 @@ pub fn logo(size: f32) -> Logo {
     Logo { size }
 }
 
-/// The largest size the simpler drawing of a detailed logo is used at.
-const SMALL: f32 = 32.0;
-
 /// Which drawing of the logo to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Drawing {
     Butter,
     Ilford,
-    IlfordSmall,
 }
 
 impl Drawing {
-    /// The drawing for the theme named `theme`, at `size` pixels.
-    fn of(theme: &str, size: f32) -> Self {
+    /// The drawing for the theme named `theme`.
+    fn of(theme: &str) -> Self {
         match theme {
-            "Ilford" if size <= SMALL => Self::IlfordSmall,
             "Ilford" => Self::Ilford,
             _ => Self::Butter,
         }
@@ -54,7 +49,6 @@ impl Drawing {
         match self {
             Self::Butter => assets::LOGO,
             Self::Ilford => assets::ILFORD_LOGO,
-            Self::IlfordSmall => assets::ILFORD_LOGO_SMALL,
         }
     }
 }
@@ -98,7 +92,7 @@ impl RenderOnce for Logo {
             reason = "a logo is at most a few hundred pixels"
         )]
         let side = (self.size * window.scale_factor()).round() as i32;
-        let drawing = Drawing::of(&crate::theme::active_name(cx), self.size);
+        let drawing = Drawing::of(&crate::theme::active_name(cx));
         let source = match rendering(drawing, side, cx) {
             Some(image) => ImageSource::Render(image),
             // Unreachable with the bundled logos; the asset path still draws it.
@@ -114,16 +108,15 @@ mod tests {
 
     #[test]
     fn only_ilford_brings_its_own_logo() {
-        assert_eq!(Drawing::of("Butter", 28.0), Drawing::Butter);
-        assert_eq!(Drawing::of("Nord", 96.0), Drawing::Butter);
-        assert_eq!(Drawing::of("Ilford", 28.0), Drawing::IlfordSmall);
-        assert_eq!(Drawing::of("Ilford", 44.0), Drawing::Ilford);
+        assert_eq!(Drawing::of("Butter"), Drawing::Butter);
+        assert_eq!(Drawing::of("Nord"), Drawing::Butter);
+        assert_eq!(Drawing::of("Ilford"), Drawing::Ilford);
     }
 
     #[gpui::test]
     fn every_drawing_renders_and_is_kept_apart(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            let drawings = [Drawing::Butter, Drawing::Ilford, Drawing::IlfordSmall];
+            let drawings = [Drawing::Butter, Drawing::Ilford];
             let images = drawings.map(|drawing| rendering(drawing, 28, cx).unwrap());
             assert!(!Arc::ptr_eq(&images[0], &images[1]));
             for (drawing, image) in drawings.into_iter().zip(images) {
