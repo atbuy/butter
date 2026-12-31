@@ -113,6 +113,7 @@ impl CodeEditor {
             subscriptions.push(cx.observe(&scope, |this: &mut Self, _, cx| {
                 this.colour_variables(cx);
             }));
+            subscriptions.push(cx.observe_global::<theme::Colors>(Self::colour_variables));
             (scope, colours)
         });
         // Every editor has Vim's state, so Vim keys can be switched on and

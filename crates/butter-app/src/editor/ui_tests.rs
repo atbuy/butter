@@ -962,6 +962,31 @@ fn known_variables_are_coloured_and_unknown_ones_underlined(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn variables_follow_the_theme(cx: &mut TestAppContext) {
+    let (f, cx) = open(TabMode::Tabs, cx);
+    f.show(LIST, true, cx);
+    let input = {
+        let view = f.view(cx);
+        cx.read_entity(&view, |v, _| v.url_input())
+    };
+    let looks = [
+        ("Butter", Appearance::Light),
+        ("Butter", Appearance::Dark),
+        ("Nord", Appearance::Dark),
+    ];
+    for (name, appearance) in looks {
+        cx.update(|window, cx| {
+            assert!(crate::theme::select(name, cx));
+            crate::theme::apply(appearance, window, cx);
+        });
+        cx.run_until_parked();
+        let wanted = cx.update(|_, cx| crate::theme::colors(cx).variable);
+        let drawn = cx.read_entity(&input, |state, _| state.decorations()[0].style.color);
+        assert_eq!(drawn, Some(wanted), "{name} {appearance:?}");
+    }
+}
+
+#[gpui::test]
 fn resting_on_a_variable_shows_where_it_is_set(cx: &mut TestAppContext) {
     let (f, cx) = open(TabMode::Tabs, cx);
     f.show(LIST, true, cx);

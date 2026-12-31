@@ -129,6 +129,10 @@ impl VarInput {
                 // Text set from elsewhere (reloads, the URL and its params
                 // following each other) is coloured too.
                 cx.observe(&state, |this, _, cx| this.decorate(cx)),
+                cx.observe_global::<theme::Colors>(|this, cx| {
+                    this.decorated = None;
+                    this.decorate(cx);
+                }),
             ];
         if let Some(scope) = &scope {
             subscriptions.push(cx.observe(scope, |this, _, cx| {
