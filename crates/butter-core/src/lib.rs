@@ -36,6 +36,7 @@ pub mod import;
 pub mod json_format;
 pub mod known;
 pub mod local;
+pub mod mock;
 pub mod model;
 pub mod prepare;
 pub mod protect;

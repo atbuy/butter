@@ -41,7 +41,7 @@ use crate::import::openapi::{self, outline};
 use crate::import::structured::{self, Value};
 use crate::import::{Source, operation_key};
 use crate::local::LocalSettings;
-use crate::model::{Defaults, KeyValue, Method, Request};
+use crate::model::{Defaults, Example, KeyValue, Method, Request};
 
 /// The key in `collection.butter` and `folder.butter`.
 const KEY: &str = "specification";
@@ -297,6 +297,12 @@ impl Specification {
         )
     }
 
+    /// What `operation` may answer, by the description's own examples or
+    /// made from its schemas, each with its code: `200`, `4XX` or `default`.
+    pub(crate) fn answers(&self, operation: &Operation<'_>) -> Vec<(String, Example)> {
+        openapi::answers(&self.root, self.source, operation.value)
+    }
+
     /// The operation named `GET /orders/{id}`, or by its `operationId`.
     pub fn operation(&self, name: &str) -> Option<Operation<'_>> {
         let name = name.trim();
@@ -345,7 +351,7 @@ impl Specification {
     }
 
     /// The paths of the servers, such as `/v1`.
-    fn base_paths(&self) -> Vec<String> {
+    pub(crate) fn base_paths(&self) -> Vec<String> {
         if self.is_swagger() {
             return vec![self.root.text("basePath")];
         }

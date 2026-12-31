@@ -161,6 +161,14 @@ pub(crate) fn read_from(
     Ok(import)
 }
 
+/// What an operation answers, as the examples an import makes of it, each
+/// with the code it is under: `200`, `4XX` or `default`.
+pub(crate) fn answers(root: &Value, source: Source, operation: &Value) -> Vec<(String, Example)> {
+    let mut spec = Spec::new(root, source);
+    let (codes, examples) = spec.responses_by_code(operation, &Request::default(), "");
+    codes.into_iter().zip(examples).collect()
+}
+
 /// Auth, and a header that carries what auth can't (an API key in a
 /// cookie).
 type Security = (Auth, Option<KeyValue>);
@@ -961,7 +969,18 @@ impl<'a> Spec<'a> {
     /// An example for each response the operation describes, or for each
     /// example a response gives when it has several.
     fn responses(&mut self, op: &'a Value, request: &Request, at: &str) -> Vec<Example> {
+        self.responses_by_code(op, request, at).1
+    }
+
+    /// [`Spec::responses`], and the code each is under, such as `4XX`.
+    fn responses_by_code(
+        &mut self,
+        op: &'a Value,
+        request: &Request,
+        at: &str,
+    ) -> (Vec<String>, Vec<Example>) {
         self.answering = true;
+        let mut codes = Vec::new();
         let mut out = Vec::new();
         for (code, response) in op.get("responses").entries() {
             let response = self.resolve(response, at);
@@ -991,6 +1010,7 @@ impl<'a> Spec<'a> {
                     }
                     notes.push_str("Made from the schema.");
                 }
+                codes.push(code.clone());
                 out.push(Example {
                     name: super::free_name(&out, name),
                     description: Some(notes).filter(|n| !n.is_empty()),
@@ -1006,7 +1026,7 @@ impl<'a> Spec<'a> {
             }
         }
         self.answering = false;
-        out
+        (codes, out)
     }
 
     /// The headers a response describes, those it gives a value for.
