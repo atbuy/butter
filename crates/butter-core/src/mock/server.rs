@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -45,7 +45,12 @@ impl Settings {
     }
 
     pub fn set_mock(&self, mock: Mock) {
-        *self.mock.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(mock);
+        self.share_mock(Arc::new(mock));
+    }
+
+    /// [`Settings::set_mock`], for one that is used elsewhere too.
+    pub fn share_mock(&self, mock: Arc<Mock>) {
+        *self.mock.write().unwrap_or_else(PoisonError::into_inner) = mock;
     }
 
     pub fn delay(&self) -> Duration {
@@ -161,6 +166,16 @@ pub async fn next_free(address: SocketAddr) -> Option<u16> {
         }
     }
     None
+}
+
+/// This computer's address in its network. Nothing is sent: the system only
+/// says which one it would send from.
+pub fn own_address() -> Option<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    // An address for documentation, which is nobody's.
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
 async fn answer(

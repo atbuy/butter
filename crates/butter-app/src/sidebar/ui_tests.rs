@@ -53,6 +53,7 @@ impl Harness {
                 SidebarEvent::Deleted(path) => {
                     this.events.push(format!("delete {}", path.display()));
                 }
+                SidebarEvent::OpenMock => this.events.push("mock".to_owned()),
                 SidebarEvent::OpenSpec(dir) => {
                     this.events.push(format!("spec {}", dir.display()));
                 }
@@ -248,16 +249,17 @@ fn api_specs_have_rows_that_only_open(cx: &mut TestAppContext) {
     let mut rows = START.to_vec();
     rows.insert(3, "  API spec");
     rows.insert(0, "API spec");
+    rows.insert(1, "Mock server");
     assert_eq!(f.rows(cx), rows);
 
     cx.simulate_click(row_point(0, 0.5), Modifiers::none());
-    cx.simulate_click(row_point(4, 0.5), Modifiers::none());
+    cx.simulate_click(row_point(5, 0.5), Modifiers::none());
     cx.simulate_keystrokes("enter");
     assert_eq!(f.events(cx), ["spec ", "spec orders", "spec orders"]);
 
     // Neither renamed, deleted, duplicated nor dragged.
     cx.simulate_keystrokes("f2 delete ctrl-d");
-    drag(cx, row_point(4, 0.5), row_point(1, 0.5));
+    drag(cx, row_point(5, 0.5), row_point(2, 0.5));
     assert_eq!(f.rows(cx), rows);
     assert_eq!(f.notices(cx), [""; 0]);
     cx.simulate_keystrokes("left");
@@ -274,10 +276,24 @@ fn api_specs_have_rows_that_only_open(cx: &mut TestAppContext) {
     sidebar.update(cx, |s, cx| s.set_specs(&[], cx));
     let mut rows = START.to_vec();
     rows.insert(0, "API spec");
+    rows.insert(1, "Mock server");
     assert_eq!(f.rows(cx), rows);
     f.events(cx);
     cx.simulate_click(row_point(0, 0.5), Modifiers::none());
     assert_eq!(f.events(cx).last().map(String::as_str), Some("spec "));
+
+    // The mock server's only opens it, and says whether it runs.
+    cx.simulate_click(row_point(1, 0.5), Modifiers::none());
+    cx.simulate_keystrokes("enter f2 delete ctrl-d");
+    assert!(
+        f.events(cx)
+            .ends_with(&["mock".to_owned(), "mock".to_owned()])
+    );
+    assert_eq!(f.rows(cx), rows);
+    assert!(cx.debug_bounds("mock-running").is_none());
+    sidebar.update(cx, |s, cx| s.set_mock_runs(true, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("mock-running").is_some());
 }
 
 #[gpui::test]

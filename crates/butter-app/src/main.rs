@@ -48,6 +48,8 @@ mod keymap;
 mod kv_table;
 mod language_server;
 mod layout;
+mod mock_server;
+mod mock_view;
 mod motion;
 mod new_collection;
 mod palette;

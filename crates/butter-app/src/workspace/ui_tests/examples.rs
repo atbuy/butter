@@ -31,7 +31,7 @@ fn dialog_open(cx: &mut VisualTestContext) -> bool {
 
 /// Opens "Log in" and sends it.
 fn send_login(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<RequestView> {
-    cx.simulate_keystrokes("home down right enter");
+    cx.simulate_keystrokes("home down down right enter");
     cx.run_until_parked();
     let view = shown(w, cx).expect("no request shown");
     cx.simulate_keystrokes("ctrl-enter");
@@ -45,7 +45,7 @@ fn write_example(
     name: &str,
     cx: &mut VisualTestContext,
 ) -> Entity<ExampleView> {
-    cx.simulate_keystrokes("home down right enter");
+    cx.simulate_keystrokes("home down down right enter");
     cx.run_until_parked();
     cx.dispatch_action(crate::actions::NewExample);
     assert!(dialog_open(cx));

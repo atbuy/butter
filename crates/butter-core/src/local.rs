@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -82,9 +83,49 @@ pub struct LocalSettings {
     /// besides its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     also_check_several: Vec<String>,
+    /// How the app runs the mock server.
+    #[serde(default, skip_serializing_if = "MockSettings::is_default")]
+    mock_server: MockSettings,
     /// Keys of later versions, kept on save.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// How the app runs the mock server of a collection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MockSettings {
+    pub port: u16,
+    /// Milliseconds to wait before each answer.
+    pub delay: u32,
+    /// Whether other devices in the network can use it.
+    pub lan: bool,
+}
+
+impl Default for MockSettings {
+    fn default() -> Self {
+        Self {
+            port: crate::mock::server::PORT,
+            delay: 0,
+            lan: false,
+        }
+    }
+}
+
+impl MockSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The address to take.
+    pub fn address(&self) -> SocketAddr {
+        let ip = if self.lan {
+            Ipv4Addr::UNSPECIFIED
+        } else {
+            Ipv4Addr::LOCALHOST
+        };
+        SocketAddr::from((ip, self.port))
+    }
 }
 
 /// Puts `name` last in `names`, or takes it out.
@@ -522,6 +563,14 @@ impl LocalSettings {
         let fetched = moved(&mut self.specifications_fetched, old, new);
         let also = moved(&mut self.also_check, old, new);
         moved(&mut self.specifications, old, new) || differences || fetched || also
+    }
+
+    pub fn mock_server(&self) -> &MockSettings {
+        &self.mock_server
+    }
+
+    pub fn set_mock_server(&mut self, settings: MockSettings) {
+        self.mock_server = settings;
     }
 
     /// Whether sending with this environment asks first.

@@ -69,6 +69,10 @@ actions!(
         ShowGitPanel,
         /// Open the API spec the requests come from.
         ShowApiSpec,
+        /// Open the mock server, which answers as the API would.
+        ShowMockServer,
+        /// Start the mock server, or stop it.
+        ToggleMockServer,
         /// Commit what is staged, with the message typed in the Git panel.
         CommitChanges,
         /// Select the row above.
@@ -220,6 +224,8 @@ pub const RESPONSE_TEXT: &str = "ResponseText";
 pub const GIT_PANEL: &str = "GitPanel";
 /// The key context of an API spec's tab.
 pub const API_SPEC: &str = "ApiSpec";
+/// The key context of the requests the mock server got.
+pub const MOCK: &str = "MockServer";
 /// The key context of the collection runner.
 pub const RUNNER: &str = "Runner";
 /// The key context of the results of requests sent together.

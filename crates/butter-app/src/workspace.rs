@@ -32,9 +32,9 @@ use crate::actions::{
     OpenCollection, OpenExampleAsRequest, OpenSettings, PreviousTab, Quit, RemoveCollection,
     ReopenClosedTab, RunCollection, SaveAsExample, SaveRequest, SendRequest, SendSeveral,
     ShowAbout, ShowApiSpec, ShowAuth, ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowHistory,
-    ShowParams, ShowPretty, ShowRaw, ShowRequests, ShowResponseHeaders, ShowScript,
+    ShowMockServer, ShowParams, ShowPretty, ShowRaw, ShowRequests, ShowResponseHeaders, ShowScript,
     ShowTestResults, ShowTests, ShowTimeline, ShowVars, SwitchCollection, ToggleCopySecrets,
-    ToggleCopyVariables, ToggleHistory, ToggleSidebar,
+    ToggleCopyVariables, ToggleHistory, ToggleMockServer, ToggleSidebar,
 };
 use crate::agents_bar::{AgentsBar, AgentsEdge};
 use crate::collection_switcher::{CollectionSwitcher, CollectionSwitcherEvent};
@@ -46,6 +46,7 @@ use crate::flight::Target;
 use crate::history_list::{HistoryList, HistoryListEvent};
 use crate::import_from::{ImportFrom, ImportFromEvent};
 use crate::layout::Layout;
+use crate::mock_server::MockServer;
 use crate::palette::Palette;
 use crate::paths::display_path;
 use crate::recent::Recent;
@@ -110,7 +111,7 @@ struct Open {
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
-    _subscriptions: [Subscription; 8],
+    _subscriptions: [Subscription; 9],
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
@@ -315,6 +316,29 @@ impl Workspace {
         .detach();
     }
 
+    /// Keeps the collection among the recent ones.
+    fn remember(&mut self, collection: &Collection) {
+        self.recent.add(&collection.root, &collection.name);
+        if let Err(err) = self.recent.save() {
+            log::warn!("can't save the recent collections: {err}");
+        }
+        // For the command line, where `@name` stands for the folder.
+        if let Some(state) = crate::paths::state_dir()
+            && let Err(err) = known::remember(&state, &collection.root, &collection.name)
+        {
+            log::warn!("can't save the known collections: {err}");
+        }
+    }
+
+    /// The mock server's row shows whether it runs.
+    fn on_mock_server_changed(&mut self, server: &Entity<MockServer>, cx: &mut Context<Self>) {
+        if let Screen::Collection(open) = &self.screen {
+            let runs = server.read(cx).is_running();
+            open.sidebar
+                .update(cx, |sidebar, cx| sidebar.set_mock_runs(runs, cx));
+        }
+    }
+
     fn opened(
         &mut self,
         result: Result<Collection, String>,
@@ -323,16 +347,7 @@ impl Workspace {
     ) {
         match result {
             Ok(collection) => {
-                self.recent.add(&collection.root, &collection.name);
-                if let Err(err) = self.recent.save() {
-                    log::warn!("can't save the recent collections: {err}");
-                }
-                // For the command line, where `@name` stands for the folder.
-                if let Some(state) = crate::paths::state_dir()
-                    && let Err(err) = known::remember(&state, &collection.root, &collection.name)
-                {
-                    log::warn!("can't save the known collections: {err}");
-                }
+                self.remember(&collection);
                 window.set_window_title(&format!("{} — Butter", collection.name));
                 let collection = Arc::new(collection);
                 let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&collection), cx));
@@ -362,6 +377,7 @@ impl Workspace {
                 let mode = self.settings.tab_mode;
                 let editor =
                     cx.new(|cx| Editor::new(Arc::clone(&collection), session.clone(), mode, cx));
+                let mock_server = editor.read(cx).mock_server().clone();
                 let subscriptions = [
                     cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
                     cx.subscribe_in(&editor, window, Self::on_editor_event),
@@ -375,6 +391,9 @@ impl Workspace {
                             open.sidebar
                                 .update(cx, |sidebar, cx| sidebar.set_specs(&specs, cx));
                         }
+                    }),
+                    cx.observe(&mock_server, |this, server, cx| {
+                        this.on_mock_server_changed(&server, cx);
                     }),
                     // An API spec outside the collection isn't watched.
                     cx.observe_window_activation(window, |this, window, cx| {
@@ -716,6 +735,23 @@ impl Workspace {
         self.with_editor(cx, |editor, cx| editor.open_spec(&dir, None, window, cx));
     }
 
+    /// Starts the mock server and shows it, as the address is there, or
+    /// stops it.
+    fn on_toggle_mock_server(
+        &mut self,
+        _: &ToggleMockServer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_editor(cx, |editor, cx| {
+            let server = editor.mock_server().clone();
+            if !server.read(cx).is_on() {
+                editor.open_mock(window, cx);
+            }
+            server.update(cx, MockServer::toggle);
+        });
+    }
+
     /// Shows the Git history of the request at `path`, or of the request in
     /// the active tab.
     fn git_history(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -766,6 +802,9 @@ impl Workspace {
                         .update(cx, |s, cx| s.request_moved(path, None, cx));
                 }
                 self.with_editor(cx, |editor, cx| editor.deleted(path, cx));
+            }
+            SidebarEvent::OpenMock => {
+                self.with_editor(cx, |editor, cx| editor.open_mock(window, cx));
             }
             SidebarEvent::OpenSpec(dir) => {
                 self.with_editor(cx, |editor, cx| editor.open_spec(dir, None, window, cx));
@@ -2617,6 +2656,10 @@ impl Render for Workspace {
                 this.git_panel(window, cx);
             }))
             .on_action(cx.listener(Self::on_show_api_spec))
+            .on_action(cx.listener(|this, _: &ShowMockServer, window, cx| {
+                this.with_editor(cx, |editor, cx| editor.open_mock(window, cx));
+            }))
+            .on_action(cx.listener(Self::on_toggle_mock_server))
             .on_action(cx.listener(|this, _: &RunCollection, window, cx| {
                 this.run_collection(window, cx);
             }))

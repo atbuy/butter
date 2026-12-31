@@ -1,0 +1,290 @@
+//! The collection's mock server: its row, its tab, and the requests it got.
+
+use std::net::TcpListener;
+
+use super::*;
+use crate::actions::{CloseTab, ShowMockServer};
+use crate::mock_server::Problem;
+use crate::mock_view::MockView;
+
+fn port() -> u16 {
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    taken.local_addr().unwrap().port()
+}
+
+/// The workspace with the mock server's tab open, to use `port`.
+fn mock<'a>(
+    f: &Fixture,
+    port: u16,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Workspace>,
+    Entity<MockView>,
+    &'a mut VisualTestContext,
+) {
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    cx.executor().allow_parking();
+    session(&w, cx).update(cx, |s, cx| {
+        let mut settings = s.local().mock_server().clone();
+        settings.port = port;
+        s.change_local(|local| local.set_mock_server(settings), cx)
+            .unwrap();
+    });
+    cx.dispatch_action(ShowMockServer);
+    cx.run_until_parked();
+    let view = shown_mock(&w, cx).expect("the mock server isn't shown");
+    wait_until(cx, |cx| !answers(&view, cx).is_empty());
+    (w, view, cx)
+}
+
+fn shown_mock(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Entity<MockView>> {
+    cx.read_entity(w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.editor.read(cx).active_mock().cloned(),
+        _ => None,
+    })
+}
+
+fn answers(view: &Entity<MockView>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.read_entity(view, MockView::answer_lines)
+}
+
+fn got(view: &Entity<MockView>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.read_entity(view, MockView::received_lines)
+}
+
+fn runs(view: &Entity<MockView>, cx: &mut VisualTestContext) -> bool {
+    cx.read_entity(view, |v, cx| v.server().read(cx).is_running())
+}
+
+fn start(view: &Entity<MockView>, cx: &mut VisualTestContext) {
+    click("mock-toggle", cx);
+    wait_until(cx, |cx| runs(view, cx));
+}
+
+/// Asks the server on `port` for `path`, and gives the whole answer.
+fn ask(port: u16, path: &str) -> std::io::Result<String> {
+    use std::io::{Read as _, Write as _};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    Ok(answer)
+}
+
+#[gpui::test]
+fn it_starts_answers_and_stops(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let port = port();
+    let (_w, view, cx) = mock(&f, port, cx);
+    assert!(!runs(&view, cx), "it is off until it is started");
+    assert!(ask(port, "/health").is_err());
+    assert!(cx.debug_bounds("mock-running").is_none());
+
+    start(&view, cx);
+    assert!(cx.debug_bounds("mock-running").is_some());
+    assert!(ask(port, "/nowhere").unwrap().starts_with("HTTP/1.1 404"));
+    wait_until(cx, |cx| got(&view, cx).len() == 1);
+    assert_eq!(got(&view, cx), ["GET /nowhere 404 No match"]);
+
+    click("mock-toggle", cx);
+    assert!(!runs(&view, cx));
+    assert!(cx.debug_bounds("mock-running").is_none());
+    wait_until(cx, |_| ask(port, "/health").is_err());
+    assert_eq!(got(&view, cx).len(), 1, "what it got stays");
+}
+
+#[gpui::test]
+fn a_request_received_shows_what_was_sent_back(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let spec = "openapi: 3.0.3\ninfo: { title: Shop, version: '1' }\npaths:\n  /health:\n    get:\n      responses:\n        '200':\n          description: OK\n          content:\n            application/json:\n              example: { status: fine }\n";
+    fs::write(f.root.join("openapi.yaml"), spec).unwrap();
+    let file = f.root.join("collection.butter");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("specification = \"openapi.yaml\"\n{text}")).unwrap();
+    let port = port();
+    let (w, view, cx) = mock(&f, port, cx);
+    assert!(answers(&view, cx).contains(&"GET /health: API spec".to_owned()));
+    start(&view, cx);
+    assert!(ask(port, "/health").unwrap().contains("fine"));
+    ask(port, "/helth?full=1").unwrap();
+    wait_until(cx, |cx| got(&view, cx).len() == 2);
+    assert_eq!(
+        got(&view, cx),
+        ["GET /helth?full=1 404 No match", "GET /health 200 API spec"],
+        "the newest is first"
+    );
+
+    // Nothing was sent back for the first.
+    click("mock-request-0", cx);
+    assert!(cx.debug_bounds("mock-shown").is_some());
+    assert!(cx.debug_bounds("mock-open-request").is_none());
+    assert!(cx.read_entity(&view, |v, _| v.shown_body().is_none()));
+    // The keys go through the list.
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert!(cx.read_entity(&view, |v, _| v.shown_body().is_some()));
+    // One more on top doesn't change which is shown.
+    ask(port, "/nowhere").unwrap();
+    wait_until(cx, |cx| got(&view, cx).len() == 3);
+    assert!(cx.read_entity(&view, |v, _| v.shown_body().is_some()));
+
+    click("mock-open-request", cx);
+    let request = shown(&w, cx).expect("the request isn't shown");
+    let path = cx.read_entity(&request, |v, _| v.path().to_owned());
+    assert_eq!(path, Path::new("health.butter"));
+
+    cx.dispatch_action(ShowMockServer);
+    cx.run_until_parked();
+    click("mock-clear", cx);
+    assert_eq!(got(&view, cx), [""; 0]);
+    assert!(cx.debug_bounds("mock-shown").is_none());
+}
+
+#[gpui::test]
+fn a_port_in_use_offers_the_next(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = other.local_addr().unwrap().port();
+    let (w, view, cx) = mock(&f, port, cx);
+    click("mock-toggle", cx);
+    wait_until(cx, |cx| cx.debug_bounds("mock-next-port").is_some());
+    assert!(!runs(&view, cx));
+    let problem = cx.read_entity(&view, |v, cx| v.server().read(cx).problem().cloned());
+    let Some(Problem::Busy {
+        port: busy,
+        next: Some(next),
+    }) = problem
+    else {
+        panic!("{problem:?}");
+    };
+    assert_eq!(busy, port);
+
+    click("mock-next-port", cx);
+    wait_until(cx, |cx| runs(&view, cx));
+    assert!(cx.debug_bounds("mock-problem").is_none());
+    assert!(ask(next, "/nowhere").unwrap().starts_with("HTTP/1.1 404"));
+    let kept = session(&w, cx).read_with(cx, |s, _| s.local().mock_server().port);
+    assert_eq!(kept, next);
+    drop(other);
+}
+
+#[gpui::test]
+fn settings_are_kept_and_used_at_once(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let (first, second) = (port(), port());
+    let (w, view, cx) = mock(&f, first, cx);
+    start(&view, cx);
+    click("mock-settings", cx);
+    let (port_field, delay_field) = cx.read_entity(&view, |v, _| {
+        (v.port_field().clone(), v.delay_field().clone())
+    });
+    // What isn't a port is put back.
+    for (typed, port) in [("0", first), ("", first), (&*second.to_string(), second)] {
+        port_field.update_in(cx, |f, window, cx| {
+            f.set_value(typed.to_owned(), window, cx);
+            f.focus(window, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let shown = cx.read_entity(&port_field, |f, _| f.value().to_string());
+        assert_eq!(shown, port.to_string(), "typed {typed:?}");
+    }
+    wait_until(cx, |cx| runs(&view, cx) && ask(second, "/nowhere").is_ok());
+    assert!(ask(first, "/nowhere").is_err(), "it left the first port");
+
+    delay_field.update_in(cx, |f, window, cx| {
+        f.set_value("300", window, cx);
+        f.focus(window, cx);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(runs(&view, cx), "a delay needs no new start");
+    let before = std::time::Instant::now();
+    ask(second, "/nowhere").unwrap();
+    assert!(before.elapsed() >= Duration::from_millis(300));
+
+    let kept = session(&w, cx).read_with(cx, |s, _| s.local().mock_server().clone());
+    assert_eq!((kept.port, kept.delay, kept.lan), (second, 300, false));
+    let file = fs::read_to_string(f.root.join(".butter/local.json")).unwrap();
+    assert!(file.contains("mockServer"), "{file}");
+}
+
+#[gpui::test]
+fn the_row_opens_it_and_edits_are_answered_at_once(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let port = port();
+    let (w, view, cx) = mock(&f, port, cx);
+    start(&view, cx);
+    assert!(ask(port, "/fresh").unwrap().starts_with("HTTP/1.1 404"));
+    cx.dispatch_action(CloseTab);
+    cx.run_until_parked();
+    assert!(shown_mock(&w, cx).is_none());
+    assert!(ask(port, "/nowhere").is_ok(), "it runs without its tab");
+
+    focus_tree(&w, cx);
+    // Below the collection's API spec.
+    cx.simulate_keystrokes("home down enter");
+    cx.run_until_parked();
+    let view = shown_mock(&w, cx).expect("the row opens it");
+    assert!(runs(&view, cx));
+
+    let health = fs::read_to_string(f.root.join("health.butter")).unwrap();
+    fs::write(
+        f.root.join("fresh.butter"),
+        health.replace("/health", "/fresh"),
+    )
+    .unwrap();
+    w.update_in(cx, Workspace::reload);
+    wait_until(cx, |cx| {
+        let lines = answers(&view, cx);
+        lines.iter().any(|line| line.starts_with("GET /fresh"))
+    });
+    // It is there, without an example.
+    let answer = ask(port, "/fresh").unwrap();
+    assert!(answer.contains("Health check has no example"), "{answer}");
+}
+
+#[gpui::test]
+fn closing_the_collection_stops_it(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let port = port();
+    let (w, view, cx) = mock(&f, port, cx);
+    start(&view, cx);
+    drop(view);
+    w.update_in(cx, |w, window, cx| {
+        w.screen = Screen::Start;
+        window.refresh();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    wait_until(cx, |_| ask(port, "/health").is_err());
+}
+
+#[gpui::test]
+fn everything_in_the_tab_has_a_name(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let port = port();
+    let (_w, view, cx) = mock(&f, port, cx);
+    start(&view, cx);
+    ask(port, "/nowhere").unwrap();
+    wait_until(cx, |cx| got(&view, cx).len() == 1);
+    click("mock-request-0", cx);
+    click("mock-settings", cx);
+    let tree = a11y_tree(cx);
+    let text = tree.to_string();
+    for name in [
+        "Stop",
+        "Copy address",
+        "Mock server settings",
+        "Open to other devices",
+        "Received",
+        "GET /nowhere",
+        "Close",
+    ] {
+        assert!(text.contains(name), "{name}");
+    }
+}

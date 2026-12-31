@@ -980,6 +980,63 @@ fn api_spec_tab() {
     }
 }
 
+/// Renders the mock server's tab: stopped, running with requests it got, its
+/// settings, and a port in use.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn mock_server_tab() {
+    /// Where the settings button and the newest request are.
+    const SETTINGS: (f32, f32) = (1176.0, 107.0);
+    const NEWEST: (f32, f32) = (1000.0, 196.0);
+
+    fn ask(port: u16, path: &str) {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
+        stream.read_to_end(&mut Vec::new()).unwrap();
+    }
+
+    let (_home, root, dir) = prepare();
+    std::fs::write(root.join("openapi.yaml"), longer_spec(true)).unwrap();
+    let port = butter_core::mock::server::PORT;
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        let keep = |stage: &mut Stage, what: &str| {
+            let path = dir.join(format!("mock-server-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+            println!("{}", path.display());
+        };
+        stage.act(actions::ShowMockServer);
+        stage.wait(900);
+        keep(&mut stage, "stopped");
+        stage.act(actions::ToggleMockServer);
+        stage.wait(900);
+        for path in ["/orders", "/orders/1042", "/order", "/health"] {
+            ask(port, path);
+        }
+        stage.wait(500);
+        keep(&mut stage, "running");
+        stage.keys("down down down");
+        stage.wait(300);
+        keep(&mut stage, "body");
+        stage.click(NEWEST.0, NEWEST.1);
+        stage.keys("down");
+        stage.wait(300);
+        keep(&mut stage, "no-match");
+        stage.click(SETTINGS.0, SETTINGS.1);
+        stage.wait(400);
+        keep(&mut stage, "settings");
+        stage.keys("escape");
+        stage.act(actions::ToggleMockServer);
+        stage.wait(300);
+        let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        stage.act(actions::ToggleMockServer);
+        stage.wait(900);
+        keep(&mut stage, "busy");
+        drop(other);
+    }
+}
+
 /// Renders the API spec's tab of a collection that has none: a file, then
 /// an address.
 #[test]

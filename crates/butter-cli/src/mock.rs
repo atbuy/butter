@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, ExitStatus};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use butter_core::collection::{Collection, Node, environments_dir};
 use butter_core::import::operation_key;
-use butter_core::mock::server::{Exchange, Server, Settings, next_free};
+use butter_core::mock::server::{Exchange, Server, Settings, next_free, own_address};
 use butter_core::mock::{Choice, Mock, Origin, Reason};
 use butter_core::specification::{Specification, Specifications};
 use serde_json::json;
@@ -492,16 +492,6 @@ impl Started {
         lines.push(format!("{requests}{with}.{stop}\n"));
         lines.join("\n")
     }
-}
-
-/// This computer's address in its network. Nothing is sent: the system only
-/// says which one it would send from.
-fn own_address() -> Option<std::net::IpAddr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    // An address for documentation, which is nobody's.
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
 fn pretty(exchange: &Exchange) -> String {

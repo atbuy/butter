@@ -43,6 +43,8 @@ Your own keys are kept in `~/.config/butter/keybindings.json`, which holds only 
 | `Ctrl+0`             | Go to the requests                    | Main window            | `focusSidebar`       |
 | `Ctrl+Shift+G`       | Open the Git panel                    | Main window            | `showGitPanel`       |
 | None                 | Open the API spec                     | Main window            | `showApiSpec`        |
+| None                 | Open the mock server                  | Main window            | `showMockServer`     |
+| None                 | Start or stop the mock server         | Main window            | `toggleMockServer`   |
 | `Ctrl+Enter`         | Commit                                | Git panel              | `commitChanges`      |
 
 ## Requests
@@ -134,6 +136,8 @@ Your own keys are kept in `~/.config/butter/keybindings.json`, which holds only 
 | `Home` or `End`            | Go to the first or last operation               | API spec               |
 | `Enter`                    | Open the operation's request                    | API spec               |
 | `Space`                    | Tick or untick the change                       | API spec               |
+| `Up` or `Down`             | Go to the request above or below                | Mock server            |
+| `Home` or `End`            | Go to the first or last request                 | Mock server            |
 | `Up` or `Down`             | Go to the result above or below                 | Requests sent together |
 | `Shift+Up` or `Shift+Down` | Select several results                          | Requests sent together |
 | `Home` or `End`            | Go to the first or last result                  | Requests sent together |

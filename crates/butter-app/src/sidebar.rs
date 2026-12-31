@@ -31,6 +31,7 @@ use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt, h_flex, v_flex};
 
+use crate::actions::ToggleMockServer;
 use crate::actions::{
     self, CollapseOrParent, CompareEnvironments, DeleteItem, DuplicateItem, ExpandOrChild,
     ExportFolder, ExtendNext, ExtendPrevious, FolderSettings, GitHistory, ImportFile, NewExample,
@@ -39,6 +40,7 @@ use crate::actions::{
 };
 use crate::api_spec_view;
 use crate::examples::{self, Change};
+use crate::mock_view;
 use crate::response_panel::status_text;
 use crate::session::SpecPlace;
 use crate::theme::{self, Colors};
@@ -65,6 +67,8 @@ pub enum SidebarEvent {
     Deleted(PathBuf),
     /// Show the API spec of this folder; empty for the collection.
     OpenSpec(PathBuf),
+    /// Show the mock server.
+    OpenMock,
     /// Show the settings of this folder.
     OpenSettings(PathBuf),
     /// Export this folder to another format.
@@ -103,6 +107,8 @@ enum RowKind {
     Broken,
     /// The API spec of the folder it is in, or of the collection.
     Spec,
+    /// The collection's mock server.
+    Mock,
 }
 
 struct Row {
@@ -121,6 +127,8 @@ struct Row {
     problems: Option<SharedString>,
     /// Whether it is an API spec still to be added.
     to_add: bool,
+    /// Whether it is the mock server, and that runs.
+    running: bool,
 }
 
 impl Row {
@@ -134,6 +142,9 @@ impl Row {
     fn folder(&self) -> PathBuf {
         if self.kind == RowKind::Folder {
             return self.path.clone();
+        }
+        if self.kind == RowKind::Mock {
+            return PathBuf::new();
         }
         if let Some(dir) = api_spec_view::dir_of(&self.path) {
             return dir.to_owned();
@@ -220,6 +231,7 @@ pub struct Sidebar {
     /// The API specs, each with a row in its folder; `None` until they were
     /// looked for.
     specs: Option<Vec<SpecPlace>>,
+    mock_runs: bool,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -251,6 +263,7 @@ impl Sidebar {
             scroll: UniformListScrollHandle::new(),
             git: None,
             specs: None,
+            mock_runs: false,
             focus: cx.focus_handle().tab_stop(true),
         };
         this.rebuild_rows();
@@ -284,6 +297,7 @@ impl Sidebar {
             count: place.map_or(0, |place| place.changes),
             expanded: false,
             to_add: place.is_none(),
+            running: false,
             problems: place
                 .filter(|place| !place.exists)
                 .map(|place| match &place.address {
@@ -293,6 +307,32 @@ impl Sidebar {
                     }
                 }),
         })
+    }
+
+    /// The row of the mock server, below the collection's API spec.
+    fn mock_row(&self) -> Row {
+        Row {
+            path: PathBuf::from(mock_view::TAB_PATH),
+            depth: 0,
+            kind: RowKind::Mock,
+            name: "Mock server".into(),
+            method: None,
+            status: None,
+            count: 0,
+            expanded: false,
+            problems: None,
+            to_add: false,
+            running: self.mock_runs,
+        }
+    }
+
+    /// Shows whether the mock server runs.
+    pub fn set_mock_runs(&mut self, runs: bool, cx: &mut Context<Self>) {
+        if self.mock_runs != runs {
+            self.mock_runs = runs;
+            self.rebuild_rows();
+            cx.notify();
+        }
     }
 
     /// Marks the files Git sees as new, changed or conflicted; `None` when
@@ -310,7 +350,7 @@ impl Sidebar {
     fn git_state(&self, row: &Row) -> Option<git::FileState> {
         let git = self.git.as_ref()?;
         match row.kind {
-            RowKind::Example | RowKind::Spec => None,
+            RowKind::Example | RowKind::Spec | RowKind::Mock => None,
             RowKind::Request => git.state_of(&row.path, false).or_else(|| {
                 match git.state_of(&examples::file_of(&row.path), false)? {
                     git::FileState::Conflicted => Some(git::FileState::Conflicted),
@@ -391,6 +431,9 @@ impl Sidebar {
         rows: &mut Vec<Row>,
     ) {
         rows.extend(self.spec_row(dir, depth));
+        if dir.as_os_str().is_empty() && self.specs.is_some() {
+            rows.push(self.mock_row());
+        }
         for item in items {
             match item {
                 Node::Folder(folder) => {
@@ -406,6 +449,7 @@ impl Sidebar {
                         expanded,
                         problems: problems.on.get(&folder.path).map(|p| p.join("\n").into()),
                         to_add: false,
+                        running: false,
                     });
                     if expanded {
                         self.walk(&folder.items, &folder.path, depth + 1, problems, rows);
@@ -425,6 +469,7 @@ impl Sidebar {
                         expanded,
                         problems: problems.on.get(&entry.path).map(|p| p.join("\n").into()),
                         to_add: false,
+                        running: false,
                     });
                     let shown = if expanded { &*entry.examples } else { &[] };
                     rows.extend(shown.iter().enumerate().map(|(ix, example)| Row {
@@ -438,6 +483,7 @@ impl Sidebar {
                         expanded: false,
                         problems: None,
                         to_add: false,
+                        running: false,
                     }));
                 }
             }
@@ -458,6 +504,7 @@ impl Sidebar {
                     expanded: false,
                     problems: Some(messages.join("\n").into()),
                     to_add: false,
+                    running: false,
                 });
             }
         }
@@ -473,6 +520,9 @@ impl Sidebar {
 
     /// Opens every folder above `path`, so its row is shown.
     fn reveal(&mut self, path: &Path) {
+        if path == Path::new(mock_view::TAB_PATH) {
+            return;
+        }
         // An API spec's row is inside the folder it is for.
         let folder = api_spec_view::dir_of(path).or_else(|| path.parent());
         for dir in folder.into_iter().flat_map(Path::ancestors) {
@@ -713,6 +763,10 @@ impl Sidebar {
 
     fn on_toggle_folder(&mut self, _: &ToggleFolder, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected_row() {
+            if self.rows[ix].kind == RowKind::Mock {
+                cx.emit(SidebarEvent::OpenMock);
+                return;
+            }
             if self.rows[ix].kind == RowKind::Spec {
                 cx.emit(SidebarEvent::OpenSpec(self.rows[ix].folder()));
                 return;
@@ -787,6 +841,7 @@ impl Sidebar {
                 keep: event.click_count() > 1,
             }),
             RowKind::Spec => cx.emit(SidebarEvent::OpenSpec(folder)),
+            RowKind::Mock => cx.emit(SidebarEvent::OpenMock),
             RowKind::Broken => {}
         }
         cx.notify();
@@ -909,7 +964,7 @@ impl Sidebar {
             RowKind::Folder => Target::Folder(path),
             RowKind::Example => Target::Example(path),
             RowKind::Broken => Target::Broken(path),
-            RowKind::Spec => return None,
+            RowKind::Spec | RowKind::Mock => return None,
         })
     }
 
@@ -926,7 +981,7 @@ impl Sidebar {
         let Some(row) = self.only_row().map(|ix| &self.rows[ix]) else {
             return;
         };
-        if matches!(row.kind, RowKind::Broken | RowKind::Spec) {
+        if matches!(row.kind, RowKind::Broken | RowKind::Spec | RowKind::Mock) {
             return;
         }
         let path = row.path.clone();
@@ -1044,7 +1099,7 @@ impl Sidebar {
             return;
         };
         let row = &self.rows[ix];
-        if matches!(row.kind, RowKind::Broken | RowKind::Spec) {
+        if matches!(row.kind, RowKind::Broken | RowKind::Spec | RowKind::Mock) {
             return;
         }
         let path = row.path.clone();
@@ -1068,7 +1123,7 @@ impl Sidebar {
         let ok = match row.kind {
             RowKind::Folder => "Delete folder",
             RowKind::Example => "Delete example",
-            RowKind::Request | RowKind::Broken | RowKind::Spec => "Delete request",
+            RowKind::Request | RowKind::Broken | RowKind::Spec | RowKind::Mock => "Delete request",
         };
         ui::open_alert_dialog(window, cx, move |alert, focus, cx| {
             let this = this.clone();
@@ -1268,6 +1323,9 @@ impl Sidebar {
         if let Some(path) = &self.selected
             && self.picked.is_empty()
         {
+            if path == Path::new(mock_view::TAB_PATH) {
+                return;
+            }
             if let Some(dir) = api_spec_view::dir_of(path) {
                 let mut specs = self.specs.iter().flatten();
                 if let Some(place) = specs.find(|place| place.dir == dir) {
@@ -1287,7 +1345,8 @@ impl Sidebar {
     fn editable_selection(&self) -> Option<PathBuf> {
         let ix = self.only_row()?;
         let row = &self.rows[ix];
-        (!matches!(row.kind, RowKind::Broken | RowKind::Spec)).then(|| row.path.clone())
+        (!matches!(row.kind, RowKind::Broken | RowKind::Spec | RowKind::Mock))
+            .then(|| row.path.clone())
     }
 
     /// Carries open folders and the selection over to an item's new path.
@@ -1512,11 +1571,7 @@ impl Sidebar {
         let current = self.selected.as_ref() == Some(&row.path);
         let picked = self.picked.contains(&row.path);
         let selected = picked || (current && self.picked.is_empty());
-        let drop = if cx.has_active_drag() {
-            self.drop
-        } else {
-            None
-        };
+        let drop = self.drop.filter(|_| cx.has_active_drag());
         let into = drop == Some(DropTarget::Into(ix));
         let line_before = drop == Some(DropTarget::Before(ix));
         let line_after = drop == Some(DropTarget::After(ix));
@@ -1590,7 +1645,7 @@ impl Sidebar {
         let element = self.draggable(element, row, cx);
 
         let focus = self.focus.clone();
-        let (row_kind, to_add) = (row.kind, row.to_add);
+        let (row_kind, to_add, running) = (row.kind, row.to_add, row.running);
         let in_git = self.git.is_some();
         let together = if picked { self.picked.len() } else { 0 };
         element
@@ -1605,6 +1660,9 @@ impl Sidebar {
                         .icon(Icon::empty().path("icons/play.svg"))
                         .action(Box::new(SendRequest)),
                     );
+                }
+                if row_kind == RowKind::Mock {
+                    return mock_menu(menu.action_context(focus.clone()), running);
                 }
                 row_menu(menu, &focus, row_kind, to_add, in_git, window, cx)
             })
@@ -1645,7 +1703,9 @@ impl Sidebar {
         row: &Row,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if self.renaming.is_none() && !matches!(row.kind, RowKind::Broken | RowKind::Spec) {
+        if self.renaming.is_none()
+            && !matches!(row.kind, RowKind::Broken | RowKind::Spec | RowKind::Mock)
+        {
             let dragged = Dragged {
                 path: row.path.clone(),
                 kind: row.kind,
@@ -1840,6 +1900,7 @@ fn row_description(row: &Row) -> Option<SharedString> {
         (RowKind::Spec, _) => row.problems.clone().or_else(|| {
             (row.count > 0).then(|| crate::workspace::plural(row.count, "change", "changes").into())
         }),
+        (RowKind::Mock, _) => row.running.then(|| "Running".into()),
         (RowKind::Broken, _) => Some(
             row.problems
                 .clone()
@@ -1885,6 +1946,12 @@ fn row_leading(
             } else {
                 "icons/file-code.svg"
             })
+            .small()
+            .flex_none()
+            .text_color(muted)
+            .into_any_element(),
+        RowKind::Mock => Icon::empty()
+            .path("icons/server.svg")
             .small()
             .flex_none()
             .text_color(muted)
@@ -1998,6 +2065,18 @@ fn row_trailing(ix: usize, row: &Row, muted: Hsla, cx: &App) -> Option<AnyElemen
                 .text_color(muted)
                 .into_any_element(),
         )
+    } else if row.running {
+        Some(
+            div()
+                .id(("running", ix))
+                .debug_selector(|| "mock-running".to_owned())
+                .flex_none()
+                .size(px(8.0))
+                .mr(px(4.0))
+                .rounded_full()
+                .bg(colors.status_success)
+                .into_any_element(),
+        )
     } else if row.kind == RowKind::Spec && row.count > 0 {
         // Not how many it holds, but how many wait to be looked at.
         Some(
@@ -2050,6 +2129,20 @@ fn git_mark(
     };
     mark.tooltip(move |window, cx| ui::tooltip(word).build(window, cx))
         .into_any_element()
+}
+
+/// The right-click menu of the mock server's row.
+fn mock_menu(menu: PopupMenu, running: bool) -> PopupMenu {
+    let (label, icon) = if running {
+        ("Stop", "icons/square.svg")
+    } else {
+        ("Start", "icons/play.svg")
+    };
+    menu.item(
+        PopupMenuItem::new(label)
+            .icon(Icon::empty().path(icon))
+            .action(Box::new(ToggleMockServer)),
+    )
 }
 
 /// The right-click menu of a row. Its items are the sidebar's actions, so
@@ -2196,9 +2289,12 @@ impl Render for DragPreview {
                         .small()
                         .text_color(theme.muted_foreground),
                 ),
-                (RowKind::Request | RowKind::Broken | RowKind::Spec, method) => d.child(
-                    ui::method_badge(method, method.map_or("—", method_label), cx),
-                ),
+                (RowKind::Request | RowKind::Broken | RowKind::Spec | RowKind::Mock, method) => d
+                    .child(ui::method_badge(
+                        method,
+                        method.map_or("—", method_label),
+                        cx,
+                    )),
             })
             .child(self.0.name.clone())
     }

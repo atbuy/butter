@@ -35,10 +35,10 @@ use crate::actions::{
     OpenSettings, PreviousTab, Quit, RemoveCollection, RenameItem, ReopenClosedTab, ResetZoom,
     RevealItem, RunCollection, RunFolder, SaveAsExample, SaveRequest, SelectAllText, SelectFirst,
     SelectLast, SelectNext, SelectPrevious, SendRequest, SendSeveral, ShowApiSpec, ShowAuth,
-    ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowParams, ShowPretty, ShowRaw,
+    ShowBody, ShowDocs, ShowGitPanel, ShowHeaders, ShowMockServer, ShowParams, ShowPretty, ShowRaw,
     ShowResponseHeaders, ShowScript, ShowTestResults, ShowTests, ShowTimeline, ShowVars,
     SwitchCollection, ToggleChange, ToggleCopySecrets, ToggleCopyVariables, ToggleFolder,
-    ToggleHistory, ToggleSidebar, ZoomIn, ZoomOut,
+    ToggleHistory, ToggleMockServer, ToggleSidebar, ZoomIn, ZoomOut,
 };
 use gpui_component::input::ShowCompletions;
 
@@ -475,6 +475,22 @@ pub const COMMANDS: &[Command] = &[
         []
     ),
     command!(
+        "showMockServer",
+        "Open the mock server",
+        General,
+        Window,
+        ShowMockServer,
+        []
+    ),
+    command!(
+        "toggleMockServer",
+        "Start or stop the mock server",
+        General,
+        Window,
+        ToggleMockServer,
+        []
+    ),
+    command!(
         "commitChanges",
         "Commit",
         General,
@@ -727,6 +743,10 @@ pub(crate) fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("end", SelectLast, Some(actions::API_SPEC)),
         KeyBinding::new("enter", ToggleFolder, Some(actions::API_SPEC)),
         KeyBinding::new("space", ToggleChange, Some(actions::API_SPEC)),
+        KeyBinding::new("up", SelectPrevious, Some(actions::MOCK)),
+        KeyBinding::new("down", SelectNext, Some(actions::MOCK)),
+        KeyBinding::new("home", SelectFirst, Some(actions::MOCK)),
+        KeyBinding::new("end", SelectLast, Some(actions::MOCK)),
         KeyBinding::new("up", SelectPrevious, Some(actions::TOGETHER)),
         KeyBinding::new("down", SelectNext, Some(actions::TOGETHER)),
         // In a dialog, Enter runs its action, but presses a button that has

@@ -39,6 +39,8 @@ use crate::flight::Target;
 use crate::git_history::{self, GitHistoryEvent, GitHistoryView};
 use crate::git_panel::{self, GitPanel, GitPanelEvent};
 use crate::history_view::{self, HistoryView, HistoryViewEvent};
+use crate::mock_server::MockServer;
+use crate::mock_view::{self, MockView, MockViewEvent};
 use crate::request_view::{RequestView, RequestViewEvent};
 use crate::response_panel::SentTo;
 use crate::runner_view::{self, RunnerEvent, RunnerView};
@@ -86,6 +88,7 @@ pub enum TabView {
     Git(Entity<GitHistoryView>),
     GitPanel(Entity<GitPanel>),
     Spec(Entity<ApiSpecView>),
+    Mock(Entity<MockView>),
     Runner(Entity<RunnerView>),
     Together(Entity<TogetherView>),
     Example(Entity<ExampleView>),
@@ -103,6 +106,7 @@ impl TabView {
             TabView::Git(view) => git_history::tab_path(view.read(cx).request_path()),
             TabView::GitPanel(_) => PathBuf::from(git_panel::TAB_PATH),
             TabView::Spec(view) => api_spec_view::tab_path(view.read(cx).dir()),
+            TabView::Mock(_) => PathBuf::from(mock_view::TAB_PATH),
             TabView::Runner(view) => view.read(cx).path(),
             TabView::Together(view) => view.read(cx).path(),
             TabView::Example(view) => view.read(cx).path(),
@@ -124,6 +128,7 @@ impl TabView {
             | TabView::Together(_)
             | TabView::Agent(_) => None,
             TabView::Spec(view) => Some(api_spec_view::tab_path(view.read(cx).dir())),
+            TabView::Mock(_) => Some(PathBuf::from(mock_view::TAB_PATH)),
             TabView::Git(view) => Some(view.read(cx).request_path().to_owned()),
             TabView::Example(view) => Some(view.read(cx).path()),
         }
@@ -137,6 +142,7 @@ impl TabView {
             TabView::Git(view) => view.read(cx).name().to_owned(),
             TabView::GitPanel(_) => "Git".to_owned(),
             TabView::Spec(view) => view.read(cx).name(),
+            TabView::Mock(_) => "Mock server".to_owned(),
             TabView::Runner(view) => format!("Run · {}", view.read(cx).name()),
             TabView::Together(view) => view.read(cx).name(),
             TabView::Example(view) => view.read(cx).name().to_owned(),
@@ -154,6 +160,7 @@ impl TabView {
             TabView::Git(view) => view.focus_handle(cx),
             TabView::GitPanel(view) => view.focus_handle(cx),
             TabView::Spec(view) => view.focus_handle(cx),
+            TabView::Mock(view) => view.focus_handle(cx),
             TabView::Runner(view) => view.focus_handle(cx),
             TabView::Together(view) => view.focus_handle(cx),
             TabView::Example(view) => view.focus_handle(cx),
@@ -181,6 +188,7 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Spec(_)
+            | TabView::Mock(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => String::new(),
@@ -196,6 +204,7 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Spec(_)
+            | TabView::Mock(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => false,
@@ -221,6 +230,7 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Spec(_)
+            | TabView::Mock(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => Task::ready(true),
@@ -236,6 +246,7 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Spec(_)
+            | TabView::Mock(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => {}
@@ -251,6 +262,7 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Spec(_)
+            | TabView::Mock(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => {}
@@ -272,6 +284,7 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Spec(_)
+            | TabView::Mock(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => {}
@@ -287,6 +300,7 @@ impl TabView {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Spec(_)
+            | TabView::Mock(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_) => {}
@@ -301,6 +315,7 @@ impl TabView {
             TabView::Git(view) => view.clone().into_any_element(),
             TabView::GitPanel(view) => view.clone().into_any_element(),
             TabView::Spec(view) => view.clone().into_any_element(),
+            TabView::Mock(view) => view.clone().into_any_element(),
             TabView::Runner(view) => view.clone().into_any_element(),
             TabView::Together(view) => view.clone().into_any_element(),
             TabView::Example(view) => view.clone().into_any_element(),
@@ -324,6 +339,7 @@ pub struct Editor {
     vars: Arc<CollectionVars>,
     /// The chosen environment and captured values, for every request.
     session: Entity<Session>,
+    mock_server: Entity<MockServer>,
     mode: TabMode,
     tabs: Vec<OpenTab>,
     active: Option<usize>,
@@ -345,10 +361,15 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.observe(&session, |this, _, cx| this.close_forgotten(cx));
+        let mock_server = {
+            let (collection, session) = (Arc::clone(&collection), session.clone());
+            cx.new(|cx| MockServer::new(collection, session, cx))
+        };
         Self {
             several: 10,
             vars: Arc::new(CollectionVars::new(Arc::clone(&collection))),
             session,
+            mock_server,
             collection,
             mode,
             tabs: Vec::new(),
@@ -452,6 +473,7 @@ impl Editor {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Spec(_)
+            | TabView::Mock(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_)
@@ -506,6 +528,7 @@ impl Editor {
             | TabView::Git(_)
             | TabView::GitPanel(_)
             | TabView::Spec(_)
+            | TabView::Mock(_)
             | TabView::Runner(_)
             | TabView::Together(_)
             | TabView::Agent(_)
@@ -535,6 +558,9 @@ impl Editor {
     fn can_open(&self, path: &Path, cx: &App) -> bool {
         if let Some(id) = history_view::entry_id(path) {
             return self.session.read(cx).history().iter().any(|s| s.id == id);
+        }
+        if path == Path::new(mock_view::TAB_PATH) {
+            return true;
         }
         if let Some(dir) = api_spec_view::dir_of(path) {
             let specs = self.session.read(cx).specs();
@@ -566,6 +592,10 @@ impl Editor {
         if let Some(id) = history_view::entry_id(path) {
             let id = id.to_owned();
             self.open_history(&id, window, cx);
+            return;
+        }
+        if path == Path::new(mock_view::TAB_PATH) {
+            self.open_mock(window, cx);
             return;
         }
         if let Some(dir) = api_spec_view::dir_of(path) {
@@ -1230,6 +1260,51 @@ impl Editor {
         }
     }
 
+    /// The collection's mock server, running or not.
+    pub fn mock_server(&self) -> &Entity<MockServer> {
+        &self.mock_server
+    }
+
+    /// Shows the mock server.
+    pub fn open_mock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = if let Some(ix) = self.position(Path::new(mock_view::TAB_PATH), cx) {
+            ix
+        } else {
+            let (server, session) = (self.mock_server.clone(), self.session.clone());
+            let view = cx.new(|cx| MockView::new(server, session, window, cx));
+            let subscription =
+                cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                    MockViewEvent::Open(path) => this.open(path, true, window, cx),
+                    MockViewEvent::Notice(message) => {
+                        cx.emit(EditorEvent::Notice(message.clone()));
+                    }
+                });
+            let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
+            self.tabs.insert(
+                ix,
+                OpenTab {
+                    view: TabView::Mock(view),
+                    preview: false,
+                    _subscription: subscription,
+                },
+            );
+            ix
+        };
+        self.activate(ix, true, cx);
+        if let Some(view) = self.active_tab() {
+            window.focus(&view.focus_handle(cx), cx);
+        }
+    }
+
+    /// The mock server's tab, if it is shown.
+    #[cfg(test)]
+    pub fn active_mock(&self) -> Option<&Entity<MockView>> {
+        match self.active_tab()? {
+            TabView::Mock(view) => Some(view),
+            _ => None,
+        }
+    }
+
     /// Shows what the API spec of the request at `path` says of the
     /// operation it was sent to.
     fn show_operation(
@@ -1716,6 +1791,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.vars = Arc::new(CollectionVars::new(Arc::clone(&collection)));
+        self.mock_server.update(cx, |server, cx| {
+            server.set_collection(Arc::clone(&collection), cx);
+        });
         self.collection = collection;
         let mut gone = Vec::new();
         for tab in &self.tabs {
@@ -1762,7 +1840,10 @@ impl Editor {
                         _ => false,
                     }
                 }
-                TabView::History(_) | TabView::Together(_) | TabView::Agent(_) => true,
+                TabView::History(_)
+                | TabView::Together(_)
+                | TabView::Agent(_)
+                | TabView::Mock(_) => true,
                 TabView::Git(view) => matches!(
                     self.collection.find(view.read(cx).request_path()),
                     Some(Node::Request(_))
@@ -2036,6 +2117,7 @@ impl Editor {
             TabView::Git(_) => tab_icon("icons/git-commit-horizontal.svg", colors.text_secondary),
             TabView::GitPanel(_) => tab_icon("icons/git-branch.svg", colors.text_secondary),
             TabView::Spec(_) => tab_icon("icons/file-code.svg", colors.text_secondary),
+            TabView::Mock(_) => tab_icon("icons/server.svg", colors.text_secondary),
             TabView::Runner(_) => tab_icon("icons/play.svg", colors.text_secondary),
             TabView::Together(view) if view.read(cx).is_pair() => {
                 tab_icon("icons/diff.svg", colors.text_secondary)

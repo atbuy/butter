@@ -104,6 +104,14 @@ const FIXED: &[Fixed] = &[
         ],
     ),
     (
+        "Mock server",
+        actions::MOCK,
+        &[
+            (&["up", "down"], "Go to the request above or below"),
+            (&["home", "end"], "Go to the first or last request"),
+        ],
+    ),
+    (
         "Requests sent together",
         actions::TOGETHER,
         &[
