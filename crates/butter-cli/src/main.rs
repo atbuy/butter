@@ -994,7 +994,8 @@ Scripts and tests:
   assertions     the request's checks, such as res.status eq 200, with no
                  script: after the post-response scripts
   tests          collection, folders, request; each test(...) is listed
-                 with its result, and failed ones with what was expected
+                 with its result, failed ones with what was expected and
+                 skipped ones with their reason
   Scripts are the <name>.pre.js, .post.js and .test.js files beside a
   .butter file (collection.* and folder.* for those), or the script and
   tests blocks of a .bru file. Console output is shown under the request.

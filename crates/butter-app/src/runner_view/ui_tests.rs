@@ -17,6 +17,7 @@ use gpui_component::Root;
 use super::{Line, RunnerView};
 use crate::editor::Editor;
 use crate::editor::ui_tests::{TestServer, json_reply, serve};
+use crate::response_panel::View;
 use crate::session::Session;
 use crate::settings::{Appearance, TabMode};
 
@@ -89,7 +90,7 @@ fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         ),
         (
             "shop/check.test.js",
-            "test('answers', () => expect(res.status).to.equal(200));\nconsole.log('checked');\n"
+            "test('answers', () => expect(res.status).to.equal(200));\ntest('later', () => skip('not built yet'));\nconsole.log('checked');\n"
                 .to_owned(),
         ),
         (
@@ -210,6 +211,7 @@ fn a_folder_runs_in_order_and_each_result_opens(cx: &mut TestAppContext) {
     cx.read_entity(&view, |v, _| {
         let check = &v.done[2].result;
         assert_eq!((check.tests_passed, check.tests_failed), (1, 0));
+        assert_eq!(check.tests_skipped, 1);
         assert_eq!(check.status, Some(200));
         let totals = v.totals.as_ref().unwrap();
         assert_eq!((totals.passed, totals.failed), (2, 1));
@@ -223,6 +225,10 @@ fn a_folder_runs_in_order_and_each_result_opens(cx: &mut TestAppContext) {
         "500 Internal Server Error · 2 B"
     );
     view.update(cx, |v, cx| v.select(2, cx));
+    assert_eq!(
+        cx.read_entity(&response, |r, cx| r.lines(View::Tests, cx)),
+        ["✓ answers", "– later", "  Skipped: not built yet"]
+    );
     let report = cx.read_entity(&view, |v, _| {
         v.done[2].sent.as_ref().unwrap().report.clone()
     });

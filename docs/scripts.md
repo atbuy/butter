@@ -115,26 +115,34 @@ Then leave that tag out there:
 butter test shop-api --env Production --exclude-tag writes
 ```
 
-For a test that makes sense in one environment only, look at the environment's name:
+For a test that makes sense in one environment only, skip it in the others:
 
 ```js
-if (env.name === "Staging") {
-  test("returns the sample orders", () => {
-    expect(res.body.orders[0].id).to.equal(1043);
-  });
-}
+test("returns the sample orders", () => {
+  if (env.name !== "Staging") skip("only Staging has the sample orders");
+  expect(res.body.orders[0].id).to.equal(1043);
+});
 ```
 
 Or in Python:
 
 ```python
-if env.name == "Staging":
-    @test("returns the sample orders")
-    def _():
-        assert res.body["orders"][0]["id"] == 1043
+@test("returns the sample orders")
+def _():
+    if env.name != "Staging":
+        skip("only Staging has the sample orders")
+    assert res.body["orders"][0]["id"] == 1043
 ```
 
-Elsewhere this test isn't in the results at all, not even as skipped. If you rename the environment, change the name here too, or the test no longer runs anywhere.
+If you rename the environment, change the name here too, or the test is skipped everywhere.
+
+## Skipping a test
+
+`skip("reason")` ends the test it is called in. The test neither passes nor fails: it's shown as skipped, with the reason, in the app, the terminal and every report. The reason can be left out.
+
+Imported scripts can also skip a test with `test.skip("name", fn)` or `pm.test.skip("name", fn)`.
+
+When a request has no assertions and all its tests are skipped, its status decides, as for a request without tests: 400 and above fails.
 
 ## Tests that can't fail
 

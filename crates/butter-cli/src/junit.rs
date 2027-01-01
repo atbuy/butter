@@ -3,9 +3,9 @@
 //!
 //! Each request is a test suite, named after its folders and name (and its
 //! round, when there are several). Its assertions and tests are its test
-//! cases; a failed script is an error. A request with no checks is one test
-//! case, `response`, which fails on a 4xx or 5xx status as the exit code
-//! does. A request that got no response, or couldn't be prepared, is one
+//! cases, those skipped with their reason; a failed script is an error. A
+//! request with no checks, or only skipped ones, has a test case `response`,
+//! which fails on a 4xx or 5xx status as the exit code does. A request that got no response, or couldn't be prepared, is one
 //! test case with an error; one a script skipped is skipped.
 
 use std::fmt::Write as _;
@@ -167,6 +167,9 @@ fn write_suite(out: &mut String, info: &RunInfo, case: &Case, tests: &[TestCase]
                     text(details)
                 );
             }
+            CaseResult::Skipped(message) if message.is_empty() => {
+                let _ = writeln!(out, "{head}>\n      <skipped/>\n    </testcase>");
+            }
             CaseResult::Skipped(message) => {
                 let _ = writeln!(
                     out,
@@ -240,7 +243,10 @@ fn test_cases(case: &Case) -> Vec<TestCase> {
             });
         }
     }
-    if tests.is_empty() {
+    if tests
+        .iter()
+        .all(|t| matches!(t.result, CaseResult::Skipped(_)))
+    {
         // No checks: the status decides, as for the exit code.
         let result = match &case.status {
             Some((status, reason)) if *status >= 400 => CaseResult::Failure {
@@ -249,7 +255,7 @@ fn test_cases(case: &Case) -> Vec<TestCase> {
             },
             _ => CaseResult::Passed,
         };
-        return one("response", result);
+        tests.splice(0..0, one("response", result));
     }
     // The request's own time goes to its first check, so the suite adds up.
     tests[0].time = case.duration;
@@ -281,9 +287,10 @@ fn assertion_case(assertion: &AssertionResult) -> TestCase {
 }
 
 fn test_case(test: &TestResult) -> TestCase {
-    let result = match &test.failure {
-        None => CaseResult::Passed,
-        Some(failure) => {
+    let result = match (&test.skipped, &test.failure) {
+        (Some(reason), _) => CaseResult::Skipped(reason.trim().to_owned()),
+        (None, None) => CaseResult::Passed,
+        (None, Some(failure)) => {
             let mut details = failure.message.clone();
             if let Some(expected) = &failure.expected {
                 let _ = write!(details, "\nexpected: {expected}");

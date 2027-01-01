@@ -408,6 +408,18 @@ function query(value, path) {
   return value;
 }
 
+// Thrown by `skip`, to leave the test it is in. Its message is for a
+// `skip` outside a test, which is an error.
+class Skipped extends Error {
+  constructor(reason) {
+    super('skip() only works inside a test');
+    this.reason = reason === undefined || reason === null ? '' : String(reason);
+  }
+}
+function skip(reason) {
+  throw new Skipped(reason);
+}
+
 // Tests. A test may be async, or take a `done` callback.
 let testCount = 0;
 const pendingTests = new Map();
@@ -416,7 +428,8 @@ function test(name, fn) {
   name = String(name);
   const report = (error) => {
     pendingTests.delete(index);
-    call('test', { index, name, failure: error === undefined ? null : failure(error) });
+    if (error instanceof Skipped) call('test', { index, name, skipped: error.reason });
+    else call('test', { index, name, failure: error === undefined ? null : failure(error) });
   };
   if (typeof fn !== 'function') {
     report(new TypeError('test() needs a function'));
@@ -439,7 +452,7 @@ function test(name, fn) {
     report();
   }
 }
-test.skip = () => {};
+test.skip = (name) => call('test', { index: testCount++, name: String(name), skipped: '' });
 
 function failure(error) {
   if (!(error instanceof Error)) return { message: `threw ${inspect(error)}`, stack: '' };

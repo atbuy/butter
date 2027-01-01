@@ -201,14 +201,38 @@ impl fmt::Display for Location {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestResult {
     pub name: String,
-    /// Why it failed; `None` when it passed.
+    /// Why it failed; `None` when it didn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// The reason it gave to `skip()`, empty when it
+    /// gave none; `None` when it ran to its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 impl TestResult {
     pub fn passed(&self) -> bool {
-        self.failure.is_none()
+        self.failure.is_none() && !self.skipped()
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failure.is_some()
+    }
+
+    /// Whether it left with `skip()`: it neither passed nor failed.
+    pub fn skipped(&self) -> bool {
+        self.skipped.is_some()
+    }
+
+    /// That it was skipped, and why when it said so.
+    pub fn skipped_text(&self) -> Option<String> {
+        self.skipped.as_ref().map(|reason| {
+            if reason.trim().is_empty() {
+                "skipped".to_owned()
+            } else {
+                format!("skipped: {}", reason.trim())
+            }
+        })
     }
 }
 
@@ -593,6 +617,7 @@ impl Engine<'_> {
                         actual: None,
                         location: None,
                     }),
+                    skipped: None,
                 },
             ));
         }
@@ -836,6 +861,7 @@ struct ReportedTest {
     index: u64,
     name: String,
     failure: Option<ReportedFailure>,
+    skipped: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -939,6 +965,7 @@ impl State {
                         TestResult {
                             name: test.name,
                             failure,
+                            skipped: test.skipped,
                         },
                     ));
                 }

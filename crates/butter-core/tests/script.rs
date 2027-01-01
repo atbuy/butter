@@ -452,6 +452,62 @@ fn reports_tests_in_order_with_failures() {
 }
 
 #[test]
+fn skip_leaves_a_test_with_a_reason() {
+    let outcome = post(
+        "test('runs', () => {});\n\
+         test('why', () => { skip('only on Staging'); throw new Error('not reached'); });\n\
+         test('no reason', () => skip());\n\
+         test('waits', async () => { await null; skip(42); });\n\
+         test('calls back', (done) => { skip('later'); done(); });\n\
+         test.skip('left out', () => { throw 1; });\n\
+         pm.test.skip('left out too', () => { throw 1; });\n\
+         test('fails first', () => { expect(1).to.equal(2); skip('too late'); });\n\
+         test('last', () => {});",
+    );
+    assert_eq!(outcome.error, None);
+    let skipped: Vec<(&str, Option<&str>)> = outcome
+        .tests
+        .iter()
+        .map(|t| (t.name.as_str(), t.skipped.as_deref()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            ("runs", None),
+            ("why", Some("only on Staging")),
+            ("no reason", Some("")),
+            ("waits", Some("42")),
+            ("calls back", Some("later")),
+            ("left out", Some("")),
+            ("left out too", Some("")),
+            ("fails first", None),
+            ("last", None),
+        ]
+    );
+    for test in outcome.tests.iter().filter(|t| t.skipped()) {
+        assert!(!test.passed() && !test.failed(), "{}", test.name);
+    }
+    assert!(outcome.tests[7].failed());
+    assert_eq!(
+        outcome.tests[1].skipped_text().unwrap(),
+        "skipped: only on Staging"
+    );
+    assert_eq!(outcome.tests[2].skipped_text().unwrap(), "skipped");
+}
+
+#[test]
+fn skip_outside_a_test_is_an_error() {
+    let outcome = pre("skip('everything');");
+    let error = outcome.error.unwrap();
+    assert_eq!(error.message, "skip() only works inside a test");
+    assert_eq!(error.location.unwrap().line, 1);
+    // A script's own `skip` still works.
+    passes(&pre(
+        "const skip = (n) => n + 1; if (skip(1) !== 2) throw 1;",
+    ));
+}
+
+#[test]
 fn a_test_that_never_finishes_fails() {
     let outcome = pre("test('waits', () => new Promise(() => {}));");
     assert_eq!(outcome.error, None);

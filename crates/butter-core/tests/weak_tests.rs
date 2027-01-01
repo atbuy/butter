@@ -283,6 +283,15 @@ fn failing_and_missing_checks_are_not_judged() {
     let examined = half.examine();
     assert_eq!((examined.checks, examined.failing), (1, 1));
     assert!(examined.weak.is_empty() && examined.unnoticed.is_empty());
+    // A skipped test is neither: the others are still judged.
+    let skipped = Shop::new(
+        ORDER,
+        &[("res.status", "eq 201")],
+        "test('x', () => skip('later'))",
+    );
+    let examined = skipped.examine();
+    assert_eq!((examined.checks, examined.failing), (1, 0));
+    assert_ne!(examined.unnoticed, [""; 0]);
     let none = Shop::new(ORDER, &[], "");
     assert_eq!(none.examine(), Examined::default());
     let python = Shop::new(ORDER, &[("res.status", "eq 201")], "");

@@ -657,6 +657,11 @@ const JS_GLOBALS: &[Member] = &[
         "(name, fn)",
         "Adds a test named `name`: it passes when `fn` returns, or its promise resolves, without throwing.",
     ),
+    function(
+        "skip",
+        "(reason?)",
+        "Ends the test it is called in, which then counts as skipped, with the reason if you give one: it neither passes nor fails.",
+    ),
     Member {
         called: Ty::Assertion,
         ..function("expect", "(value, message?)", EXPECT_DOC)
@@ -1103,6 +1108,11 @@ const PY_GLOBALS: &[Member] = &[
         "test",
         "(name, fn=None)",
         "Adds a test. Use it as `@test(\"name\")` above a function, as `@test` alone (the function's name is the test's), or as `test(\"name\", fn)`. Async functions are awaited.",
+    ),
+    function(
+        "skip",
+        "(reason=None)",
+        "Ends the test it is called in, which then counts as skipped, with the reason if you give one: it neither passes nor fails.",
     ),
     Member {
         called: Ty::Assertion,

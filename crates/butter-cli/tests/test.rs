@@ -625,3 +625,92 @@ fn tests_that_cannot_fail_fail_the_run_when_asked() {
     assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
     assert!(stdout(&output).contains("✓ every test can fail"));
 }
+
+#[test]
+fn skipped_tests_are_in_every_report() {
+    let base = server();
+    let dir = tempfile::tempdir().unwrap();
+    let request = |name: &str, path: &str| {
+        format!("name = \"{name}\"\nmethod = \"GET\"\nurl = \"{base}/{path}\"\n")
+    };
+    let skips =
+        "test(\"later\", () => skip(\"not <built> yet\"));\ntest(\"no reason\", () => skip());\n";
+    write_files(
+        dir.path(),
+        &[
+            (
+                "collection.butter",
+                "format = 1\nname = \"Shop\"\n".to_owned(),
+            ),
+            ("a.butter", request("Some", "a")),
+            (
+                "a.test.js",
+                format!("{skips}test(\"runs\", () => expect(res.status).to.equal(200));\n"),
+            ),
+            // With every test skipped, the status decides.
+            ("b.butter", request("All", "b")),
+            ("b.test.js", skips.to_owned()),
+        ],
+    );
+    let run = || {
+        butter(
+            dir.path(),
+            &[
+                "test",
+                "--color",
+                "never",
+                "-r",
+                "pretty",
+                "-r",
+                "junit=junit.xml",
+                "-r",
+                "html=report.html",
+                "-r",
+                "json=report.json",
+            ],
+        )
+    };
+    let output = run();
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}{}", stderr(&output));
+    for part in [
+        "– later (skipped: not <built> yet)\n",
+        "– no reason (skipped)\n",
+        "✓ runs\n",
+        "2 requests: 2 passed",
+        "5 tests: 1 passed, 4 skipped\n",
+    ] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+    let read = |file: &str| fs::read_to_string(dir.path().join(file)).unwrap();
+    let junit = read("junit.xml");
+    for part in [
+        "<testsuites name=\"Shop\" tests=\"6\" failures=\"0\" errors=\"0\" skipped=\"4\"",
+        "<skipped message=\"not &lt;built&gt; yet\"/>",
+        "<skipped/>",
+        "<testcase name=\"response\" classname=\"All\"",
+    ] {
+        assert!(junit.contains(part), "{part}: {junit}");
+    }
+    let html = read("report.html");
+    for part in [
+        "– later (skipped: not &lt;built&gt; yet)",
+        "<span class=\"warn\">4 skipped</span>",
+        "<span class=\"skip\">2 skipped</span><span class=\"pass\">1/1</span>",
+    ] {
+        assert!(html.contains(part), "{part}: {html}");
+    }
+    let json: serde_json::Value = serde_json::from_str(&read("report.json")).unwrap();
+    assert_eq!(
+        json["summary"]["tests"],
+        serde_json::json!({ "passed": 1, "failed": 0, "skipped": 4 })
+    );
+    assert!(json.to_string().contains("\"skipped\":\"not <built> yet\""));
+
+    write_files(dir.path(), &[("b.butter", request("All", "missing"))]);
+    let output = run();
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(out.contains("✗ All: 404 Not Found"), "{out}");
+    assert!(read("junit.xml").contains("<failure message=\"404 Not Found\""));
+}

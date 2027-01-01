@@ -42,9 +42,10 @@ pub struct Summary {
     pub failed: usize,
     /// Requests not run because of `--bail` or a script.
     pub skipped: usize,
-    /// Tests that passed and failed, over every request.
+    /// Tests that passed, failed and were skipped, over every request.
     pub tests_passed: usize,
     pub tests_failed: usize,
+    pub tests_skipped: usize,
     /// Assertions that passed and failed, over every request.
     pub assertions_passed: usize,
     pub assertions_failed: usize,
@@ -63,6 +64,7 @@ impl Summary {
             skipped: totals.skipped + totals.not_run,
             tests_passed: totals.tests_passed,
             tests_failed: totals.tests_failed,
+            tests_skipped: totals.tests_skipped,
             assertions_passed: totals.assertions_passed,
             assertions_failed: totals.assertions_failed,
             broken,

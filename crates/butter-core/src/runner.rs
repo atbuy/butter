@@ -149,8 +149,8 @@ pub enum Verdict {
 }
 
 impl Ran {
-    /// A request with assertions or tests passes when they all do, whatever
-    /// its status; any other passes when a response came with a status
+    /// A request with assertions or tests passes when none fails, whatever
+    /// its status, unless every one was skipped; any other passes when a response came with a status
     /// under 400 and no script failed.
     pub fn verdict(&self) -> Verdict {
         match &self.result {
@@ -215,6 +215,7 @@ pub struct Totals {
     pub unreachable: usize,
     pub tests_passed: usize,
     pub tests_failed: usize,
+    pub tests_skipped: usize,
     pub assertions_passed: usize,
     pub assertions_failed: usize,
     pub stopped: Option<Stopped>,
@@ -234,6 +235,7 @@ impl Totals {
         }
         self.tests_passed += ran.report.passed();
         self.tests_failed += ran.report.failed();
+        self.tests_skipped += ran.report.skipped();
         let (passed, failed) = ran.assertion_counts();
         self.assertions_passed += passed;
         self.assertions_failed += failed;

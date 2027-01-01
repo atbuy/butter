@@ -22,6 +22,10 @@ Names that are words of Python itself end in `_`, such as `not_` and `and_`.
 
 Adds a test. Use it as `@test("name")` above a function, as `@test` alone (the function's name is the test's), or as `test("name", fn)`. Async functions are awaited.
 
+### `skip(reason=None)`
+
+Ends the test it is called in, which then counts as skipped, with the reason if you give one: it neither passes nor fails.
+
 ### `expect(value, message=None)`
 
 Starts a check of `value`, such as `expect(res.status).to.equal(200)`. A failed check fails the test it is in, or the script.

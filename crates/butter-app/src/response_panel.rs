@@ -744,7 +744,9 @@ impl ResponsePanel {
             rows.extend(a.message.as_ref().map(|m| format!("  {m}")));
         }
         for t in report.tests() {
-            rows.push(format!("{} {}", mark(t.passed()), t.name));
+            let mark = if t.skipped() { "–" } else { mark(t.passed()) };
+            rows.push(format!("{mark} {}", t.name));
+            rows.extend(skipped_message(t).map(|m| format!("  {m}")));
             rows.extend(t.failure.as_ref().map(|f| format!("  {}", f.message)));
         }
         for c in &checks {
@@ -1375,7 +1377,7 @@ impl ResponsePanel {
         for (ix, (phase, error)) in errors.into_iter().enumerate() {
             list = list.child(Self::check_row(
                 ("script-error", ix),
-                false,
+                Mark::Failed,
                 format!("{} failed", phase_title(phase)),
                 Some(error.message),
                 None,
@@ -1393,17 +1395,19 @@ impl ResponsePanel {
         if !tests.is_empty() {
             list = list.child(section_title("Tests", cx));
             for (ix, test) in tests.into_iter().enumerate() {
+                let mark = Mark::of(&test);
+                let skipped = skipped_message(&test);
                 let (message, values, location) = match test.failure {
                     Some(f) => (
                         Some(f.message),
                         f.expected.map(|e| (e, f.actual.unwrap_or_default())),
                         f.location,
                     ),
-                    None => (None, None, None),
+                    None => (skipped, None, None),
                 };
                 list = list.child(Self::check_row(
                     ("test", ix),
-                    message.is_none(),
+                    mark,
                     test.name,
                     message,
                     values,
@@ -1424,7 +1428,13 @@ impl ResponsePanel {
                 let name = check_name(&c);
                 let id = ("spec-check", ix);
                 list = list.child(Self::check_row(
-                    id, c.passed, name, c.message, None, None, cx,
+                    id,
+                    Mark::passed(c.passed),
+                    name,
+                    c.message,
+                    None,
+                    None,
+                    cx,
                 ));
             }
         }
@@ -1460,7 +1470,7 @@ impl ResponsePanel {
             .then(|| (a.expected.clone(), a.actual.clone().unwrap_or_default()));
         Self::check_row(
             ("assertion", ix),
-            a.passed,
+            Mark::passed(a.passed),
             a.label(),
             if a.passed { None } else { a.message.clone() },
             values,
@@ -1474,7 +1484,7 @@ impl ResponsePanel {
     #[allow(clippy::too_many_arguments)]
     fn check_row(
         id: (&'static str, usize),
-        passed: bool,
+        mark: Mark,
         name: String,
         message: Option<String>,
         values: Option<(String, String)>,
@@ -1482,10 +1492,10 @@ impl ResponsePanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = theme::colors(cx);
-        let (mark, color) = if passed {
-            ("✓", colors.status_success)
-        } else {
-            ("✗", colors.status_server_error)
+        let (mark, color) = match mark {
+            Mark::Passed => ("✓", colors.status_success),
+            Mark::Failed => ("✗", colors.status_server_error),
+            Mark::Skipped => ("–", colors.text_secondary),
         };
         let value_row = |label: &'static str, value: String| {
             h_flex()
@@ -1679,7 +1689,35 @@ fn check_name(check: &AssertionResult) -> String {
     }
 }
 
-/// How many assertions and tests passed, of how many.
+/// How a check in the Tests view went.
+#[derive(Clone, Copy)]
+enum Mark {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+impl Mark {
+    fn passed(passed: bool) -> Self {
+        if passed { Self::Passed } else { Self::Failed }
+    }
+
+    fn of(test: &TestResult) -> Self {
+        if test.skipped() {
+            Self::Skipped
+        } else {
+            Self::passed(test.passed())
+        }
+    }
+}
+
+/// What a skipped test says under its name.
+fn skipped_message(test: &TestResult) -> Option<String> {
+    test.skipped_text()
+        .map(|text| text.replacen("skipped", "Skipped", 1))
+}
+
+/// How many assertions and tests passed, of how many that weren't skipped.
 fn checks(report: &Report) -> (usize, usize) {
     let assertions = report.assertions.iter().filter(|a| a.passed).count();
     (

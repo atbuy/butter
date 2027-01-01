@@ -330,10 +330,11 @@ impl Report {
         !self.runs.is_empty() || !self.assertions.is_empty()
     }
 
-    /// Whether the request was checked: it has assertions or tests. Its
-    /// result then decides whether it passed, not its status.
+    /// Whether the request was checked: it has assertions, or tests that
+    /// weren't skipped. Their result then decides whether it passed, not its
+    /// status.
     pub fn checked(&self) -> bool {
-        !self.assertions.is_empty() || self.tests().next().is_some()
+        !self.assertions.is_empty() || self.tests().any(|t| !t.skipped())
     }
 
     pub fn tests(&self) -> impl Iterator<Item = &TestResult> {
@@ -358,10 +359,14 @@ impl Report {
     }
 
     pub fn failed(&self) -> usize {
-        self.tests().filter(|t| !t.passed()).count()
+        self.tests().filter(|t| t.failed()).count()
     }
 
-    /// No script failed, and every test and assertion passed.
+    pub fn skipped(&self) -> usize {
+        self.tests().filter(|t| t.skipped()).count()
+    }
+
+    /// No script, test or assertion failed.
     pub fn ok(&self) -> bool {
         self.errors().next().is_none()
             && self.failed() == 0
@@ -389,6 +394,7 @@ impl Report {
             }
             for test in &mut run.tests {
                 test.name = hide(&test.name);
+                test.skipped = hide_opt(&test.skipped);
                 if let Some(failure) = &mut test.failure {
                     failure.message = hide(&failure.message);
                     failure.expected = hide_opt(&failure.expected);

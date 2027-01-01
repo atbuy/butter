@@ -154,12 +154,12 @@ butter run @shop-api/orders --env local
 
 JavaScript scripts run around each request, in a sandbox with no file, network or process access, each phase limited to 10 seconds and 256 MiB:
 
-| Name          | Meaning                                                                                                          |
-|---------------|------------------------------------------------------------------------------------------------------------------|
-| pre-request   | collection, then folders from the outside in, then the request; they can change it, or skip it                   |
-| post-response | the request's, then its folders' from the inside out, then the collection's, after its post-response variables   |
-| assertions    | the request's checks, such as `res.status` eq 200, with no script: after the post-response scripts               |
-| tests         | collection, folders, request; each `test(...)` is listed with its result, and failed ones with what was expected |
+| Name          | Meaning                                                                                                                                         |
+|---------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
+| pre-request   | collection, then folders from the outside in, then the request; they can change it, or skip it                                                  |
+| post-response | the request's, then its folders' from the inside out, then the collection's, after its post-response variables                                  |
+| assertions    | the request's checks, such as `res.status` eq 200, with no script: after the post-response scripts                                              |
+| tests         | collection, folders, request; each `test(...)` is listed with its result, failed ones with what was expected and skipped ones with their reason |
 
 Scripts are the `<name>.pre.js`, `.post.js` and `.test.js` files beside a `.butter` file (`collection.*` and `folder.*` for those), or the script and tests blocks of a `.bru` file. Console output is shown under the request. Values scripts and post-response variables set carry over to the next requests of the run; an environment value set with `{ persist: true }` is saved to the environment's file. Scripts can also stop the run or choose the request that runs next. Python scripts, the `.pre.py`, `.post.py` and `.test.py` files beside a `.butter` file, run after the JavaScript ones of the same place, with the same API and the same 10 seconds, but not sandboxed: they run only once allowed. Butter asks at a terminal and keeps the answer for the collection; `--allow-python` runs them without asking. `--python` (or `BUTTER_PYTHON`) picks the Python: butter (an environment Butter makes for scripts, the default), project (the collection's `.venv`), system, `pyenv[:VERSION]`, `conda:ENV` or a path.
 

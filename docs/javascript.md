@@ -20,6 +20,10 @@ Scripts run in a sandbox: they can't read files, use the network or start progra
 
 Adds a test named `name`: it passes when `fn` returns, or its promise resolves, without throwing.
 
+### `skip(reason?)`
+
+Ends the test it is called in, which then counts as skipped, with the reason if you give one: it neither passes nor fails.
+
 ### `expect(value, message?)`
 
 Starts a check of `value`, such as `expect(res.status).to.equal(200)`. A failed check fails the test it is in, or the script.

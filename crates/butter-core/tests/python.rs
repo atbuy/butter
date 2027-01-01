@@ -184,6 +184,50 @@ fn python_and_javascript_share_the_request_variables_and_tests() {
 }
 
 #[test]
+fn skip_leaves_a_python_test_with_a_reason() {
+    let Some(setup) = system() else { return };
+    let run = |source: &str| {
+        let (_dir, collection) = collection(&[("orders/list.test.py", source)]);
+        let cancel = Arc::default();
+        let (_, report) = send_with(
+            &collection,
+            PythonAccess::Allowed(&setup),
+            Limits::default(),
+            &cancel,
+            &mut Memory::new(),
+        );
+        report
+    };
+    let report = run(
+        "import asyncio\n\n@test('why')\ndef _():\n    try:\n        skip('only on Staging')\n    except Exception:\n        pass\n\n@test('no reason')\ndef _():\n    skip()\n\n@test('waits')\nasync def _():\n    await asyncio.sleep(0)\n    skip('later')\n\n@test('inside a check')\ndef _():\n    expect(lambda: skip('here')).to.throw()\n\n@test('last')\ndef _():\n    assert res.status == 201\n",
+    );
+    assert_eq!(report.errors().count(), 0, "{report:?}");
+    let skipped: Vec<(&str, Option<&str>)> = report
+        .tests()
+        .map(|t| (t.name.as_str(), t.skipped.as_deref()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            ("why", Some("only on Staging")),
+            ("no reason", Some("")),
+            ("waits", Some("later")),
+            ("inside a check", Some("here")),
+            ("last", None),
+        ]
+    );
+    assert_eq!(
+        (report.passed(), report.failed(), report.skipped()),
+        (1, 0, 4)
+    );
+
+    let report = run("x = 1\nskip('everything')\n");
+    let (_, error) = report.errors().next().unwrap();
+    assert_eq!(error.message, "skip() only works inside a test");
+    assert_eq!(error.location.as_ref().map(|l| l.line), Some(2));
+}
+
+#[test]
 fn a_failing_script_is_located_and_stops_the_request() {
     let Some(setup) = system() else { return };
     let (_dir, collection) = collection(&[(

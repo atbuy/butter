@@ -320,6 +320,7 @@ fn script_results_are_kept_with_secrets_masked() {
                     actual: Some(format!("'{secret}'")),
                     location: None,
                 }),
+                skipped: Some(format!("without {secret}")),
             }],
             set: Vec::new(),
             error: None,
@@ -351,7 +352,12 @@ fn script_results_are_kept_with_secrets_masked() {
     let entry = store.load(&store.list()[0].id).unwrap();
     let kept = entry.scripts.expect("the scripts' results are kept");
     assert_eq!(kept.runs[0].logs[0].text, format!("token {MASK}"));
-    let failure = kept.runs[0].tests[0].failure.as_ref().unwrap();
+    let test = &kept.runs[0].tests[0];
+    assert_eq!(
+        test.skipped.as_deref(),
+        Some(format!("without {MASK}").as_str())
+    );
+    let failure = test.failure.as_ref().unwrap();
     assert_eq!(
         failure.actual.as_deref(),
         Some(format!("'{MASK}'").as_str())
@@ -584,6 +590,7 @@ fn run_record(id: &str, time: u64, entries: &[&str]) -> RunRecord {
             not_run: 0,
             tests_passed: 0,
             tests_failed: 0,
+            tests_skipped: 0,
             assertions_passed: 0,
             assertions_failed: 0,
             duration_ms: 30,
@@ -608,6 +615,7 @@ fn run_record(id: &str, time: u64, entries: &[&str]) -> RunRecord {
                 duration_ms: 12,
                 tests_passed: 0,
                 tests_failed: 0,
+                tests_skipped: 0,
                 assertions_passed: 0,
                 assertions_failed: 0,
                 elsewhere: Vec::new(),

@@ -267,6 +267,7 @@ const globals = {
   vars,
   env,
   test,
+  skip,
   expect,
   bru: strict(bru, 'bru'),
   pm: strict(pm, 'pm'),

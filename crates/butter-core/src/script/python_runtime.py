@@ -515,6 +515,19 @@ class ExpectationError(AssertionError):
         self.actual = actual
 
 
+class _Skipped(BaseException):
+    """Raised by `skip`, to leave the test it is in. Not an `Exception`, so a
+    test that catches those is still skipped."""
+
+    def __init__(self, reason=None):
+        super().__init__("skip() only works inside a test")
+        self.reason = "" if reason is None else str(reason)
+
+
+def skip(reason=None):
+    raise _Skipped(reason)
+
+
 _MISSING = object()
 
 
@@ -856,6 +869,8 @@ class Assertion:
     def raises(self, kind=Exception, pattern=None):
         try:
             self._subject()
+        except _Skipped:
+            raise
         except BaseException as error:
             if not isinstance(error, kind):
                 self._check(False, "raise %s, but it raised %r" % (kind.__name__, error))
@@ -957,6 +972,7 @@ class _Run:
             "runner": _Runner(data.get("iteration")),
             "collection": _Collection(info),
             "test": self.test,
+            "skip": skip,
             "expect": expect,
             "console": console,
             "interpolate": interpolate,
@@ -977,6 +993,8 @@ class _Run:
             message = str(error)
         elif isinstance(error, AssertionError):
             message = str(error) or self.assert_text(error)
+        elif isinstance(error, _Skipped):
+            message = str(error)
         else:
             message = "%s: %s" % (type(error).__name__, error) if str(error) else type(error).__name__
         out = {"message": message}
@@ -1013,18 +1031,21 @@ class _Run:
         name = str(name)
 
         def report(error=None):
+            if isinstance(error, _Skipped):
+                _call("test", {"index": index, "name": name, "skipped": error.reason})
+                return
             _call("test", {"index": index, "name": name, "failure": None if error is None else self.failure(error)})
 
         try:
             result = fn()
-        except Exception as error:
+        except (Exception, _Skipped) as error:
             report(error)
             return fn
         if inspect.isawaitable(result):
             async def wait():
                 try:
                     await result
-                except Exception as error:
+                except (Exception, _Skipped) as error:
                     report(error)
                 else:
                     report()
@@ -1061,7 +1082,7 @@ class _Run:
                 failure = self.failure(error)
                 failure["message"] = "the script called exit(%s)" % ("" if error.code is None else _show(error.code))
                 return {"error": failure}
-            except Exception as error:
+            except (Exception, _Skipped) as error:
                 return {"error": self.failure(error)}
             finally:
                 sys.stdout.flush()

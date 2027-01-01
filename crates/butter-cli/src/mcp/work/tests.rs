@@ -418,6 +418,33 @@ fn a_run_says_what_failed_and_what_is_not_tested() {
 }
 
 #[test]
+fn skipped_tests_are_counted_and_named() {
+    let shop = Shop::new();
+    shop.request("2-me", "GET", "/me", "");
+    shop.write(
+        "2-me.test.js",
+        "test('later', () => skip('not built yet'));\n",
+    );
+    has(
+        &shop.send("2-me", "local").unwrap(),
+        &[
+            "0 passed, 0 failed, 1 skipped",
+            "– later (skipped: not built yet)",
+        ],
+    );
+    let answer = shop
+        .call("run_tests", json!({"environment": "Local"}))
+        .unwrap();
+    has(
+        &answer,
+        &[
+            "0 passed, 0 failed, 1 skipped",
+            "without any tests that weren't skipped, so only the status counted",
+        ],
+    );
+}
+
+#[test]
 fn a_long_run_stops_in_time_and_goes_on() {
     let mut shop = Shop::new();
     shop.butter.run_for = Duration::from_millis(100);

@@ -168,22 +168,32 @@ fn write_header(out: &mut String, info: &RunInfo, summary: &Summary) {
         ));
     }
     card(out, requests, "requests", &parts);
-    for (passed, failed, label) in [
+    for (passed, failed, skipped, label) in [
         (
             summary.assertions_passed,
             summary.assertions_failed,
+            0,
             "assertions",
         ),
-        (summary.tests_passed, summary.tests_failed, "tests"),
+        (
+            summary.tests_passed,
+            summary.tests_failed,
+            summary.tests_skipped,
+            "tests",
+        ),
     ] {
-        if passed + failed == 0 {
+        let all = passed + failed + skipped;
+        if all == 0 {
             continue;
         }
         let mut parts = vec![format!("<span class=\"pass\">{passed} passed</span>")];
         if failed > 0 {
             parts.push(format!("<span class=\"fail\">{failed} failed</span>"));
         }
-        card(out, passed + failed, label, &parts);
+        if skipped > 0 {
+            parts.push(format!("<span class=\"warn\">{skipped} skipped</span>"));
+        }
+        card(out, all, label, &parts);
     }
     out.push_str("</div>\n");
     if let Some(stopped) = summary.stopped {
@@ -232,12 +242,18 @@ fn write_case(out: &mut String, case: &Case) {
         )
     };
     let (passed, total) = checks(case);
-    let checks = if total > 0 {
+    let mut checks = String::new();
+    if case.report.skipped() > 0 {
+        let _ = write!(
+            checks,
+            "<span class=\"skip\">{} skipped</span>",
+            case.report.skipped()
+        );
+    }
+    if total > 0 {
         let style = if passed == total { "pass" } else { "fail" };
-        format!("<span class=\"{style}\">{passed}/{total}</span>")
-    } else {
-        String::new()
-    };
+        let _ = write!(checks, "<span class=\"{style}\">{passed}/{total}</span>");
+    }
     let status = match (&case.status, &case.error) {
         (Some((code, reason)), _) => {
             let style = if *code >= 400 { "fail" } else { "pass" };
@@ -273,7 +289,7 @@ fn write_case(out: &mut String, case: &Case) {
     out.push_str("</div>\n</details>\n");
 }
 
-/// Checks passed and checks in all: assertions and tests.
+/// Checks passed and checks in all: assertions, and tests not skipped.
 fn checks(case: &Case) -> (usize, usize) {
     let report = &case.report;
     let assertions = report.assertions.len();
@@ -399,6 +415,15 @@ fn write_checks(out: &mut String, report: &Report) {
     if !tests.is_empty() {
         out.push_str("<div class=\"label\">Tests</div><ul class=\"checks\">\n");
         for test in tests {
+            if let Some(skipped) = test.skipped_text() {
+                let _ = writeln!(
+                    out,
+                    "<li class=\"skip\">– {} ({})</li>",
+                    html(&test.name),
+                    html(&skipped)
+                );
+                continue;
+            }
             let Some(failure) = &test.failure else {
                 let _ = writeln!(
                     out,

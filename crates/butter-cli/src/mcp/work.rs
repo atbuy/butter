@@ -1935,15 +1935,26 @@ fn not_sent(ran: &Ran, err: &SendError, pad: &str) -> String {
 /// How many checks passed, when there are any.
 fn checks_line(ran: &Ran) -> Option<String> {
     let report = &ran.report;
-    if !report.checked() {
+    let skipped = report.skipped();
+    if !report.checked() && skipped == 0 {
         return None;
     }
     let (passed, failed) = ran.assertion_counts();
     Some(format!(
-        "{} passed, {} failed",
+        "{} passed, {} failed{}",
         passed + report.passed(),
-        failed + report.failed()
+        failed + report.failed(),
+        and_skipped(skipped)
     ))
+}
+
+/// The end of a line of counts, when tests were skipped.
+fn and_skipped(tests: usize) -> String {
+    if tests == 0 {
+        String::new()
+    } else {
+        format!(", {tests} skipped")
+    }
 }
 
 /// How each check went, with what scripts logged. Without `all`, only what
@@ -1974,7 +1985,15 @@ fn results(ran: &Ran, hide: &Hide, all: bool) -> String {
                 );
             }
             None if all => {
-                let _ = writeln!(out, "  ✓ {}", cut(&test.name, MESSAGE));
+                let _ = match test.skipped_text() {
+                    Some(skipped) => writeln!(
+                        out,
+                        "  – {} ({})",
+                        cut(&test.name, MESSAGE),
+                        cut(&skipped, MESSAGE)
+                    ),
+                    None => writeln!(out, "  ✓ {}", cut(&test.name, MESSAGE)),
+                };
             }
             None => {}
         }
@@ -2023,9 +2042,10 @@ fn summary(sent: &Sent, asked: usize) -> String {
     }
     let _ = writeln!(
         out,
-        "\nchecks       {} passed, {} failed",
+        "\nchecks       {} passed, {} failed{}",
         totals.assertions_passed + totals.tests_passed,
-        totals.assertions_failed + totals.tests_failed
+        totals.assertions_failed + totals.tests_failed,
+        and_skipped(totals.tests_skipped)
     );
     match totals.stopped {
         Some(Stopped::Cancelled) if sent.said_no => {
@@ -2089,8 +2109,13 @@ fn summary(sent: &Sent, asked: usize) -> String {
         let shown: Vec<&str> = unchecked.iter().take(50).map(String::as_str).collect();
         let _ = write!(
             out,
-            "\n{} without any tests, so only the status counted: {}",
+            "\n{} without any tests{}, so only the status counted: {}",
             count(unchecked.len(), "request ran", "requests ran"),
+            if totals.tests_skipped > 0 {
+                " that weren't skipped"
+            } else {
+                ""
+            },
             shown.join(", ")
         );
         if unchecked.len() > shown.len() {

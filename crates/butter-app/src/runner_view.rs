@@ -1097,10 +1097,13 @@ impl RunnerView {
                 if let Some(checks) = &checks {
                     description.push(format!("{checks} checks passed"));
                 }
+                let skipped = skipped_text(result.tests_skipped);
+                description.extend(skipped.clone());
                 let about = result.error.clone();
                 let mut tooltip = vec![about.unwrap_or_else(|| result.path.clone())];
                 let fits = also_check::in_words(&done.fits());
                 description.extend(fits.iter().cloned());
+                tooltip.extend(skipped);
                 tooltip.extend(fits);
                 let tooltip: SharedString = tooltip.join("\n").into();
                 let item = *i;
@@ -1543,6 +1546,7 @@ impl RunnerView {
                 f + d.result.tests_failed + d.result.assertions_failed,
             )
         });
+        let tests_skipped = self.done.iter().map(|d| d.result.tests_skipped).sum();
         let checks = (checks_passed + checks_failed > 0).then(|| {
             (
                 format!("{checks_passed}/{} checks", checks_passed + checks_failed),
@@ -1587,6 +1591,9 @@ impl RunnerView {
                         )
                         .when_some(checks, |d, (text, color)| {
                             d.child(div().text_color(color).child(text))
+                        })
+                        .when_some(skipped_text(tests_skipped), |d, text| {
+                            d.child(div().text_color(colors.text_secondary).child(text))
                         })
                         .when_some(stopped_text, |d, text| {
                             d.child(div().text_color(theme.warning).child(text))
@@ -1800,6 +1807,15 @@ fn checks_text(result: &RunResult) -> Option<String> {
     let passed = result.tests_passed + result.assertions_passed;
     let total = passed + result.tests_failed + result.assertions_failed;
     (total > 0).then(|| format!("{passed}/{total}"))
+}
+
+/// How many tests were skipped, when any were.
+fn skipped_text(tests: usize) -> Option<String> {
+    match tests {
+        0 => None,
+        1 => Some("1 test skipped".to_owned()),
+        n => Some(format!("{n} tests skipped")),
+    }
 }
 
 /// The names of the folders below `start`, joined with `/`.

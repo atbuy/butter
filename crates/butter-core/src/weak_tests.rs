@@ -17,7 +17,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::assertions::AssertionResult;
 use crate::http::Response;
 use crate::model::Request;
-use crate::script::Location;
+use crate::script::{Location, TestResult};
 use crate::secrets::{MemoryStore, SecretStore as _};
 use crate::sending::{Memory, PythonAccess, Report, Scripts, Send};
 
@@ -278,7 +278,9 @@ impl Trial<'_> {
                 });
             }
         }
-        self.failing = report.assertions.len() + report.tests().count() - self.checks.len();
+        let skipped = report.skipped();
+        self.failing =
+            report.assertions.len() + report.tests().count() - skipped - self.checks.len();
         self.unproven = (0..self.checks.len()).collect();
     }
 
@@ -295,7 +297,7 @@ impl Trial<'_> {
         // A test can be named after a value, so a failed one that is new
         // may be any of those that are gone.
         let known = |name: &str| self.checks.iter().any(|c| c.name == name);
-        let renamed = report.tests().any(|t| !t.passed() && !known(&t.name));
+        let renamed = report.tests().any(|t| t.failed() && !known(&t.name));
         let mut noticed = error;
         for (at, check) in self.checks.iter().enumerate() {
             let failed = match check.place {
@@ -304,7 +306,7 @@ impl Trial<'_> {
                     .tests()
                     .filter(|t| t.name == check.name)
                     .nth(n)
-                    .map_or(error || renamed, |t| !t.passed()),
+                    .map_or(error || renamed, TestResult::failed),
             };
             if failed {
                 noticed = true;

@@ -212,6 +212,7 @@ impl Reporter {
                 "tests": {
                     "passed": summary.tests_passed,
                     "failed": summary.tests_failed,
+                    "skipped": summary.tests_skipped,
                 },
                 "assertions": {
                     "passed": summary.assertions_passed,
@@ -233,7 +234,7 @@ impl Reporter {
         if !self.lines {
             return;
         }
-        let tests = summary.tests_passed + summary.tests_failed;
+        let tests = summary.tests_passed + summary.tests_failed + summary.tests_skipped;
         let assertions = summary.assertions_passed + summary.assertions_failed;
         let checks = tests + assertions;
         if !self.pretty() || !(self.many || summary.skipped > 0 || summary.broken > 0 || checks > 0)
@@ -259,11 +260,12 @@ impl Reporter {
             parts.join(", "),
             format_duration(summary.elapsed)
         );
-        for (count, passed, failed, one, many) in [
+        for (count, passed, failed, skipped, one, many) in [
             (
                 assertions,
                 summary.assertions_passed,
                 summary.assertions_failed,
+                0,
                 "assertion",
                 "assertions",
             ),
@@ -271,6 +273,7 @@ impl Reporter {
                 tests,
                 summary.tests_passed,
                 summary.tests_failed,
+                summary.tests_skipped,
                 "test",
                 "tests",
             ),
@@ -281,6 +284,9 @@ impl Reporter {
             let mut parts = vec![format!("{PASS}{passed} passed{PASS:#}")];
             if failed > 0 {
                 parts.push(format!("{FAIL}{failed} failed{FAIL:#}"));
+            }
+            if skipped > 0 {
+                parts.push(format!("{WARN}{skipped} skipped{WARN:#}"));
             }
             let noun = if count == 1 { one } else { many };
             println!("{BOLD}{count} {noun}{BOLD:#}: {}", parts.join(", "));
@@ -775,6 +781,11 @@ fn print_assertions(assertions: &[AssertionResult], pad: &str) {
 }
 
 fn print_test(test: &TestResult, pad: &str) {
+    if let Some(skipped) = test.skipped_text() {
+        let skipped = skipped.replace('\n', " ");
+        println!("{pad}{WARN}–{WARN:#} {} {DIM}({skipped}){DIM:#}", test.name);
+        return;
+    }
     let Some(failure) = &test.failure else {
         println!("{pad}{PASS}✓{PASS:#} {}", test.name);
         return;
@@ -809,7 +820,7 @@ fn print_script_failures(ran: &Ran) {
             assertion.message.as_deref().unwrap_or("failed")
         );
     }
-    for test in report.tests().filter(|t| !t.passed()) {
+    for test in report.tests().filter(|t| t.failed()) {
         let failure = test.failure.as_ref().expect("a failed test has a failure");
         let at = failure
             .location

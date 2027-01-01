@@ -186,6 +186,8 @@ pub struct RunSummary {
     #[serde(default)]
     pub tests_failed: usize,
     #[serde(default)]
+    pub tests_skipped: usize,
+    #[serde(default)]
     pub assertions_passed: usize,
     #[serde(default)]
     pub assertions_failed: usize,
@@ -219,6 +221,7 @@ impl RunSummary {
             not_run: totals.not_run,
             tests_passed: totals.tests_passed,
             tests_failed: totals.tests_failed,
+            tests_skipped: totals.tests_skipped,
             assertions_passed: totals.assertions_passed,
             assertions_failed: totals.assertions_failed,
             duration_ms: u64::try_from(totals.elapsed.as_millis()).unwrap_or(u64::MAX),
@@ -291,6 +294,7 @@ impl RunResult {
             duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
             tests_passed: ran.report.passed(),
             tests_failed: ran.report.failed(),
+            tests_skipped: ran.report.skipped(),
             assertions_passed,
             assertions_failed,
             elsewhere: ran
@@ -341,6 +345,8 @@ pub struct RunResult {
     pub tests_passed: usize,
     #[serde(default)]
     pub tests_failed: usize,
+    #[serde(default)]
+    pub tests_skipped: usize,
     #[serde(default)]
     pub assertions_passed: usize,
     #[serde(default)]
