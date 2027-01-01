@@ -143,15 +143,16 @@ async fn beside(command: &[String], url: &str) -> Result<ExitCode, String> {
         use tokio::signal::unix::{SignalKind, signal};
         signal(SignalKind::terminate()).map_err(failed)?
     };
+    // Ctrl+C reaches the command too, which decides what to do with it. The
+    // server answers until the command has ended. Caught before the command
+    // starts, or one pressed right then would stop only the server.
+    #[cfg(unix)]
+    let _ = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
     let mut child = Command::new(program)
         .args(args)
         .env(URL, url)
         .spawn()
         .map_err(failed)?;
-    // Ctrl+C reaches the command too, which decides what to do with it. The
-    // server answers until the command has ended.
-    #[cfg(unix)]
-    let _ = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
     #[cfg(unix)]
     let status = loop {
         tokio::select! {
