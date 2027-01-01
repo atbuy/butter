@@ -14,7 +14,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-dark.png">
-  <img src="docs/images/main-light.png" alt="Butter with an API spec and a collection of requests on the left, a request's query parameters in the middle and its JSON response on the right">
+  <img src="docs/images/main-light.png" alt="Butter with an API spec, a mock server and a collection of requests on the left, a request's query parameters in the middle and its JSON response on the right">
 </picture>
 
 Butter is a Linux desktop app for building, sending and testing HTTP requests, with a command line for scripts and CI.
@@ -103,7 +103,16 @@ More about [writing tests](docs/scripts.md) and [running them in CI](docs/ci.md)
 
 Butter can also compare every response with your OpenAPI file, update your requests when it changes without losing your edits, list what no test covers, and find tests that would pass whatever the API answers. [Check against the specification](docs/specification.md)
 
-`butter mock` answers as your API would, from saved examples and your OpenAPI file, to build an app before the API is ready. [Mock server](docs/mock-server.md)
+## Build before the API is ready
+
+Start a mock server, and Butter answers as your API would, from your saved examples and OpenAPI file. See each request your app sends and what answered it, and choose an error to see how your app copes:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/mock-dark.png">
+  <img src="docs/images/mock-light.png" alt="The mock server's tab: every request with the answer it gets, Create order set to Out of stock, and beside them the requests received, the newest answered with 409 Conflict and its JSON body">
+</picture>
+
+`butter mock` does the same from a terminal or beside your tests in CI. [Mock server](docs/mock-server.md)
 
 ## Let AI agents help
 
@@ -126,7 +135,7 @@ Import OpenAPI and Swagger descriptions, cURL commands, HAR files and collection
 - **History:** past requests and responses, searchable and kept on your computer
 - **Command palette:** `Ctrl+P` finds any request and runs any command
 - **Keyboard:** shortcuts you can change, and Vim keys in the editors
-- **Themes:** four, each in light and dark, or your own
+- **Themes:** twelve, each in light and dark, or your own
 
 ## Documentation
 

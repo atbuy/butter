@@ -20,6 +20,8 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{Rgba, RgbaImage};
 
 use butter_core::collection::Collection;
+use butter_core::local::LocalSettings;
+use butter_core::mock::Choice;
 use butter_core::specification::Specification;
 use butter_core::specification::sync::{Change, Changes};
 
@@ -384,25 +386,30 @@ vars = [
         .apply(&Collection::open(&root).unwrap(), &choices)
         .unwrap();
     assert!(changes().list.is_empty(), "{:?}", changes().list);
-    let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
-            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
-            .args([
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-            ])
-            .args(args)
-            .current_dir(&root)
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "git {args:?}: {done:?}");
-    };
-    git(&["init", "-q", "-b", "main"]);
-    git(&["add", "-A"]);
-    git(&["commit", "-q", "-m", "Add the shop's requests"]);
+    git(&root, &["init", "-q", "-b", "main"]);
+    commit(&root, "Add the shop's requests");
     root
+}
+
+fn commit(root: &Path, message: &str) {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", message]);
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}: {done:?}");
 }
 
 /// A window with the collection open, and the frames kept of it.
@@ -647,6 +654,130 @@ fn prepare() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (home, root, dir)
 }
 
+/// Examples of two requests, for the mock server to answer with.
+const EXAMPLES: [(&str, &str); 2] = [
+    (
+        "orders/get-order.examples.toml",
+        r#"[[example]]
+name = "Paid order"
+
+[example.request]
+method = "GET"
+url = "{{baseUrl}}/orders/1042"
+
+[example.response]
+status = 200
+
+[example.response.body]
+type = "json"
+content = '{"id":1042,"status":"paid","total":24.5}'
+"#,
+    ),
+    (
+        "orders/create-order.examples.toml",
+        r#"[[example]]
+name = "Created"
+
+[example.request]
+method = "POST"
+url = "{{baseUrl}}/orders"
+
+[example.response]
+status = 201
+
+[example.response.body]
+type = "json"
+content = '{"id":1044,"status":"open","total":73.5}'
+
+[[example]]
+name = "Out of stock"
+
+[example.request]
+method = "POST"
+url = "{{baseUrl}}/orders"
+
+[example.response]
+status = 409
+
+[example.response.body]
+type = "json"
+content = '''
+{
+  "error": "out_of_stock",
+  "message": "Only 2 of TPS-001 are left",
+  "available": 2
+}
+'''
+"#,
+    ),
+];
+
+/// Sends a request to the mock server, as an app would.
+fn ask(method: &str, path: &str) {
+    let port = butter_core::mock::server::PORT;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.0\r\nHost: localhost\r\n\r\n"
+    )
+    .unwrap();
+    stream.read_to_end(&mut Vec::new()).unwrap();
+}
+
+/// Renders `mock-….png`, one after the other as both use the same port.
+#[test]
+#[ignore = "renders pictures for docs/images; run it with `make docs-images`"]
+fn docs_images_mock() {
+    let (_home, root, dir) = prepare();
+    for (path, text) in EXAMPLES {
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    commit(&root, "Add examples");
+    let mut local = LocalSettings::load(&root).unwrap();
+    let mut settings = local.mock_server().clone();
+    settings.answers.insert(
+        "orders/create-order.butter".to_owned(),
+        Choice::Example("Out of stock".to_owned()),
+    );
+    local.set_mock_server(settings);
+    local.save(&root).unwrap();
+    for (name, appearance, edge) in [
+        ("light", Appearance::Light, LIGHT_EDGE),
+        ("dark", Appearance::Dark, DARK_EDGE),
+    ] {
+        let mut stage = Stage::open(&root, "orders/get-order.butter", appearance, 2.0);
+        stage.act(actions::ShowMockServer);
+        stage.act(actions::ToggleMockServer);
+        stage.wait(900);
+        // Closes the message that it started.
+        stage.click(1164.0, 685.0);
+        for (method, path) in [
+            ("POST", "/login"),
+            ("GET", "/products"),
+            ("GET", "/orders?status=open"),
+            ("GET", "/orders/1042"),
+            ("POST", "/orders"),
+        ] {
+            ask(method, path);
+            stage.wait(40);
+        }
+        // Until no row stands out any more.
+        stage.wait(1500);
+        stage.click(1000.0, 191.0);
+        stage.wait(300);
+        save_small(
+            &round(stage.picture(), edge),
+            &dir.join(format!("mock-{name}.png")),
+        );
+        stage.act(actions::ToggleMockServer);
+        stage.wait(300);
+    }
+}
+
+/// The color of the window's edge in the pictures.
+const LIGHT_EDGE: Rgba<u8> = Rgba([221, 217, 207, 255]);
+const DARK_EDGE: Rgba<u8> = Rgba([62, 59, 69, 255]);
+
 /// Renders `main-….png` and `tests-….png`.
 fn pictures(name: &str, appearance: Appearance, edge: Rgba<u8>) {
     let (_home, root, dir) = prepare();
@@ -676,13 +807,13 @@ fn pictures(name: &str, appearance: Appearance, edge: Rgba<u8>) {
 #[test]
 #[ignore = "renders pictures for docs/images; run it with `make docs-images`"]
 fn docs_images_light() {
-    pictures("light", Appearance::Light, Rgba([221, 217, 207, 255]));
+    pictures("light", Appearance::Light, LIGHT_EDGE);
 }
 
 #[test]
 #[ignore = "renders pictures for docs/images; run it with `make docs-images`"]
 fn docs_images_dark() {
-    pictures("dark", Appearance::Dark, Rgba([62, 59, 69, 255]));
+    pictures("dark", Appearance::Dark, DARK_EDGE);
 }
 
 /// Renders the frames of `demo.gif`.
@@ -994,13 +1125,6 @@ fn mock_server_tab() {
     /// The switch beside the address.
     const SEND_HERE: (f32, f32) = (590.0, 107.0);
 
-    fn ask(port: u16, path: &str) {
-        use std::io::{Read as _, Write as _};
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
-        stream.read_to_end(&mut Vec::new()).unwrap();
-    }
-
     let (_home, root, dir) = prepare();
     std::fs::write(root.join("openapi.yaml"), longer_spec(true)).unwrap();
     let port = butter_core::mock::server::PORT;
@@ -1018,7 +1142,7 @@ fn mock_server_tab() {
         stage.wait(900);
         keep(&mut stage, "started");
         for path in ["/orders", "/orders/1042", "/order", "/health"] {
-            ask(port, path);
+            ask("GET", path);
         }
         stage.wait(500);
         keep(&mut stage, "running");

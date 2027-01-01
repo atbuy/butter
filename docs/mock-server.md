@@ -1,6 +1,6 @@
 # Mock server
 
-`butter mock` answers as your API would, from the examples saved in a collection and its OpenAPI file. Use it to build an app before the API is ready, without a network, or to see how the app copes with an error.
+Butter can answer as your API would, from the examples saved in a collection and its OpenAPI file. Use it to build an app before the API is ready, without a network, or to see how the app copes with an error. Start it [in the app](#in-the-app), or from a terminal:
 
 <!-- demo: terminal -->
 
@@ -100,4 +100,34 @@ butter mock shop-api --port 0 -- sh -c 'API_URL=$BUTTER_MOCK_URL npm test'
 {"event":"started","name":"Shop API","url":"http://127.0.0.1:41873","urls":["http://127.0.0.1:41873"],"requests":4,"answered":4}
 ```
 
-All options are in [`butter mock`](commands.md#butter-mock).
+## In the app
+
+**Mock server** is in the sidebar, above a collection's requests. Press **Start**, and give the address to the app you are making. It answers until you press **Stop** or close the collection, also when its tab is closed.
+
+**Received** lists the last 500 requests, each with what answered it. Select one to see what was sent back.
+
+**Answers** has every request and what it is answered with. To see how your app handles an error, choose another answer there. It is given from the next request on, until you choose **Best match** or press **Reset**. What you choose stays on your computer.
+
+When nothing answered a request, select it under **Received**:
+
+- **Add example…** saves an answer for a request you have.
+- **Add request…** makes the request that is missing, with its first example.
+
+Both are saved in the collection, for everyone who uses it, and answer at once.
+
+The button at the right of the address has the port, a delay for every answer, and **Open to other devices**, which is `--lan`.
+
+### Send Butter's requests to it
+
+Starting the server doesn't change where Butter sends your requests. To send them to the server too, turn on **Send my requests here**, or **Send to mock server** in the environment menu. The environment then shows **Mock**, and each response what answered it. Stopping the server turns it off.
+
+This is for requests to your own API:
+
+- those whose address starts with a variable, such as `{{baseUrl}}`, whatever its value
+- those to a server of one of your environments or of the specification
+
+Others are sent as usual. Runs of a folder or the collection follow the same rule.
+
+Values that scripts and responses set meanwhile are forgotten when you turn it off, so a made-up token isn't sent to the real API. Scripts that run after such a response can't save values to your environment's file.
+
+All options of the command are in [`butter mock`](commands.md#butter-mock).
