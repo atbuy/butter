@@ -227,11 +227,13 @@ impl RenderOnce for Input {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = ElementId::NamedInteger("field".into(), self.state.entity_id().as_u64());
         let hovered = hover_state(&id, window, cx);
-        // The value when the field was last unfocused: what Escape puts back.
+        // The value when the field was last unfocused, or first drawn as in a
+        // form that opens on it: what Escape puts back.
+        let now = self.state.read(cx).value();
         let start = window.use_keyed_state(
             ElementId::NamedInteger("field-start".into(), self.state.entity_id().as_u64()),
             cx,
-            |_, _| SharedString::default(),
+            |_, _| now,
         );
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         if !focused {
@@ -494,6 +496,30 @@ mod tests {
         assert_eq!(escapes.get(), 0, "and goes no further");
         cx.simulate_keystrokes("escape");
         assert_eq!(escapes.get(), 1, "the second goes on to the form");
+    }
+
+    #[gpui::test]
+    fn escape_leaves_a_field_that_had_the_focus_from_the_start(cx: &mut TestAppContext) {
+        let (field, _, cx) = open("orders", true, false, cx);
+        let escapes = Rc::new(Cell::new(0));
+        let seen = escapes.clone();
+        let mut shown = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let field = cx.new(|cx| InputState::new(window, cx).default_value("refunds"));
+            field.update(cx, |f, cx| f.focus(window, cx));
+            shown = Some(field.clone());
+            Form {
+                field,
+                restores: true,
+                number: false,
+                escapes: seen,
+            }
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert_eq!(value(&shown.unwrap(), cx), "refunds");
+        assert_eq!(escapes.get(), 1, "it goes on to the form");
+        drop(field);
     }
 
     #[gpui::test]
