@@ -11,14 +11,14 @@ use crate::model::ExampleRequest;
 pub(super) struct Alike(usize, Vec<bool>);
 
 /// A path with parameters in it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Pattern {
     segments: Vec<Segment>,
     /// Paths it may come after, such as `/v1`.
     pub(super) bases: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Segment {
     Text(String),
     /// A parameter, and the text around it.
@@ -77,7 +77,7 @@ pub(super) fn split(target: &str) -> (Vec<String>, Vec<(String, String)>) {
     (segments(path), query)
 }
 
-fn segments(path: &str) -> Vec<String> {
+pub(super) fn segments(path: &str) -> Vec<String> {
     let path = path.split(['?', '#']).next().unwrap_or_default();
     path.split('/')
         .filter(|segment| !segment.is_empty())
@@ -96,6 +96,25 @@ fn without<'a>(bases: &'a [String], path: &'a [String]) -> impl Iterator<Item = 
         path.starts_with(&base).then(|| &path[base.len()..])
     });
     std::iter::once(path).chain(shorter)
+}
+
+/// What is left of a path as it was asked for after the longest of `bases`
+/// it starts with.
+pub(super) fn rest(bases: &[String], path: &str) -> String {
+    let asked = segments(path);
+    let base = bases
+        .iter()
+        .map(|base| segments(base))
+        .filter(|base| asked.starts_with(base))
+        .map(|base| base.len())
+        .max()
+        .unwrap_or_default();
+    let mut left = path;
+    for _ in 0..base {
+        left = left.trim_start_matches('/');
+        left = left.find('/').map_or("", |at| &left[at..]);
+    }
+    left.to_owned()
 }
 
 impl Segment {

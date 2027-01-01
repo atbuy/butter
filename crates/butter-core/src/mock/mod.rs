@@ -11,14 +11,16 @@
 //!
 //! [`server`] answers over HTTP; nothing else here uses the network.
 
+mod add;
 mod path;
 pub mod server;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 
 use crate::collection::{Collection, Folder, RequestEntry, RequestFile};
 use crate::history::MASK;
@@ -26,6 +28,7 @@ use crate::model::{ContentKind, Example, ExampleResponse, Method, Request};
 use crate::secrets::MemoryStore;
 use crate::specification::{Operation, Specification, Specifications};
 use crate::vars::Variables;
+pub use add::Missing;
 use path::{Alike, Pattern};
 
 /// Headers the server sets by itself, or that would be wrong for a body
@@ -45,14 +48,14 @@ const LEFT_OUT: [&str; 7] = [
 const HIDDEN: &str = "hidden";
 
 /// What answers the requests of a collection, or of an API description.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Mock {
     routes: Vec<Route>,
     problems: Vec<String>,
 }
 
 /// A request of the collection, or an operation it has no request for.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Route {
     pub name: String,
     /// In capitals.
@@ -80,12 +83,21 @@ pub struct Described {
 }
 
 /// An answer to always give.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Choice {
     /// The saved example with this name.
     Example(String),
     /// What the API description has for this status.
     Status(u16),
+}
+
+/// An answer a route has, to choose from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub choice: Choice,
+    /// The status it is sent with.
+    pub status: u16,
 }
 
 /// A request to answer.
@@ -260,6 +272,18 @@ impl Mock {
             route.choice = choice;
         }
         has
+    }
+
+    /// Makes the answers in `choices`, by [`Route::key`], those always given,
+    /// and the best match that of the other routes. One that isn't there is
+    /// passed over.
+    pub fn choose_all(&mut self, choices: &BTreeMap<String, Choice>) {
+        for route in &mut self.routes {
+            route.choice = choices
+                .get(&route.key())
+                .filter(|choice| route.chosen(choice).is_some())
+                .cloned();
+        }
     }
 
     /// The answer to a request.
@@ -502,6 +526,56 @@ impl Route {
     /// The answer it always gives, when one was chosen.
     pub fn choice(&self) -> Option<&Choice> {
         self.choice.as_ref()
+    }
+
+    /// What tells it from the others from one time to the next: the file of
+    /// its request, or else its method and path.
+    pub fn key(&self) -> String {
+        self.request.as_ref().map_or_else(
+            || format!("{} {}", self.method, self.path),
+            |file| {
+                let parts = file.components().map(|c| c.as_os_str().to_string_lossy());
+                parts.collect::<Vec<_>>().join("/")
+            },
+        )
+    }
+
+    /// What there is to choose from: its examples, then the statuses the API
+    /// description has.
+    pub fn offers(&self) -> Vec<Offer> {
+        let examples = self.examples.iter().map(|example| Offer {
+            choice: Choice::Example(example.name.clone()),
+            status: status_of(example),
+        });
+        let described = self.described.iter().filter_map(|described| {
+            let status = self.status_for(described)?;
+            Some(Offer {
+                choice: Choice::Status(status),
+                status,
+            })
+        });
+        examples.chain(described).collect()
+    }
+
+    /// A status that [`Self::described_as`] gives this response for. One for
+    /// whatever isn't listed is an error, unless nothing else is.
+    fn status_for(&self, described: &Described) -> Option<u16> {
+        let own =
+            (described.code != "default" || self.described.len() == 1).then(|| described.status());
+        let range = described
+            .code
+            .chars()
+            .next()
+            .and_then(|first| first.to_digit(10))
+            .and_then(|first| u16::try_from(first * 100).ok());
+        let others = range.map_or(500..600, |first| first..first + 100);
+        own.into_iter()
+            .chain(others)
+            .chain(400..500)
+            .find(|status| match self.described_as(*status) {
+                Some(Found::Described(found, _)) => std::ptr::eq(found, described),
+                _ => false,
+            })
     }
 
     /// Whether it has anything to answer with.

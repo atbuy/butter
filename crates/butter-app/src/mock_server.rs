@@ -4,7 +4,7 @@
 //!
 //! It stops when the collection is closed, and is off when Butter starts.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use butter_core::collection::Collection;
 use butter_core::local::MockSettings;
-use butter_core::mock::Mock;
 use butter_core::mock::server::{self, Exchange, Server, Settings};
+use butter_core::mock::{Choice, Mock};
 use gpui::{AppContext as _, Context, Entity, Subscription, Task};
 use tokio::task::JoinHandle;
 
@@ -122,6 +122,10 @@ impl MockServer {
         self.problem.as_ref()
     }
 
+    pub fn collection(&self) -> &Arc<Collection> {
+        &self.collection
+    }
+
     pub fn mock(&self) -> Option<&Arc<Mock>> {
         self.mock.as_ref()
     }
@@ -165,6 +169,9 @@ impl MockServer {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                let mut mock = mock;
+                // As they are now, not when the reading started.
+                mock.choose_all(&this.session.read(cx).local().mock_server().answers);
                 let mock = Arc::new(mock);
                 this.live.share_mock(Arc::clone(&mock));
                 this.mock = Some(mock);
@@ -280,6 +287,59 @@ impl MockServer {
         } else {
             self.start(cx);
         }
+    }
+
+    /// Always gives this answer for the route with this key, or the best match
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the choice couldn't be saved.
+    pub fn choose(
+        &mut self,
+        route: String,
+        choice: Option<Choice>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.change_answers(
+            |answers| match choice {
+                Some(choice) => drop(answers.insert(route, choice)),
+                None => drop(answers.remove(&route)),
+            },
+            cx,
+        )
+    }
+
+    /// Gives the best match for every request again.
+    ///
+    /// # Errors
+    ///
+    /// Returns why that couldn't be saved.
+    pub fn reset(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.change_answers(BTreeMap::clear, cx)
+    }
+
+    fn change_answers(
+        &mut self,
+        change: impl FnOnce(&mut BTreeMap<String, Choice>),
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut settings = self.session.read(cx).local().mock_server().clone();
+        change(&mut settings.answers);
+        let answers = settings.answers.clone();
+        self.session.update(cx, |session, cx| {
+            session.change_local(|local| local.set_mock_server(settings), cx)
+        })?;
+        // The next request is answered so, without reading the files again.
+        if let Some(mock) = &self.mock {
+            let mut mock = Mock::clone(mock);
+            mock.choose_all(&answers);
+            let mock = Arc::new(mock);
+            self.live.share_mock(Arc::clone(&mock));
+            self.mock = Some(mock);
+        }
+        cx.notify();
+        Ok(())
     }
 
     /// Changes how it runs, from now on. One that is running starts again

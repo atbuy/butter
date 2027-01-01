@@ -43,7 +43,7 @@ fn label(text: &'static str, cx: &App) -> impl IntoElement {
         .child(text)
 }
 
-fn field(name: &'static str, control: impl IntoElement, cx: &App) -> gpui::Div {
+pub(crate) fn field(name: &'static str, control: impl IntoElement, cx: &App) -> gpui::Div {
     v_flex().gap_1p5().child(label(name, cx)).child(control)
 }
 
@@ -378,7 +378,7 @@ pub fn save(
     focus_name(&name, window, cx);
 }
 
-fn focus_name(name: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+pub(crate) fn focus_name(name: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     name.update(cx, |input, cx| {
         input.focus(window, cx);
         input.select_all(window, cx);

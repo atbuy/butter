@@ -2,21 +2,26 @@
 //! answers each request, and the requests it got.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
+use butter_core::collection::{Collection, Node};
+use butter_core::example::by_hand;
 use butter_core::http::status_reason;
 use butter_core::local::MockSettings;
 use butter_core::mock::server::Exchange;
-use butter_core::mock::{Answer, Origin, Reason, Route, Unanswered};
-use butter_core::model::Method;
+use butter_core::mock::{Answer, Choice, Missing, Mock, Offer, Origin, Reason, Route, Unanswered};
+use butter_core::model::{Method, Request};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
+    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -25,10 +30,12 @@ use gpui_component::{
 use crate::actions::{self, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use crate::doc_view::DocView;
 use crate::docs_reference::code_view;
+use crate::examples;
+use crate::mock_dialog::{self, Form, NewAnswer};
 use crate::mock_server::{MockServer, Problem};
 use crate::response_panel::{status_color, status_text};
 use crate::session::Session;
-use crate::sidebar::{ROW_HEIGHT, method_label};
+use crate::sidebar::{ROW_HEIGHT, method_label, sentence};
 use crate::split::Split;
 use crate::theme;
 use crate::ui::{self, Inactive as _};
@@ -36,8 +43,12 @@ use crate::ui::{self, Inactive as _};
 /// Where the tab sits among the collection's files: a place no request can
 /// be at.
 pub const TAB_PATH: &str = ".butter/mock-server";
-const LEAST_ANSWERS: f32 = 300.0;
+const LEAST_ANSWERS: f32 = 340.0;
+/// How long a request stands out after it answered or was added.
+const STANDS_OUT: Duration = Duration::from_millis(1100);
 const LEAST_RECEIVED: f32 = 360.0;
+/// The width of the answers in the list.
+const ANSWER_WIDTH: f32 = 124.0;
 /// The longest wait before an answer: a minute.
 const MOST_DELAY: u32 = 60_000;
 
@@ -45,6 +56,8 @@ pub enum MockViewEvent {
     /// Show this request.
     Open(PathBuf),
     Notice(String),
+    /// Files of the collection changed.
+    Changed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +83,13 @@ pub struct MockView {
     settings_open: bool,
     settings_focus: FocusHandle,
     shown: Option<Shown>,
+    /// The key of the route that just answered or was added.
+    lit: Option<String>,
+    lighting: Task<()>,
+    /// The request an example or itself was added for, until it is read.
+    added: Option<PathBuf>,
+    /// The newest request seen.
+    newest: Option<u64>,
     answers: UniformListScrollHandle,
     received: UniformListScrollHandle,
     focus: FocusHandle,
@@ -80,7 +100,7 @@ impl EventEmitter<MockViewEvent> for MockView {}
 
 impl MockView {
     pub fn new(
-        server: Entity<MockServer>,
+        server: &Entity<MockServer>,
         session: Entity<Session>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -97,7 +117,7 @@ impl MockView {
         let subscriptions = [
             commit(Field::Port, &port, cx),
             commit(Field::Delay, &delay, cx),
-            cx.observe(&server, |this, server, cx| {
+            cx.observe(server, |this, server, cx| {
                 // It was cleared, or is too old to be kept.
                 let gone = |shown: &Shown| {
                     let received = server.read(cx).received();
@@ -106,13 +126,15 @@ impl MockView {
                 if this.shown.as_ref().is_some_and(gone) {
                     this.shown = None;
                 }
+                this.light_newest(cx);
+                this.light_added(cx);
                 cx.notify();
             }),
             cx.observe(&session, |_, _, cx| cx.notify()),
         ];
         server.update(cx, MockServer::read);
         Self {
-            server,
+            server: server.clone(),
             session,
             port,
             delay,
@@ -120,6 +142,10 @@ impl MockView {
             settings_open: false,
             settings_focus: cx.focus_handle(),
             shown: None,
+            lit: None,
+            lighting: Task::ready(()),
+            added: None,
+            newest: server.read(cx).received().front().map(|one| one.id),
             answers: UniformListScrollHandle::new(),
             received: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
@@ -204,6 +230,188 @@ impl MockView {
         let url = self.server.read(cx).url(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(url));
         crate::toast::show(crate::toast::Toast::success("Address copied"), cx);
+    }
+
+    // ----- Answers -----
+
+    fn choose(&mut self, route: String, choice: Option<Choice>, cx: &mut Context<Self>) {
+        let saved = self
+            .server
+            .update(cx, |server, cx| server.choose(route, choice, cx));
+        Self::report(saved, cx);
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        let saved = self.server.update(cx, MockServer::reset);
+        Self::report(saved, cx);
+    }
+
+    fn report(saved: Result<(), String>, cx: &mut Context<Self>) {
+        if let Err(message) = saved {
+            cx.emit(MockViewEvent::Notice(message));
+        }
+    }
+
+    /// Lets the row of a route stand out for a moment.
+    fn light(&mut self, route: String, cx: &mut Context<Self>) {
+        self.lit = Some(route);
+        self.lighting = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STANDS_OUT).await;
+            this.update(cx, |this, cx| {
+                this.lit = None;
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// The route that answered the newest request.
+    fn light_newest(&mut self, cx: &mut Context<Self>) {
+        let server = self.server.read(cx);
+        let newest = server.received().front();
+        let id = newest.map(|one| one.id);
+        if self.newest == id {
+            return;
+        }
+        self.newest = id;
+        let route = newest.and_then(|one| {
+            let answer = one.exchange.outcome.as_ref().ok()?;
+            Some(one.exchange.mock.routes().get(answer.route)?.key())
+        });
+        if let Some(route) = route {
+            self.light(route, cx);
+        }
+    }
+
+    /// The request that was added or got an example, once it is read.
+    fn light_added(&mut self, cx: &mut Context<Self>) {
+        let mock = self.server.read(cx).mock();
+        let found = mock.zip(self.added.as_ref()).and_then(|(mock, added)| {
+            let mut routes = mock.routes().iter();
+            let ix = routes.position(|route| {
+                route.request.as_ref() == Some(added) && !route.examples.is_empty()
+            })?;
+            Some((ix, mock.routes()[ix].key()))
+        });
+        if let Some((ix, route)) = found {
+            self.added = None;
+            self.answers.scroll_to_item(ix, ScrollStrategy::Nearest);
+            self.light(route, cx);
+        }
+    }
+
+    /// Asks for an answer to give for the request at `path`, and saves it as
+    /// an example.
+    fn add_example(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let server = self.server.read(cx);
+        let Some(Node::Request(entry)) = server.collection().find(&path) else {
+            return;
+        };
+        let request = entry.request.clone();
+        let mock = server.mock();
+        let route = mock.and_then(|mock| {
+            let mut routes = mock.routes().iter();
+            routes.find(|route| route.request.as_ref() == Some(&path))
+        });
+        let form = Form {
+            title: "Add example",
+            method: request.method.unwrap_or(Method::Get),
+            path: route.map_or_else(|| request.url.clone(), |route| route.path.clone()),
+            name: String::new(),
+            taken: route.map_or_else(Vec::new, |route| {
+                route.examples.iter().map(|e| e.name.clone()).collect()
+            }),
+            // As the API spec has it, to change what matters.
+            answer: route.and_then(|route| route.described.first()).map(|d| {
+                let status = d.status();
+                (status, d.response.body.clone())
+            }),
+        };
+        Self::ask(form, window, cx, move |answer, collection| {
+            save_example(collection, &path, &request, &answer.name, &answer)?;
+            Ok((path.clone(), "Example added".to_owned()))
+        });
+    }
+
+    /// Asks for an answer to give to a request that has none, and adds a
+    /// request with it.
+    fn add_request(
+        &mut self,
+        method: &str,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(missing) = Missing::of(self.server.read(cx).collection(), method, target) else {
+            return;
+        };
+        let form = Form {
+            title: "Add request",
+            method: missing.request.method.unwrap_or(Method::Get),
+            path: target.to_owned(),
+            name: missing.request.name.clone(),
+            taken: Vec::new(),
+            answer: None,
+        };
+        Self::ask(form, window, cx, move |answer, collection| {
+            let request = Request {
+                name: answer.name.clone(),
+                ..missing.request.clone()
+            };
+            let path = collection
+                .add_request(&missing.dir, &request)
+                .map_err(|err| err.to_string())?;
+            let (status, reason) = &answer.status;
+            let name = status_text(*status, reason);
+            save_example(collection, &path, &request, &name, &answer)?;
+            Ok((path, format!("Added “{}”", answer.name)))
+        });
+    }
+
+    /// Shows the form, then changes the files as `save` does, off the UI
+    /// thread. It gives the request to point out, and what to say.
+    fn ask(
+        form: Form,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        save: impl Fn(NewAnswer, &Collection) -> Result<(PathBuf, String), String>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        let (this, save) = (cx.entity().downgrade(), Arc::new(save));
+        mock_dialog::ask(form, window, cx, move |answer, _, cx| {
+            let save = Arc::clone(&save);
+            this.update(cx, |this, cx| {
+                let server = this.server.clone();
+                Self::save(&server, move |c| save(answer, c), cx);
+            })
+            .ok();
+        });
+    }
+
+    fn save(
+        server: &Entity<MockServer>,
+        save: impl FnOnce(&Collection) -> Result<(PathBuf, String), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let collection = Arc::clone(server.read(cx).collection());
+        cx.spawn(async move |this, cx| {
+            let saved = cx.background_spawn(async move { save(&collection) }).await;
+            this.update(cx, |this, cx| {
+                match saved {
+                    Ok((path, said)) => {
+                        this.added = Some(path);
+                        crate::toast::show(crate::toast::Toast::success(said), cx);
+                    }
+                    Err(message) => cx.emit(MockViewEvent::Notice(sentence(&message))),
+                }
+                // Also after an error: a part may be written.
+                cx.emit(MockViewEvent::Changed);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     // ----- What was received -----
@@ -297,8 +505,34 @@ fn why(exchange: &Exchange, unanswered: &Unanswered) -> (String, Option<String>)
     }
 }
 
-/// What a request is usually answered with.
+/// Writes an example of `request`, whose file is `path`.
+fn save_example(
+    collection: &Collection,
+    path: &std::path::Path,
+    request: &Request,
+    name: &str,
+    answer: &NewAnswer,
+) -> Result<(), String> {
+    let (status, reason) = &answer.status;
+    let status = (Some(*status), reason.as_str());
+    let mut example = by_hand(request, name, status, answer.content.clone());
+    if answer.body.is_empty() {
+        example.response.headers.clear();
+    }
+    example.response.body.clone_from(&answer.body);
+    examples::edit(&collection.root, path, |file| {
+        file.insert_example(file.examples()?.len(), &example)
+    })
+    .map_err(|err| err.to_string())
+}
+
+/// What a request is answered with: what was chosen, or what there is.
 fn label(route: &Route) -> String {
+    match route.choice() {
+        Some(Choice::Example(name)) => return name.clone(),
+        Some(Choice::Status(status)) => return format!("API spec, {status}"),
+        None => {}
+    }
     match route.examples.as_slice() {
         [] if route.described.is_empty() => "No answer".to_owned(),
         [] => "API spec".to_owned(),
@@ -543,20 +777,39 @@ impl MockView {
         let (secondary, warning) = (colors.text_secondary, colors.status_client_error);
         let mock = self.server.read(cx).mock().cloned();
         let count = mock.as_ref().map(|mock| mock.routes().len());
+        let is_chosen = mock
+            .as_ref()
+            .is_some_and(|mock| mock.routes().iter().any(|r| r.choice().is_some()));
         let problems = mock.as_ref().map(|mock| mock.problems().join("\n"));
         let problems: Option<SharedString> = problems.filter(|p| !p.is_empty()).map(Into::into);
         v_flex()
             .size_full()
             .child(
-                pane_heading("Answers", cx).children(problems.map(|problems| {
-                    div()
-                        .id("mock-unread")
-                        .role(Role::Image)
-                        .aria_label(problems.clone())
-                        .text_color(warning)
-                        .child(Icon::new(IconName::TriangleAlert).small())
-                        .tooltip(move |window, cx| ui::tooltip(problems.clone()).build(window, cx))
-                })),
+                pane_heading("Answers", cx)
+                    .children(problems.map(|problems| {
+                        div()
+                            .id("mock-unread")
+                            .role(Role::Image)
+                            .aria_label(problems.clone())
+                            .text_color(warning)
+                            .child(Icon::new(IconName::TriangleAlert).small())
+                            .tooltip(move |window, cx| {
+                                ui::tooltip(problems.clone()).build(window, cx)
+                            })
+                    }))
+                    .when(is_chosen, |d| {
+                        d.child(div().flex_1()).child(
+                            ui::button("mock-reset")
+                                .debug_selector(|| "mock-reset".to_owned())
+                                .ghost()
+                                .small()
+                                .label("Reset")
+                                .accessibility_label("Reset all answers")
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| this.reset(cx)),
+                                ),
+                        )
+                    }),
             )
             .child(match count {
                 // It takes a moment at most.
@@ -584,9 +837,7 @@ impl MockView {
                                     return Vec::new();
                                 };
                                 range
-                                    .filter_map(|ix| {
-                                        Some(answer_row(ix, mock.routes().get(ix)?, cx))
-                                    })
+                                    .filter_map(|ix| this.render_answer(ix, &mock, cx))
                                     .collect()
                             }),
                         )
@@ -595,6 +846,112 @@ impl MockView {
                     )
                     .into_any_element(),
             })
+    }
+
+    /// A request, and what it is answered with.
+    fn render_answer(&self, ix: usize, mock: &Mock, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let route = mock.routes().get(ix)?;
+        let secondary = theme::colors(cx).text_secondary;
+        let label = label(route);
+        let name: SharedString = route.name.clone().into();
+        let tip: SharedString = format!("{} {}", route.method, route.path).into();
+        let is_lit = self.lit.as_ref().is_some_and(|lit| *lit == route.key());
+        let row = h_flex()
+            .id(("mock-route", ix))
+            .role(Role::ListItem)
+            .aria_label(route.name.clone())
+            .aria_description(format!("{tip}, {label}"))
+            .h(px(ROW_HEIGHT + 2.0))
+            .w_full()
+            .px(px(8.0))
+            .gap(px(8.0))
+            .rounded(cx.theme().radius)
+            .when(is_lit, |d| d.bg(theme::selected_row(true, false, cx)))
+            .child(badge(&route.method, cx).flex_none())
+            .child(
+                div()
+                    .id(("mock-name", ix))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(name.clone())
+                    .tooltip(move |window, cx| ui::tooltip(name.clone()).build(window, cx)),
+            )
+            .child(
+                mono(route.path.clone())
+                    .id(("mock-path", ix))
+                    .w(gpui::relative(0.31))
+                    .flex_none()
+                    .truncate()
+                    .text_color(secondary)
+                    .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx)),
+            )
+            .child(
+                h_flex()
+                    .w(px(ANSWER_WIDTH))
+                    .flex_none()
+                    .child(Self::render_choice(ix, route, label, cx)),
+            );
+        Some(row.into_any_element())
+    }
+
+    /// The button that shows the answer of a route and opens the others.
+    fn render_choice(
+        ix: usize,
+        route: &Route,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = theme::colors(cx);
+        let request = route.request.clone();
+        let button = ui::button(("mock-answer", ix))
+            .debug_selector(move || format!("mock-answer-{ix}"))
+            .ghost()
+            .small()
+            .max_w_full();
+        if !route.has_answer() {
+            return match request {
+                Some(path) => button
+                    .icon(IconName::Plus)
+                    .label("Add example")
+                    .accessibility_label(format!("Add example for {}", route.name))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.add_example(path.clone(), window, cx);
+                    }))
+                    .into_any_element(),
+                None => div()
+                    .px(px(8.0))
+                    .text_color(colors.text_secondary)
+                    .child(label)
+                    .into_any_element(),
+            };
+        }
+        let is_chosen = route.choice().is_some();
+        let name = format!("Answer for {}: {label}", route.name);
+        let menu = AnswerMenu {
+            view: cx.entity().downgrade(),
+            route: route.key(),
+            chosen: route.choice().cloned(),
+            offers: route.offers(),
+            request,
+        };
+        button
+            .accessibility_label(name)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(!is_chosen, |d| d.text_color(colors.text_secondary))
+                    .child(label),
+            )
+            .when(is_chosen, |button| {
+                button
+                    .bg(theme::selected_row(true, false, cx))
+                    .border_1()
+                    .border_color(cx.theme().ring)
+            })
+            .dropdown_menu(move |popup, _, cx| menu.build(popup, cx))
+            .into_any_element()
     }
 
     fn render_received(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -742,6 +1099,40 @@ impl MockView {
         Some(row.into_any_element())
     }
 
+    /// The button that adds what a request without an answer lacks.
+    fn render_add(&self, exchange: &Exchange, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let route = match exchange.outcome.as_ref().err()? {
+            Unanswered::NoMatch { .. } => None,
+            Unanswered::NoAnswer { route } | Unanswered::NotFound { route, .. } => {
+                exchange.mock.routes().get(*route)
+            }
+        };
+        let request = route.and_then(|route| route.request.clone());
+        let collection = self.server.read(cx).collection();
+        let button = ui::button("mock-add")
+            .debug_selector(|| "mock-add".to_owned())
+            .outline()
+            .icon(IconName::Plus);
+        let button = if let Some(path) = request {
+            // It may have been moved or deleted since.
+            collection.find(&path)?;
+            button.label("Add example…").on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| {
+                    this.add_example(path.clone(), window, cx);
+                },
+            ))
+        } else {
+            let (method, target) = (exchange.method.clone(), exchange.target.clone());
+            method.parse::<Method>().ok()?;
+            button.label("Add request…").on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| {
+                    this.add_request(&method, &target, window, cx);
+                },
+            ))
+        };
+        Some(h_flex().pt_2().child(button).into_any_element())
+    }
+
     /// The request selected: what was sent back, or why nothing was.
     fn render_shown(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shown = self.shown.as_ref()?;
@@ -799,6 +1190,10 @@ impl MockView {
                     })),
             );
         let content = render_outcome(exchange, shown, cx);
+        // Without a body, a copy costs nothing.
+        let unanswered = exchange.outcome.is_err().then(|| exchange.clone());
+        let add = unanswered.and_then(|exchange| self.render_add(&exchange, cx));
+        let content = content.children(add);
         Some(
             v_flex()
                 .id("mock-shown")
@@ -863,45 +1258,70 @@ fn render_outcome(exchange: &Exchange, shown: &Shown, cx: &App) -> gpui::Div {
     }
 }
 
-/// A request, and what it is answered with.
-fn answer_row(ix: usize, route: &Route, cx: &App) -> AnyElement {
-    let secondary = theme::colors(cx).text_secondary;
-    let label = label(route);
-    let tip: SharedString = format!("{} {}", route.method, route.path).into();
-    h_flex()
-        .id(("mock-route", ix))
-        .role(Role::ListItem)
-        .aria_label(route.name.clone())
-        .aria_description(format!("{tip}, {label}"))
-        .h(px(ROW_HEIGHT))
-        .w_full()
-        .px(px(8.0))
-        .gap(px(8.0))
-        .child(badge(&route.method, cx).flex_none())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(route.name.clone()),
+/// The answers of a route to choose from.
+struct AnswerMenu {
+    view: WeakEntity<MockView>,
+    route: String,
+    chosen: Option<Choice>,
+    offers: Vec<Offer>,
+    /// Its request, which can get an example.
+    request: Option<PathBuf>,
+}
+
+impl AnswerMenu {
+    fn build(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let pick = |item: PopupMenuItem, choice: Option<Choice>| {
+            let (view, route) = (self.view.clone(), self.route.clone());
+            item.checked(self.chosen == choice)
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |view, cx| {
+                        view.choose(route.clone(), choice.clone(), cx);
+                    })
+                    .ok();
+                })
+        };
+        let mut menu = menu
+            .accessibility_label("Answer")
+            .max_h(px(420.0))
+            .scrollable(true)
+            .item(pick(PopupMenuItem::new("Best match"), None));
+        let mut section = None;
+        for offer in &self.offers {
+            let (heading, name) = match &offer.choice {
+                Choice::Example(name) => ("Examples", name.clone()),
+                Choice::Status(status) => ("API spec", status_reason(*status).to_owned()),
+            };
+            if section != Some(heading) {
+                section = Some(heading);
+                menu = menu.label(heading);
+            }
+            let (status, color) = (offer.status, status_color(offer.status, cx));
+            let spoken = format!("{name}, {status}");
+            let item = PopupMenuItem::element(move |_, _| {
+                h_flex()
+                    .w_full()
+                    .gap_4()
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(mono(status.to_string()).text_color(color))
+            });
+            menu = menu.item(pick(
+                item.accessibility_label(spoken),
+                Some(offer.choice.clone()),
+            ));
+        }
+        let Some(path) = self.request.clone() else {
+            return menu;
+        };
+        let view = self.view.clone();
+        menu.separator().item(
+            PopupMenuItem::new("Add example…")
+                .icon(IconName::Plus)
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |view, cx| view.add_example(path.clone(), window, cx))
+                        .ok();
+                }),
         )
-        .child(
-            mono(route.path.clone())
-                .w(gpui::relative(0.35))
-                .flex_none()
-                .truncate()
-                .text_color(secondary),
-        )
-        .child(
-            div()
-                .w(px(104.0))
-                .flex_none()
-                .truncate()
-                .text_color(secondary)
-                .child(label),
-        )
-        .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
-        .into_any_element()
+    }
 }
 
 impl Focusable for MockView {

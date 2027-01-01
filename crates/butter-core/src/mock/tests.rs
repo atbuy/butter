@@ -579,3 +579,127 @@ fn encoded_paths_are_the_same_as_plain_ones() {
     assert_eq!(get(&mock, "/shops/%FF%2F"), "Café 200");
     assert_eq!(mock.routes()[0].path, "/shops/{name}");
 }
+
+#[test]
+fn every_answer_offered_is_the_one_given_when_chosen() {
+    let shop = shop();
+    let mut mock = shop.with_spec();
+    let find = |mock: &Mock, name: &str| mock.routes().iter().position(|r| r.name == name).unwrap();
+    let statuses = |mock: &Mock, ix: usize| -> Vec<u16> {
+        mock.routes()[ix]
+            .offers()
+            .iter()
+            .map(|o| o.status)
+            .collect()
+    };
+    // Alone, the one for any status is a success.
+    let report = find(&mock, "Report");
+    assert_eq!(statuses(&mock, report), [200]);
+    for ix in 0..mock.routes().len() {
+        let offers = mock.routes()[ix].offers();
+        assert_eq!(
+            offers.len(),
+            mock.routes()[ix].examples.len() + mock.routes()[ix].described.len()
+        );
+        for offer in offers {
+            assert!(mock.choose(ix, Some(offer.choice.clone())), "{offer:?}");
+            let found = mock.routes()[ix].chosen(&offer.choice).unwrap();
+            let answer = Mock::reply(ix, found, Reason::Chosen);
+            assert_eq!(answer.status, offer.status);
+        }
+    }
+    // Beside others it is an error, and a range avoids what is listed.
+    let described = |code: &str, status| Described {
+        code: code.to_owned(),
+        name: code.to_owned(),
+        response: ExampleResponse {
+            status,
+            ..ExampleResponse::default()
+        },
+    };
+    mock.routes[report].described = vec![
+        described("200", Some(200)),
+        described("400", Some(400)),
+        described("4XX", Some(400)),
+        described("500", Some(500)),
+        described("default", None),
+    ];
+    assert_eq!(statuses(&mock, report), [200, 400, 401, 500, 501]);
+}
+
+#[test]
+fn choices_are_found_again_by_their_routes() {
+    let mut mock = shop().with_spec();
+    let choices = BTreeMap::from([
+        (
+            mock.routes()[0].key(),
+            Choice::Example("Unknown".to_owned()),
+        ),
+        ("GET /reports/{name}.csv".to_owned(), Choice::Status(503)),
+        ("gone.butter".to_owned(), Choice::Status(404)),
+    ]);
+    mock.choose_all(&choices);
+    assert_eq!(get(&mock, "/orders/1042"), "Unknown 404");
+    assert_eq!(get(&mock, "/reports/may.csv"), "spec 503");
+    let text = serde_json::to_string(&choices).unwrap();
+    assert!(text.contains(r#"{"example":"Unknown"}"#), "{text}");
+    assert!(text.contains(r#"{"status":503}"#), "{text}");
+    let gone = BTreeMap::from([(
+        mock.routes()[0].key(),
+        Choice::Example("Renamed".to_owned()),
+    )]);
+    mock.choose_all(&gone);
+    assert_eq!(get(&mock, "/orders/1042"), "Paid 200");
+    assert!(mock.routes().iter().all(|r| r.choice().is_none()));
+}
+
+#[test]
+fn a_missing_request_goes_with_those_alike() {
+    let shop = Shop::new();
+    shop.request("orders/list", "GET", "{{baseUrl}}/orders", &[]);
+    shop.request("orders/sent/list", "GET", "{{baseUrl}}/orders/sent", &[]);
+    shop.request("health", "GET", "{{baseUrl}}/health", &[]);
+    shop.request("else", "GET", "https://other.test/x", &[]);
+    let collection = Collection::open(shop.0.path()).unwrap();
+    let missing = |method: &str, target: &str| {
+        let missing = Missing::of(&collection, method, target)?;
+        let request = missing.request;
+        Some(format!(
+            "{} | {} | {} {} | {}",
+            missing.dir.display(),
+            request.name,
+            request.method.unwrap(),
+            request.url,
+            request.query.len()
+        ))
+    };
+    let is = |method, target, wanted: &str| {
+        assert_eq!(missing(method, target).as_deref(), Some(wanted), "{target}");
+    };
+    is(
+        "DELETE",
+        "/orders/12?hard=1",
+        "orders | Orders | DELETE {{baseUrl}}/orders/12?hard=1 | 1",
+    );
+    // The start of the live address isn't there twice.
+    is(
+        "GET",
+        "/v1/order-returns",
+        " | Order returns | GET {{baseUrl}}/order-returns | 0",
+    );
+    is("POST", "/", " | POST | POST {{baseUrl}}/ | 0");
+    // What comes from outside can't read a variable.
+    is(
+        "GET",
+        "/y/{{token}}",
+        " | Y | GET {{baseUrl}}/y/%7B%7Btoken}} | 0",
+    );
+    assert_eq!(missing("BREW", "/pot"), None);
+    // Once it is there, it answers.
+    let new = Missing::of(&collection, "GET", "/v1/order-returns").unwrap();
+    collection.add_request(&new.dir, &new.request).unwrap();
+    assert_eq!(
+        shop.mock().answer(&ask("GET", "/v1/order-returns")),
+        Err(Unanswered::NoAnswer { route: 4 })
+    );
+}

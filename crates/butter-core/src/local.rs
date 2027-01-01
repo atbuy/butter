@@ -17,6 +17,7 @@ use rustls::pki_types::pem::PemObject as _;
 use crate::http::{
     CertificateInfo, Client, ClientIdentity, IdentityError, Proxy, ProxyRules, ServerCertificate,
 };
+use crate::mock::Choice;
 use crate::secrets::{LOCAL_DIR, SecretStore, ensure_ignored};
 
 /// Where the passwords of client certificates are kept in the collection's
@@ -100,6 +101,10 @@ pub struct MockSettings {
     pub delay: u32,
     /// Whether other devices in the network can use it.
     pub lan: bool,
+    /// The answers always given, by the file of the request or the method
+    /// and path.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<String, Choice>,
 }
 
 impl Default for MockSettings {
@@ -108,6 +113,7 @@ impl Default for MockSettings {
             port: crate::mock::server::PORT,
             delay: 0,
             lan: false,
+            answers: BTreeMap::new(),
         }
     }
 }
@@ -562,7 +568,8 @@ impl LocalSettings {
         let differences = moved(&mut self.ignored_differences, old, new);
         let fetched = moved(&mut self.specifications_fetched, old, new);
         let also = moved(&mut self.also_check, old, new);
-        moved(&mut self.specifications, old, new) || differences || fetched || also
+        let answers = moved(&mut self.mock_server.answers, old, new);
+        moved(&mut self.specifications, old, new) || differences || fetched || also || answers
     }
 
     pub fn mock_server(&self) -> &MockSettings {

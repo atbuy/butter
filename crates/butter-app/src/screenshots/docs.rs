@@ -988,6 +988,9 @@ fn mock_server_tab() {
     /// Where the settings button and the newest request are.
     const SETTINGS: (f32, f32) = (1176.0, 107.0);
     const NEWEST: (f32, f32) = (1000.0, 196.0);
+    /// "Add request…", and the answer of "Get order".
+    const ADD: (f32, f32) = (800.0, 562.0);
+    const ANSWER: (f32, f32) = (630.0, 252.0);
 
     fn ask(port: u16, path: &str) {
         use std::io::{Read as _, Write as _};
@@ -1023,6 +1026,18 @@ fn mock_server_tab() {
         stage.keys("down");
         stage.wait(300);
         keep(&mut stage, "no-match");
+        // The button in the answer below.
+        stage.click(ADD.0, ADD.1);
+        stage.wait(500);
+        keep(&mut stage, "add");
+        stage.keys("escape");
+        stage.wait(400);
+        stage.click(ANSWER.0, ANSWER.1);
+        stage.wait(300);
+        keep(&mut stage, "menu");
+        stage.keys("down down down enter");
+        stage.wait(400);
+        keep(&mut stage, "chosen");
         stage.click(SETTINGS.0, SETTINGS.1);
         stage.wait(400);
         keep(&mut stage, "settings");

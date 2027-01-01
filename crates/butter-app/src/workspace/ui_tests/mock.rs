@@ -75,6 +75,51 @@ fn ask(port: u16, path: &str) -> std::io::Result<String> {
     Ok(answer)
 }
 
+/// Gives the collection a spec with two answers of `/health`.
+fn with_spec(f: &Fixture) {
+    let spec = "openapi: 3.0.3
+info: { title: Shop, version: '1' }
+paths:
+  /health:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              example: { status: fine }
+        '503':
+          description: Down
+          content:
+            application/json:
+              example: { status: down }
+";
+    fs::write(f.root.join("openapi.yaml"), spec).unwrap();
+    let file = f.root.join("collection.butter");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("specification = \"openapi.yaml\"\n{text}")).unwrap();
+}
+
+/// The place in the list of what answers `route`, such as `GET /health`.
+fn answer_of(view: &Entity<MockView>, route: &str, cx: &mut VisualTestContext) -> usize {
+    let lines = answers(view, cx);
+    let start = format!("{route}:");
+    lines.iter().position(|l| l.starts_with(&start)).unwrap()
+}
+
+/// Opens the menu of what answers `route`, and presses `keys` in it.
+fn pick(view: &Entity<MockView>, route: &str, keys: &str, cx: &mut VisualTestContext) {
+    let selector = format!("mock-answer-{}", answer_of(view, route, cx));
+    click(selector.leak(), cx);
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+}
+
+fn dialog_open(cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.update(gpui_component::WindowExt::has_active_dialog)
+}
+
 #[gpui::test]
 fn it_starts_answers_and_stops(cx: &mut TestAppContext) {
     let f = fixture(cx);
@@ -100,11 +145,7 @@ fn it_starts_answers_and_stops(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_request_received_shows_what_was_sent_back(cx: &mut TestAppContext) {
     let f = fixture(cx);
-    let spec = "openapi: 3.0.3\ninfo: { title: Shop, version: '1' }\npaths:\n  /health:\n    get:\n      responses:\n        '200':\n          description: OK\n          content:\n            application/json:\n              example: { status: fine }\n";
-    fs::write(f.root.join("openapi.yaml"), spec).unwrap();
-    let file = f.root.join("collection.butter");
-    let text = fs::read_to_string(&file).unwrap();
-    fs::write(&file, format!("specification = \"openapi.yaml\"\n{text}")).unwrap();
+    with_spec(&f);
     let port = port();
     let (w, view, cx) = mock(&f, port, cx);
     assert!(answers(&view, cx).contains(&"GET /health: API spec".to_owned()));
@@ -287,4 +328,133 @@ fn everything_in_the_tab_has_a_name(cx: &mut TestAppContext) {
     ] {
         assert!(text.contains(name), "{name}");
     }
+}
+
+#[gpui::test]
+fn a_chosen_answer_is_given_until_reset(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    with_spec(&f);
+    let port = port();
+    let (w, view, cx) = mock(&f, port, cx);
+    start(&view, cx);
+    assert!(cx.debug_bounds("mock-reset").is_none());
+
+    // Best match, 200, 503.
+    pick(&view, "GET /health", "down down down enter", cx);
+    assert!(answers(&view, cx).contains(&"GET /health: API spec, 503".to_owned()));
+    assert!(ask(port, "/health").unwrap().starts_with("HTTP/1.1 503"));
+    let file = fs::read_to_string(f.root.join(".butter/local.json")).unwrap();
+    assert!(file.contains("health.butter"), "{file}");
+
+    // It stays when the files are read again, and when the port changes.
+    w.update_in(cx, Workspace::reload);
+    let server = cx.read_entity(&view, |v, _| v.server().clone());
+    let other = self::port();
+    server
+        .update(cx, |s, cx| s.configure(|to| to.port = other, cx))
+        .unwrap();
+    wait_until(cx, |cx| runs(&view, cx) && ask(other, "/health").is_ok());
+    assert!(ask(other, "/health").unwrap().starts_with("HTTP/1.1 503"));
+
+    // It follows its request.
+    session(&w, cx).update(cx, |s, cx| {
+        s.request_moved(Path::new("health.butter"), Some(Path::new("up.butter")), cx);
+    });
+    let kept = session(&w, cx).read_with(cx, |s, _| s.local().mock_server().answers.clone());
+    assert_eq!(kept.keys().collect::<Vec<_>>(), ["up.butter"]);
+    session(&w, cx).update(cx, |s, cx| {
+        s.request_moved(Path::new("up.butter"), Some(Path::new("health.butter")), cx);
+    });
+
+    click("mock-reset", cx);
+    assert!(answers(&view, cx).contains(&"GET /health: API spec".to_owned()));
+    assert!(ask(other, "/health").unwrap().starts_with("HTTP/1.1 200"));
+    assert!(cx.debug_bounds("mock-reset").is_none());
+
+    pick(&view, "GET /health", "down down down enter", cx);
+    pick(&view, "GET /health", "down enter", cx);
+    assert!(answers(&view, cx).contains(&"GET /health: API spec".to_owned()));
+}
+
+#[gpui::test]
+fn a_request_without_an_answer_gets_an_example(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let port = port();
+    let (_w, view, cx) = mock(&f, port, cx);
+    start(&view, cx);
+    assert!(ask(port, "/health").unwrap().starts_with("HTTP/1.1 404"));
+    wait_until(cx, |cx| got(&view, cx).len() == 1);
+    click("mock-request-0", cx);
+    click("mock-add", cx);
+    assert!(dialog_open(cx));
+    // Without a name nothing is added.
+    click("dialog-ok", cx);
+    assert!(dialog_open(cx));
+    cx.simulate_input("Fine");
+    cx.simulate_keystrokes("enter");
+    assert!(!dialog_open(cx));
+    wait_until(cx, |cx| {
+        answers(&view, cx).contains(&"GET /health: Fine".to_owned())
+    });
+    let answer = ask(port, "/health").unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("application/json"), "{answer}");
+    wait_until(cx, |cx| got(&view, cx).len() == 2);
+    assert_eq!(got(&view, cx)[0], "GET /health 200 Example, Fine");
+
+    // From the menu, another; its name can't be the same.
+    pick(&view, "GET /health", "up enter", cx);
+    assert!(dialog_open(cx));
+    cx.simulate_input("fine");
+    cx.simulate_keystrokes("enter");
+    assert!(dialog_open(cx));
+    cx.simulate_input(" too");
+    cx.simulate_keystrokes("enter");
+    assert!(!dialog_open(cx));
+    wait_until(cx, |cx| {
+        answers(&view, cx).contains(&"GET /health: 2 examples".to_owned())
+    });
+    pick(&view, "GET /health", "down down down enter", cx);
+    assert!(answers(&view, cx).contains(&"GET /health: fine too".to_owned()));
+}
+
+#[gpui::test]
+fn a_missing_request_is_added_with_its_answer(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let port = port();
+    let (w, view, cx) = mock(&f, port, cx);
+    start(&view, cx);
+    ask(port, "/orders/7/refunds?full=1").unwrap();
+    ask(port, "/returns").unwrap();
+    wait_until(cx, |cx| got(&view, cx).len() == 2);
+    click("mock-request-0", cx);
+    click("mock-add", cx);
+    assert!(dialog_open(cx));
+    cx.simulate_keystrokes("enter");
+    assert!(!dialog_open(cx));
+    wait_until(cx, |cx| {
+        answers(&view, cx).contains(&"GET /returns: 200 OK".to_owned())
+    });
+    assert!(ask(port, "/returns").unwrap().starts_with("HTTP/1.1 200"));
+    let text = fs::read_to_string(f.root.join("Returns.butter"))
+        .or_else(|_| fs::read_to_string(f.root.join("returns.butter")))
+        .unwrap();
+    assert!(text.contains("{{baseUrl}}/returns"), "{text}");
+    // The mock server stays shown.
+    assert!(shown_mock(&w, cx).is_some());
+
+    // Beside the other requests of the orders.
+    wait_until(cx, |cx| got(&view, cx).len() == 3);
+    click("mock-request-2", cx);
+    click("mock-add", cx);
+    cx.simulate_input("Refunds");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| {
+        let lines = answers(&view, cx);
+        lines.contains(&"GET /orders/7/refunds: 200 OK".to_owned())
+    });
+    assert!(f.root.join("orders").read_dir().unwrap().any(|file| {
+        let name = file.unwrap().file_name();
+        name.to_string_lossy().to_lowercase() == "refunds.butter"
+    }));
 }

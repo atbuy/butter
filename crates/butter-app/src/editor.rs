@@ -1271,10 +1271,11 @@ impl Editor {
             ix
         } else {
             let (server, session) = (self.mock_server.clone(), self.session.clone());
-            let view = cx.new(|cx| MockView::new(server, session, window, cx));
+            let view = cx.new(|cx| MockView::new(&server, session, window, cx));
             let subscription =
                 cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                     MockViewEvent::Open(path) => this.open(path, true, window, cx),
+                    MockViewEvent::Changed => cx.emit(EditorEvent::FilesChanged),
                     MockViewEvent::Notice(message) => {
                         cx.emit(EditorEvent::Notice(message.clone()));
                     }
