@@ -10,6 +10,10 @@ To add your own, put a JSON file in `~/.config/butter/themes`. It needs only the
 
 `Ctrl++` and `Ctrl+-` make everything in the window larger or smaller, from 50% to 200%, and `Ctrl+Alt+0` goes back to 100%. The zoom is also in Settings, under Appearance, and Butter remembers it. While it isn't 100%, it is shown at the bottom right: click it to go back.
 
+## Panels
+
+Drag the line between two panels to give one more room, such as between a request and its response, or beside the list of changes in the Git panel. Butter remembers where you left it, and a double click puts it back.
+
 ## Shortcuts
 
 Change any shortcut in Settings by pressing the new keys. These are some of the defaults, and [Shortcuts](shortcuts.md) has them all:

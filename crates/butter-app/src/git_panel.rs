@@ -33,6 +33,7 @@ use crate::conflict_view::{ConflictView, ConflictViewEvent};
 use crate::diff_view::{self, Row};
 use crate::secret_findings::{Check, SecretFindings, SecretFindingsEvent};
 use crate::session::Session;
+use crate::split::Split;
 use crate::theme;
 use crate::toast::{self, Toast};
 use crate::ui::{self, Inactive as _};
@@ -1516,6 +1517,13 @@ impl GitPanel {
     }
 }
 
+/// How wide the changes are until they are dragged, and the least of them and
+/// of the diff beside them.
+const LIST: f32 = 320.0;
+const LEAST_LIST: f32 = 240.0;
+const LEAST_DETAIL: f32 = 280.0;
+/// The commit message and one change, where the diff is below them.
+const LEAST_LIST_HEIGHT: f32 = 178.0;
 /// How tall a diff row is.
 const ROW_HEIGHT: f32 = 22.0;
 /// Shorter than an extra-small button, to fit a hunk's header row.
@@ -1574,7 +1582,6 @@ impl Focusable for GitPanel {
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keyboard = theme::in_use(&self.focus, window);
-        let border = cx.theme().border;
         let banners = self.render_banners(cx);
         let right = if self.showing_log {
             self.render_log(cx).into_any_element()
@@ -1592,20 +1599,19 @@ impl Render for GitPanel {
             .child(self.render_toolbar(cx))
             .children(banners)
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
+                div().flex_1().min_h_0().child(
+                    Split::new(
+                        "git-changes-and-diff",
                         v_flex()
-                            .w(px(320.0))
-                            .flex_none()
-                            .h_full()
-                            .border_r_1()
-                            .border_color(border)
+                            .size_full()
                             .child(self.render_commit_box(cx))
                             .child(self.render_list(keyboard, cx)),
+                        right,
                     )
-                    .child(div().flex_1().min_w_0().h_full().child(right)),
+                    .least(LEAST_LIST, LEAST_DETAIL)
+                    .least_first_height(LEAST_LIST_HEIGHT)
+                    .first_width(LIST),
+                ),
             )
     }
 }

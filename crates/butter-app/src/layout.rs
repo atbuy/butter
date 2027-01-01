@@ -2,10 +2,13 @@
 //! folder. Like the recent collections it is Butter's own bookkeeping: if it
 //! can't be read, every panel starts at its usual size.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::time::Duration;
 
+use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
@@ -25,6 +28,22 @@ pub const LEAST_AGENTS: f32 = 123.0;
 /// What stays above the bar: the sidebar's tabs and three requests.
 pub const LEAST_REQUESTS: f32 = 120.0;
 
+/// How long after the last change the sizes are saved, so a drag writes once.
+const SAVE_DELAY: Duration = Duration::from_millis(300);
+
+/// Where a divider between two panes was dragged to. Each way of laying them
+/// out has its own place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Divider {
+    /// Side by side: the first pane's width for a list beside what it shows,
+    /// its share of the room for two equal halves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<f32>,
+    /// One below the other: the first pane's share of the height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<f32>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Layout {
     /// The width the sidebar was dragged to.
@@ -33,8 +52,43 @@ pub struct Layout {
     /// The share of the sidebar's height the Agents bar was dragged to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agents: Option<f32>,
+    /// The dividers that were dragged, by the name of their split.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    dividers: BTreeMap<String, Divider>,
     #[serde(skip)]
     file: Option<PathBuf>,
+}
+
+impl Global for Layout {}
+
+/// Saves the sizes once they stop changing.
+struct Saving(#[allow(dead_code, reason = "dropping it stops the save")] Task<()>);
+
+impl Global for Saving {}
+
+/// Changes the sizes with `change`, which returns whether it did anything,
+/// and saves them soon after. Returns the same.
+pub fn change(cx: &mut App, change: impl FnOnce(&mut Layout) -> bool) -> bool {
+    if !change(cx.default_global::<Layout>()) {
+        return false;
+    }
+    let save = cx.spawn(async move |cx| {
+        cx.background_executor().timer(SAVE_DELAY).await;
+        cx.update(|cx| {
+            if let Err(err) = cx.global::<Layout>().save() {
+                log::warn!("can't save the layout: {err}");
+            }
+        });
+    });
+    cx.set_global(Saving(save));
+    true
+}
+
+/// Where the divider of the split called `name` was dragged to.
+pub fn divider(name: &str, cx: &App) -> Divider {
+    cx.try_global::<Layout>()
+        .and_then(|layout| layout.dividers.get(name).copied())
+        .unwrap_or_default()
 }
 
 impl Layout {
@@ -83,6 +137,17 @@ impl Layout {
         let most = (sidebar - LEAST_REQUESTS).max(LEAST_AGENTS);
         let share = height.map(|height| height.clamp(LEAST_AGENTS, most) / sidebar.max(1.0));
         std::mem::replace(&mut self.agents, share) != share
+    }
+
+    /// Keeps where the divider of the split called `name` is. Returns whether
+    /// that changed anything.
+    pub fn set_divider(&mut self, name: &str, divider: Divider) -> bool {
+        let before = if divider == Divider::default() {
+            self.dividers.remove(name)
+        } else {
+            self.dividers.insert(name.to_owned(), divider)
+        };
+        before.unwrap_or_default() != divider
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -149,7 +214,20 @@ mod tests {
         assert_eq!(layout.sidebar(1200.0), SIDEBAR);
         layout.set_sidebar(Some(300.0), 1200.0);
         layout.set_agents(Some(200.0), 800.0);
+        let halves = Divider {
+            beside: Some(0.25),
+            above: None,
+        };
+        assert!(layout.set_divider("halves", halves));
+        assert!(!layout.set_divider("halves", halves));
+        layout.set_divider("other", halves);
+        assert!(layout.set_divider("other", Divider::default()));
         layout.save().unwrap();
+        let dividers = Layout::load().dividers;
+        assert_eq!(
+            dividers.into_iter().collect::<Vec<_>>(),
+            [("halves".to_owned(), halves)]
+        );
         assert_eq!(Layout::load().sidebar(1200.0), 300.0);
         assert!((Layout::load().agents() - 0.25).abs() < 0.001);
         // Nonsense keeps the bar inside the sidebar.

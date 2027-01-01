@@ -540,6 +540,44 @@ impl Stage {
         self.wait(60);
     }
 
+    /// Drags with the mouse, in steps as a hand does.
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let at = |part: f32| {
+            let along = |from: f32, to: f32| px(from + (to - from) * part);
+            point(along(from.0, to.0), along(from.1, to.1))
+        };
+        let button = MouseButton::Left;
+        let modifiers = Modifiers::default();
+        let mut events = vec![PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: at(0.0),
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        })];
+        for part in [0.2, 0.6, 1.0] {
+            events.push(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: at(part),
+                pressed_button: Some(button),
+                modifiers,
+            }));
+        }
+        events.push(PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: at(1.0),
+            modifiers,
+            click_count: 1,
+        }));
+        for event in events {
+            self.cx
+                .update_window(self.window.into(), |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })
+                .unwrap();
+            self.wait(40);
+        }
+    }
+
     fn picture(&mut self) -> RgbaImage {
         self.cx.capture_screenshot(self.window.into()).unwrap()
     }
@@ -900,6 +938,41 @@ fn docs_images_demo() {
     stage.film(2600);
     stage.hold(2800);
     stage.save_frames(&dir.join("demo"));
+}
+
+/// Renders the Git panel and a request's commits, with their lists as they
+/// start, dragged wider, and in a narrow window.
+#[test]
+#[ignore = "renders PNGs for review; run with --ignored"]
+fn git_lists() {
+    let (_home, root, dir) = prepare();
+    let file = root.join("orders/create-order.butter");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("TPS-001", "TPS-002")).unwrap();
+    for (name, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
+        let mut stage = Stage::open(&root, "orders/create-order.butter", appearance, 2.0);
+        let save = |stage: &mut Stage, what: &str| {
+            stage.wait(300);
+            let path = dir.join(format!("git-{what}-{name}.png"));
+            save_small(&stage.picture(), &path);
+        };
+        stage.act(actions::GitHistory);
+        stage.wait(700);
+        save(&mut stage, "commits");
+        stage.act(actions::ShowGitPanel);
+        stage.wait(700);
+        save(&mut stage, "changes");
+        stage.drag((580.0, 500.0), (700.0, 500.0));
+        save(&mut stage, "dragged");
+        // For the next ones to start as usual.
+        let sizes = crate::paths::state_dir().unwrap().join("layout.json");
+        std::fs::remove_file(sizes).unwrap();
+        // As in a window of 686 by 429.
+        for _ in 0..4 {
+            stage.act(actions::ZoomIn);
+        }
+        save(&mut stage, "narrow");
+    }
 }
 
 /// Renders a response that differs from the API spec, and its Tests view.

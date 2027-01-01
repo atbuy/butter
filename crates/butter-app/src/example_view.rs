@@ -26,7 +26,6 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tab::TabBar;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
@@ -38,6 +37,7 @@ use crate::kv_table::{KvTable, KvTableEvent, Options, Shape};
 use crate::request_view::section_tab;
 use crate::session::Session;
 use crate::sidebar::sentence;
+use crate::split::Split;
 use crate::status_field::{StatusField, StatusFieldEvent};
 use crate::theme;
 use crate::ui;
@@ -1309,18 +1309,12 @@ impl Render for ExampleView {
                 .child(div().flex_1().min_h_0().child(half))
                 .into_any_element()
         } else {
-            h_resizable("example-request-and-response")
-                .child(
-                    resizable_panel()
-                        .size_range(px(320.0)..px(f32::MAX))
-                        .child(self.render_request(cx)),
-                )
-                .child(
-                    resizable_panel()
-                        .size_range(px(280.0)..px(f32::MAX))
-                        .child(self.render_response(cx)),
-                )
-                .into_any_element()
+            Split::new(
+                "example-request-and-response",
+                self.render_request(cx),
+                self.render_response(cx),
+            )
+            .into_any_element()
         };
         view.child(self.render_bar(cx))
             .when(self.narrow, |view| {

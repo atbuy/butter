@@ -19,12 +19,19 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 
 use crate::history_list::day_label;
+use crate::split::Split;
 use crate::theme;
 use crate::ui::{self, Inactive as _};
 
 /// Where Git history tabs sit among the collection's files: a folder no
 /// request can be in, since `.butter` is the collection's own.
 pub const TAB_DIR: &str = ".butter/git";
+
+/// How wide the commits are until they are dragged, and the least of them and
+/// of the file beside them.
+const COMMITS: f32 = 260.0;
+const LEAST_COMMITS: f32 = 200.0;
+const LEAST_FILE: f32 = 320.0;
 
 /// The tab path of a request's Git history.
 pub fn tab_path(request: &Path) -> PathBuf {
@@ -214,12 +221,8 @@ impl GitHistoryView {
             .id("git-commits")
             .role(gpui::Role::List)
             .aria_label("Commits")
-            .w(px(260.0))
-            .flex_none()
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
-            .border_r_1()
-            .border_color(theme.border)
             .p_1()
             // Highlights next to each other stay apart.
             .gap(px(2.0))
@@ -330,7 +333,7 @@ impl GitHistoryView {
                 }))
                 .into_any_element(),
         };
-        v_flex().flex_1().min_w_0().h_full().child(bar).child(
+        v_flex().size_full().child(bar).child(
             v_flex()
                 .flex_1()
                 .min_h_0()
@@ -381,11 +384,15 @@ impl Render for GitHistoryView {
                 .into_any_element(),
             Some(Ok(commits)) => {
                 let commits = commits.clone();
-                h_flex()
-                    .size_full()
-                    .child(self.render_commits(&commits, keyboard, cx))
-                    .child(self.render_revision(cx))
-                    .into_any_element()
+                Split::new(
+                    "git-commits-and-file",
+                    self.render_commits(&commits, keyboard, cx)
+                        .into_any_element(),
+                    self.render_revision(cx),
+                )
+                .least(LEAST_COMMITS, LEAST_FILE)
+                .first_width(COMMITS)
+                .into_any_element()
             }
         };
         div()

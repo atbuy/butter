@@ -27,7 +27,7 @@ use notify::Watcher as _;
 use crate::agents;
 use crate::env_color;
 use crate::history_list::local_millis;
-use crate::layout::LEAST_AGENTS;
+use crate::layout::{LEAST_AGENTS, Layout};
 use crate::response_panel::status_color;
 use crate::session::Session;
 use crate::theme;
@@ -101,7 +101,8 @@ pub struct AgentsBar {
 impl EventEmitter<AgentsBarEvent> for AgentsBar {}
 
 impl AgentsBar {
-    pub fn new(session: Entity<Session>, share: f32, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+        let share = cx.global::<Layout>().agents();
         let root = session.read(cx).collection().root.clone();
         let mut this = Self {
             session,

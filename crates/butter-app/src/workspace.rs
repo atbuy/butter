@@ -45,7 +45,7 @@ use crate::example_view::Answered;
 use crate::flight::Target;
 use crate::history_list::{HistoryList, HistoryListEvent};
 use crate::import_from::{ImportFrom, ImportFromEvent};
-use crate::layout::Layout;
+use crate::layout::{self, Layout};
 use crate::mock_server::{MockServer, MockServerEvent};
 use crate::palette::Palette;
 use crate::paths::display_path;
@@ -68,8 +68,6 @@ mod commands;
 
 const HEADER_HEIGHT: f32 = 46.0;
 const STATUS_HEIGHT: f32 = 28.0;
-/// How long the sidebar's edge rests before its place is saved.
-const LAYOUT_SAVE_DELAY: Duration = Duration::from_millis(300);
 
 /// What is dragged at the sidebar's edge.
 struct SidebarEdge;
@@ -145,9 +143,6 @@ pub struct Workspace {
     settings: Settings,
     recent: Recent,
     sidebar_open: bool,
-    layout: Layout,
-    /// Saves the layout once the dragging pauses.
-    layout_save: Option<Task<()>>,
     /// A problem to show until dismissed, such as a collection that failed
     /// to open.
     /// Counts opens, so a slow open that finishes after a newer one is ignored.
@@ -197,13 +192,12 @@ impl Workspace {
         let focus_lost = cx.on_focus_lost(window, Self::restore_focus);
         window.set_zoom(settings.zoom.factor(), cx);
         cx.set_global(settings.zoom);
+        cx.set_global(Layout::load());
         let mut this = Self {
             screen: Screen::Start,
             settings,
             recent: Recent::load(),
             sidebar_open: true,
-            layout: Layout::load(),
-            layout_save: None,
             open_generation: 0,
             settings_dialog: None,
             palette: None,
@@ -372,7 +366,7 @@ impl Workspace {
                     let recent = self.recent.collections().to_vec();
                     CollectionSwitcher::new(session.clone(), recent, cx)
                 });
-                let agents = cx.new(|cx| AgentsBar::new(session.clone(), self.layout.agents(), cx));
+                let agents = cx.new(|cx| AgentsBar::new(session.clone(), cx));
                 let mode = self.settings.tab_mode;
                 let editor =
                     cx.new(|cx| Editor::new(Arc::clone(&collection), session.clone(), mode, cx));
@@ -1987,39 +1981,23 @@ impl Workspace {
     }
 
     /// Gives the sidebar this width, or its usual one.
-    fn resize_sidebar(&mut self, width: Option<f32>, window: &Window, cx: &mut Context<Self>) {
+    fn resize_sidebar(width: Option<f32>, window: &Window, cx: &mut Context<Self>) {
         let within = f32::from(window.viewport_size().width);
-        if !self.layout.set_sidebar(width, within) {
-            return;
+        if layout::change(cx, |layout| layout.set_sidebar(width, within)) {
+            cx.notify();
         }
-        cx.notify();
-        self.save_layout(cx);
     }
 
     /// Gives the open Agents bar this height in a sidebar this high, or its
     /// usual share.
-    fn resize_agents(&mut self, height: Option<f32>, sidebar: f32, cx: &mut Context<Self>) {
-        if !self.layout.set_agents(height, sidebar) {
+    fn resize_agents(&self, height: Option<f32>, sidebar: f32, cx: &mut Context<Self>) {
+        if !layout::change(cx, |layout| layout.set_agents(height, sidebar)) {
             return;
         }
-        let share = self.layout.agents();
+        let share = cx.global::<Layout>().agents();
         if let Screen::Collection(open) = &self.screen {
             open.agents.update(cx, |bar, cx| bar.set_share(share, cx));
         }
-        self.save_layout(cx);
-    }
-
-    /// Saves the sizes of panels once they stop changing.
-    fn save_layout(&mut self, cx: &mut Context<Self>) {
-        self.layout_save = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LAYOUT_SAVE_DELAY).await;
-            this.update(cx, |this, _| {
-                if let Err(err) = this.layout.save() {
-                    log::warn!("can't save the layout: {err}");
-                }
-            })
-            .ok();
-        }));
     }
 
     /// The line between the sidebar and the rest, which can be dragged. A
@@ -2028,8 +2006,8 @@ impl Workspace {
         resize_handle("sidebar-edge", Axis::Horizontal)
             .debug_selector(|| "sidebar-edge".to_owned())
             .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| gpui::Empty))
-            .on_double_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.resize_sidebar(None, window, cx);
+            .on_double_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                Self::resize_sidebar(None, window, cx);
             }))
     }
 
@@ -2325,7 +2303,9 @@ impl Workspace {
     }
 
     fn render_collection(&self, open: &Open, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let sidebar_width = self.layout.sidebar(window.viewport_size().width.into());
+        let sidebar_width = cx
+            .global::<Layout>()
+            .sidebar(window.viewport_size().width.into());
         let least_requests = if crate::agents::enabled(cx) {
             crate::layout::LEAST_REQUESTS
         } else {
@@ -2377,9 +2357,9 @@ impl Workspace {
                     .min_h_0()
                     .items_stretch()
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<SidebarEdge>, window, cx| {
+                        |_, event: &DragMoveEvent<SidebarEdge>, window, cx| {
                             let width = event.event.position.x - event.bounds.left();
-                            this.resize_sidebar(Some(width.into()), window, cx);
+                            Self::resize_sidebar(Some(width.into()), window, cx);
                         },
                     ))
                     .when(self.sidebar_open, |this| {
