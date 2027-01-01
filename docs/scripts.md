@@ -93,6 +93,49 @@ def _():
 
 `expect` works in Python too: `expect(res.status).to.equal(201)`. Everything scripts can use is listed for [JavaScript](javascript.md) and [Python](python.md).
 
+## Tests that differ between environments
+
+When only the expected value differs, put it in a variable of each environment. The same check then runs everywhere:
+
+```toml
+assertions = [
+  { check = "res.body.orders", expect = "length {{orderCount}}" },
+]
+```
+
+To keep requests out of one environment, such as those that change data in production, give them a tag in their file:
+
+```toml
+tags = ["writes"]
+```
+
+Then leave that tag out there:
+
+```sh
+butter test shop-api --env Production --exclude-tag writes
+```
+
+For a test that makes sense in one environment only, look at the environment's name:
+
+```js
+if (env.name === "Staging") {
+  test("returns the sample orders", () => {
+    expect(res.body.orders[0].id).to.equal(1043);
+  });
+}
+```
+
+Or in Python:
+
+```python
+if env.name == "Staging":
+    @test("returns the sample orders")
+    def _():
+        assert res.body["orders"][0]["id"] == 1043
+```
+
+Elsewhere this test isn't in the results at all, not even as skipped. If you rename the environment, change the name here too, or the test no longer runs anywhere.
+
 ## Tests that can't fail
 
 Some tests pass whatever the API answers: `expect(res).to.exist`, `res.status` with `gt 0`, or an `expect` in a `try` that swallows the error. The first test here is one of them:
