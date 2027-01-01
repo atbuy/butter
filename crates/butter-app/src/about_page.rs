@@ -1,5 +1,6 @@
 //! The About page of the Settings dialog: Butter's version, a newer one and
-//! installing it, and whether Butter looks for one when it starts.
+//! installing it, and whether Butter looks for one when it starts and
+//! installs it by itself.
 
 use butter_core::update::{Release, Version};
 use gpui::prelude::FluentBuilder as _;
@@ -10,37 +11,47 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::spinner::Spinner;
+use gpui_component::switch::Switch;
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
+use crate::settings::Settings;
 use crate::sidebar::sentence;
 use crate::theme;
-use crate::ui;
+use crate::ui::{self, Inactive as _};
 use crate::updates::{self, Available, Status};
 
 const RELEASES: &str = "https://github.com/atbuy/butter/releases";
 const WEBSITE: &str = "https://atbuy.github.io/butter/";
 const LICENSE: &str = "https://github.com/atbuy/butter/blob/main/LICENSE.md";
 
+const CHECK: &str = "Check for updates when Butter starts";
+const INSTALL: &str = "Install updates automatically";
+
 pub enum AboutPageEvent {
     /// Looking for updates at the start was turned on or off.
     CheckAtStart(bool),
+    /// Installing them without being asked was turned on or off.
+    Install(bool),
     /// The version now installed was asked for.
     Restart,
 }
 
 pub struct AboutPage {
     check_at_start: bool,
+    install: bool,
     _updates: Subscription,
 }
 
 impl EventEmitter<AboutPageEvent> for AboutPage {}
 
 impl AboutPage {
-    pub fn new(check_at_start: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(settings: &Settings, cx: &mut Context<Self>) -> Self {
+        updates::look_at_installation(cx);
         Self {
-            check_at_start,
+            check_at_start: settings.check_for_updates,
+            install: settings.install_updates,
             _updates: cx.observe_global::<updates::State>(|_, cx| cx.notify()),
         }
     }
@@ -292,6 +303,17 @@ fn link(
         .into_any_element()
 }
 
+fn switch_row(name: &'static str, label: &'static str, switch: Switch, cx: &App) -> Div {
+    h_flex()
+        .min_h(px(46.0))
+        .px_3p5()
+        .gap_3()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(div().flex_1().child(label))
+        .child(div().debug_selector(move || name.to_owned()).child(switch))
+}
+
 impl Render for AboutPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = updates::current(cx).to_owned();
@@ -302,6 +324,26 @@ impl Render for AboutPage {
         } else {
             RELEASES.to_owned()
         };
+        let check = ui::switch("check-at-start")
+            .checked(self.check_at_start)
+            .accessibility_label(CHECK)
+            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                this.check_at_start = *on;
+                cx.emit(AboutPageEvent::CheckAtStart(*on));
+                cx.notify();
+            }));
+        let unsuited = updates::unsuited(cx).map(|why| sentence(&why.replace('`', "")));
+        let can = self.check_at_start && unsuited.is_none();
+        let install = ui::switch("install-updates")
+            .checked(can && self.install)
+            .inactive(!can)
+            .accessibility_label(INSTALL)
+            .when_some(unsuited, Switch::tooltip)
+            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                this.install = *on;
+                cx.emit(AboutPageEvent::Install(*on));
+                cx.notify();
+            }));
         v_flex()
             .gap_5()
             .child(
@@ -321,25 +363,8 @@ impl Render for AboutPage {
                     .border_color(border)
                     .rounded(cx.theme().radius)
                     .child(Self::render_update(cx))
-                    .child(
-                        h_flex()
-                            .min_h(px(46.0))
-                            .px_3p5()
-                            .gap_3()
-                            .border_t_1()
-                            .border_color(border)
-                            .child(div().flex_1().child("Check for updates when Butter starts"))
-                            .child(
-                                ui::switch("check-at-start")
-                                    .checked(self.check_at_start)
-                                    .accessibility_label("Check for updates when Butter starts")
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.check_at_start = *on;
-                                        cx.emit(AboutPageEvent::CheckAtStart(*on));
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
+                    .child(switch_row("check-at-start", CHECK, check, cx))
+                    .child(switch_row("install-updates", INSTALL, install, cx)),
             )
             .child(
                 h_flex()

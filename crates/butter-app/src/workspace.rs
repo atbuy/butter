@@ -172,7 +172,7 @@ impl Workspace {
         crate::copy_code::init(settings.copy_fills_variables, cx);
         crate::motion::init(settings.motion, cx);
         crate::agents::load(cx);
-        crate::updates::init(settings.check_for_updates, cx);
+        crate::updates::init(settings.check_for_updates, settings.install_updates, cx);
         if let Some(notice) = notice {
             // Shown until closed: the app is still starting up.
             crate::toast::show(
@@ -1950,7 +1950,14 @@ impl Workspace {
                 self.settings.language_servers = *on;
                 crate::language_server::set_enabled(*on);
             }
-            Change::CheckForUpdates(on) => self.settings.check_for_updates = *on,
+            Change::CheckForUpdates(on) => {
+                self.settings.check_for_updates = *on;
+                crate::updates::set_automatic(*on && self.settings.install_updates, cx);
+            }
+            Change::InstallUpdates(on) => {
+                self.settings.install_updates = *on;
+                crate::updates::set_automatic(*on && self.settings.check_for_updates, cx);
+            }
             Change::KeepHistory(on) => {
                 self.settings.keep_history = *on;
                 if let Screen::Collection(open) = &self.screen {

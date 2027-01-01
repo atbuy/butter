@@ -1668,6 +1668,8 @@ fn about() {
                     let mut settings = crate::settings::Settings::default();
                     settings.appearance = appearance;
                     settings.vim_mode = true;
+                    settings.check_for_updates = *what == "installed" || *what == "latest";
+                    settings.install_updates = *what == "installed";
                     let open = (*what != "start").then(|| root.clone());
                     let view = cx.new(|cx| {
                         crate::workspace::Workspace::new(settings, None, open, window, cx)

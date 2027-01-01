@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use super::{Error, Package, Version};
 
@@ -121,6 +121,13 @@ impl Installation {
             ));
         }
 
+        // One at a time: another Butter may be updating the same copy.
+        let (_lock, waited) = lock(&self.folder).map_err(broken)?;
+        if waited && self.version().as_ref() == Some(&package.release.version) {
+            return Ok(());
+        }
+        remove_leftovers(&self.folder);
+
         // Beside the old version, so that it can be renamed into place.
         let stage = stage(&self.folder).map_err(broken)?;
         let archive = flate2::read::GzDecoder::new(package.archive.as_slice());
@@ -192,11 +199,47 @@ fn prefix(folder: &Path) -> &Path {
     folder.parent().unwrap_or(folder)
 }
 
+/// Keeps others from installing into `folder` until the file is dropped, and
+/// tells whether another one was at it. Nothing is written for it.
+fn lock(folder: &Path) -> io::Result<(fs::File, bool)> {
+    let file = fs::File::open(folder)?;
+    match file.try_lock() {
+        Ok(()) => Ok((file, false)),
+        Err(fs::TryLockError::WouldBlock) => {
+            file.lock()?;
+            Ok((file, true))
+        }
+        Err(fs::TryLockError::Error(err)) => Err(err),
+    }
+}
+
+/// How old a stage is when nobody can be using it any more.
+const LEFT_OVER: Duration = Duration::from_hours(1);
+
+/// Removes the stages of updates that were cut short, as by a shutdown.
+fn remove_leftovers(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .ok()
+            .filter(fs::Metadata::is_dir)
+            .and_then(|data| data.modified().ok())
+            .and_then(|at| SystemTime::now().duration_since(at).ok())
+            .is_some_and(|age| age > LEFT_OVER);
+        if old && entry.file_name().to_string_lossy().starts_with(STAGE) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+const STAGE: &str = ".butter-update-";
+
 /// A hidden folder for the new version, gone when dropped.
 fn stage(folder: &Path) -> io::Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .prefix(".butter-update-")
-        .tempdir_in(folder)
+    tempfile::Builder::new().prefix(STAGE).tempdir_in(folder)
 }
 
 /// Who else looks after the programs in this place.
@@ -291,6 +334,42 @@ mod tests {
             replaced(named("butter (deleted)")),
             named("butter (deleted)")
         );
+    }
+
+    #[test]
+    fn one_waits_for_another_to_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, waited) = lock(dir.path()).unwrap();
+        assert!(!waited);
+        let folder = dir.path().to_owned();
+        let second = std::thread::spawn(move || lock(&folder).unwrap().1);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!second.is_finished());
+        drop(first);
+        assert!(second.join().unwrap());
+    }
+
+    #[test]
+    fn only_old_stages_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let yesterday = SystemTime::now() - Duration::from_hours(24);
+        for (name, old) in [
+            (".butter-update-old", true),
+            (".butter-update-new", false),
+            ("other", true),
+        ] {
+            let path = dir.path().join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("file"), "").unwrap();
+            if old {
+                let folder = fs::File::open(&path).unwrap();
+                folder.set_modified(yesterday).unwrap();
+            }
+        }
+        remove_leftovers(dir.path());
+        let left = |name: &str| dir.path().join(name).exists();
+        assert!(!left(".butter-update-old"));
+        assert!(left(".butter-update-new") && left("other"));
     }
 
     #[test]

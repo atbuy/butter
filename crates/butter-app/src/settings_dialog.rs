@@ -96,6 +96,7 @@ pub enum Change {
     KeepHistory(bool),
     LanguageServers(bool),
     CheckForUpdates(bool),
+    InstallUpdates(bool),
 }
 
 pub enum SettingsDialogEvent {
@@ -198,9 +199,10 @@ impl SettingsDialog {
             AgentsPageEvent::Shown => cx.notify(),
             AgentsPageEvent::Permissions => cx.emit(SettingsDialogEvent::Permissions),
         });
-        let about = cx.new(|cx| AboutPage::new(settings.check_for_updates, cx));
+        let about = cx.new(|cx| AboutPage::new(settings, cx));
         let about_event = cx.subscribe(&about, |this: &mut Self, _, event, cx| match event {
             AboutPageEvent::CheckAtStart(on) => this.change(Change::CheckForUpdates(*on), cx),
+            AboutPageEvent::Install(on) => this.change(Change::InstallUpdates(*on), cx),
             AboutPageEvent::Restart => cx.emit(SettingsDialogEvent::Restart),
         });
         Self {
@@ -295,7 +297,7 @@ impl SettingsDialog {
             Change::KeepHistory(on) => self.keep_history = *on,
             Change::LanguageServers(on) => self.language_servers = *on,
             // The page keeps it.
-            Change::CheckForUpdates(_) => {}
+            Change::CheckForUpdates(_) | Change::InstallUpdates(_) => {}
         }
         cx.emit(SettingsDialogEvent::Changed(change));
         cx.notify();

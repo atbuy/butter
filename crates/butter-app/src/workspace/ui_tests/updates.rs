@@ -162,10 +162,16 @@ fn is_available(status: &Status) -> bool {
 }
 
 fn with_check(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    started(false, cx)
+}
+
+/// Starts Butter looking for updates, and installing them if `install`.
+fn started(install: bool, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let mut settings = Settings::default();
         settings.check_for_updates = true;
+        settings.install_updates = install;
         let w = cx.new(|cx| Workspace::new(settings, None, None, window, cx));
         workspace = Some(w.clone());
         Root::new(w, window, cx)
@@ -344,12 +350,134 @@ fn the_switch_is_kept(cx: &mut TestAppContext) {
     vcx.dispatch_action(crate::actions::ShowAbout);
     vcx.run_until_parked();
     let switches = labels(&a11y_tree(vcx), "Switch");
-    assert_eq!(switches, ["Check for updates when Butter starts"]);
+    assert_eq!(
+        switches,
+        [
+            "Check for updates when Butter starts",
+            "Install updates automatically"
+        ]
+    );
     w.update_in(vcx, |w, window, cx| {
         w.apply_change(&Change::CheckForUpdates(true), window, cx);
     });
     let saved = fs::read_to_string(f.dir.path().join("home/.config/butter/settings.json")).unwrap();
     assert!(saved.contains("\"checkForUpdates\": true"), "{saved}");
+    assert!(saved.contains("\"installUpdates\": false"), "{saved}");
+}
+
+#[gpui::test]
+fn updates_are_installed_by_themselves_if_asked_to(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    cx.executor().allow_parking();
+    let releases = Releases::new(&f);
+    releases.run_as("0.2.1", cx);
+    let (_, vcx) = started(true, cx);
+    wait_until(vcx, |s| matches!(s, Status::Installed(_)));
+    assert!(releases.installed().contains("0.3.0"));
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    // Butter goes on as it was: only the dot tells.
+    assert!(vcx.debug_bounds("update-dot").is_some());
+    assert!(labels(&a11y_tree(vcx), "Button").contains(&"Version 0.2.1".to_owned()));
+}
+
+#[gpui::test]
+fn turning_it_on_installs_what_was_found(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    cx.executor().allow_parking();
+    let releases = Releases::new(&f);
+    releases.run_as("0.2.1", cx);
+    let (w, vcx) = window(None, cx);
+    let settings =
+        |vcx: &mut VisualTestContext| vcx.read_entity(&w, |w, _| w.settings.install_updates);
+    vcx.dispatch_action(crate::actions::CheckForUpdates);
+    wait_until(vcx, is_available);
+
+    // It needs the other switch.
+    click("install-updates", vcx);
+    assert!(!settings(vcx));
+    click("check-at-start", vcx);
+    assert!(is_available(&status(vcx)));
+    click("install-updates", vcx);
+    assert!(settings(vcx));
+    wait_until(vcx, |s| matches!(s, Status::Installed(_)));
+    assert!(releases.installed().contains("0.3.0"));
+}
+
+#[gpui::test]
+fn own_builds_are_not_replaced_by_themselves(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    cx.executor().allow_parking();
+    let releases = Releases::new(&f);
+    releases.run_as("0.2.1-3-gabc1234", cx);
+    let (_, vcx) = started(true, cx);
+    wait_until(vcx, is_available);
+    vcx.dispatch_action(crate::actions::ShowAbout);
+    vcx.run_until_parked();
+    assert_eq!(
+        vcx.update(|_, cx| updates::unsuited(cx).map(str::to_owned)),
+        Some("This is your own build".to_owned())
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    vcx.run_until_parked();
+    assert!(is_available(&status(vcx)));
+    assert!(releases.installed().contains("0.2.1"));
+}
+
+#[gpui::test]
+fn a_copy_that_others_look_after_cant_be_updated_by_itself(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    cx.executor().allow_parking();
+    let releases = Releases::new(&f);
+    fs::write(releases.place.join("CACHEDIR.TAG"), "").unwrap();
+    releases.run_as("0.2.1", cx);
+    let (w, vcx) = with_check(cx);
+    wait_until(vcx, is_available);
+    vcx.dispatch_action(crate::actions::ShowAbout);
+    for _ in 0..500 {
+        vcx.run_until_parked();
+        if vcx.update(|_, cx| updates::unsuited(cx).is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(vcx.update(|_, cx| updates::unsuited(cx).unwrap().contains("build folder")));
+    click("install-updates", vcx);
+    assert!(!vcx.read_entity(&w, |w, _| w.settings.install_updates));
+}
+
+#[gpui::test]
+fn a_version_that_cant_be_installed_is_tried_by_itself_once(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    cx.executor().allow_parking();
+    let releases = Releases::new(&f);
+    // The install script wants to write where a folder is.
+    fs::create_dir_all(releases.place.join("share/applications")).unwrap();
+    let taken = "share/applications/io.github.atbuy.Butter.desktop.new/in-the-way";
+    fs::create_dir_all(releases.place.join(taken)).unwrap();
+    releases.run_as("0.2.1", cx);
+    let failed = |s: &Status| {
+        matches!(s, Status::Available(Available { failure: Some(why), .. })
+            if why.contains("wasn't installed"))
+    };
+    let (_, vcx) = started(true, cx);
+    wait_until(vcx, failed);
+    assert!(releases.installed().contains("0.2.1"));
+    let asked = releases.asked();
+
+    // The next start only looks, and still says why.
+    cx.update(|cx| updates::pretend("0.2.1", Status::Unknown, cx));
+    let (_, vcx) = started(true, cx);
+    wait_until(vcx, failed);
+    assert_eq!(releases.asked(), asked + 1);
+
+    // Asking for it tries again.
+    fs::remove_dir_all(releases.place.join("share")).unwrap();
+    vcx.dispatch_action(crate::actions::ShowAbout);
+    vcx.run_until_parked();
+    click("update", vcx);
+    wait_until(vcx, |s| matches!(s, Status::Installed(_)));
+    assert!(releases.installed().contains("0.3.0"));
 }
 
 #[gpui::test]

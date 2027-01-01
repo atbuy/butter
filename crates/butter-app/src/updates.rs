@@ -1,6 +1,7 @@
 //! Whether there is a newer version of Butter, and installing it, as every
 //! view shows it. Butter looks only when it is asked to, or when it starts
-//! and the user turned that on.
+//! and the user turned that on. It installs what it finds by itself only
+//! when that is turned on too, and never restarts by itself.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,9 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use butter_core::update::{Error, Release, Updater, Version};
 use gpui::{App, Global};
+use serde::{Deserialize, Serialize};
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use crate::engine;
+use crate::{engine, paths};
 
 /// What is known about newer versions.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -58,6 +60,10 @@ pub struct State {
     /// ignored.
     generation: u64,
     download: Option<JoinHandle<Result<(), Error>>>,
+    /// Whether a newer version is installed without being asked for.
+    automatic: bool,
+    /// Why this copy can't do that, once it was looked at.
+    unsuited: Option<String>,
     /// Set by whichever comes first: the download being cancelled, or its
     /// installation, which isn't stopped halfway.
     decided: Arc<AtomicBool>,
@@ -74,6 +80,8 @@ impl Default for State {
             program: std::env::current_exe().ok(),
             generation: 0,
             download: None,
+            automatic: false,
+            unsuited: None,
             decided: Arc::default(),
             #[cfg(test)]
             source: None,
@@ -100,11 +108,12 @@ impl State {
 
 /// Gets ready, and when `check` is on looks for a newer version, without a
 /// word if that fails.
-pub fn init(check: bool, cx: &mut App) {
+pub fn init(check: bool, install: bool, cx: &mut App) {
     if !cx.has_global::<State>() {
         cx.set_global(State::default());
     }
-    let state = cx.global::<State>();
+    let state = cx.global_mut::<State>();
+    state.automatic = check && install;
     #[cfg(test)]
     if state.source.is_none() {
         return;
@@ -150,7 +159,10 @@ fn look(asked: bool, cx: &mut App) {
                 return;
             }
             match result {
-                Ok(status) => set(status, cx),
+                Ok(status) => {
+                    set(status, cx);
+                    install_found(cx);
+                }
                 Err(err) if asked => set(Status::NoResponse(err.to_string()), cx),
                 Err(err) => log::info!("can't look for updates: {err}"),
             }
@@ -182,6 +194,104 @@ fn compare(updater: &Updater, latest: Release) -> Status {
         refusal,
         failure: None,
     })
+}
+
+/// Whether newer versions are installed without being asked for. One that
+/// was found already is installed right away.
+pub fn set_automatic(on: bool, cx: &mut App) {
+    cx.default_global::<State>().automatic = on;
+    install_found(cx);
+}
+
+/// Installs the version that was found, when that is done by itself and it
+/// didn't fail before.
+fn install_found(cx: &mut App) {
+    let state = cx.global::<State>();
+    let Status::Available(Available {
+        release,
+        refusal: None,
+        failure: None,
+    }) = &state.status
+    else {
+        return;
+    };
+    if !state.automatic || own_build(&state.current).is_some() {
+        return;
+    }
+    if let Some(failed) = Failed::load().filter(|failed| failed.version == release.name) {
+        let status = Status::Available(Available {
+            release: release.clone(),
+            refusal: None,
+            failure: Some(failed.why),
+        });
+        set(status, cx);
+        return;
+    }
+    update(cx);
+}
+
+/// Why a build of the user's own isn't replaced without asking.
+fn own_build(current: &str) -> Option<String> {
+    Version::parse(current)
+        .is_none_or(|version| version.is_own_build())
+        .then(|| "This is your own build".to_owned())
+}
+
+/// Finds out whether this copy can be updated by itself.
+pub fn look_at_installation(cx: &mut App) {
+    let state = cx.default_global::<State>();
+    state.unsuited = own_build(&state.current);
+    #[cfg(test)]
+    if state.source.is_none() {
+        return;
+    }
+    if state.unsuited.is_some() {
+        return;
+    }
+    let updater = state.updater();
+    let work =
+        engine::spawn(
+            async move { blocking(move || updater()?.installation().map(|_| ())).await? },
+        );
+    cx.spawn(async move |cx| {
+        if let Ok(Err(err)) = work.await {
+            cx.update(|cx| cx.global_mut::<State>().unsuited = Some(err.to_string()));
+        }
+    })
+    .detach();
+}
+
+/// Why this copy can't be updated by itself, as far as is known.
+pub fn unsuited(cx: &App) -> Option<&str> {
+    cx.try_global::<State>()?.unsuited.as_deref()
+}
+
+/// A version that couldn't be installed, in `updates.json` in Butter's state
+/// folder. It isn't downloaded again at every start only to fail again.
+#[derive(Serialize, Deserialize)]
+struct Failed {
+    version: String,
+    why: String,
+}
+
+impl Failed {
+    fn file() -> Option<PathBuf> {
+        paths::state_dir().map(|dir| dir.join("updates.json"))
+    }
+
+    fn load() -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(Self::file()?).ok()?).ok()
+    }
+
+    fn save(&self) {
+        let Some(file) = Self::file() else { return };
+        let saved = serde_json::to_vec(self)
+            .map_err(std::io::Error::other)
+            .and_then(|text| paths::write_atomic(&file, &text));
+        if let Err(err) = saved {
+            log::warn!("can't save {}: {err}", file.display());
+        }
+    }
 }
 
 enum Step {
@@ -256,6 +366,14 @@ pub fn update(cx: &mut App) {
         let Some(work) = work else { return };
         let result = work.await.map_err(stopped).flatten();
         cx.update(|cx| {
+            // A download that failed may work the next time.
+            if let (Status::Installing(_), Err(err)) = (status(cx), &result) {
+                let failed = Failed {
+                    version: release.name.clone(),
+                    why: err.to_string(),
+                };
+                failed.save();
+            }
             let status = match result {
                 Ok(()) => Status::Installed(release),
                 Err(err) => Status::Available(Available {
