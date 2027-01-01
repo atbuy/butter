@@ -991,6 +991,8 @@ fn mock_server_tab() {
     /// "Add request…", and the answer of "Get order".
     const ADD: (f32, f32) = (800.0, 562.0);
     const ANSWER: (f32, f32) = (630.0, 252.0);
+    /// The switch beside the address.
+    const SEND_HERE: (f32, f32) = (590.0, 107.0);
 
     fn ask(port: u16, path: &str) {
         use std::io::{Read as _, Write as _};
@@ -1014,6 +1016,7 @@ fn mock_server_tab() {
         keep(&mut stage, "stopped");
         stage.act(actions::ToggleMockServer);
         stage.wait(900);
+        keep(&mut stage, "started");
         for path in ["/orders", "/orders/1042", "/order", "/health"] {
             ask(port, path);
         }
@@ -1042,6 +1045,19 @@ fn mock_server_tab() {
         stage.wait(400);
         keep(&mut stage, "settings");
         stage.keys("escape");
+        stage.click(SEND_HERE.0, SEND_HERE.1);
+        stage.wait(300);
+        keep(&mut stage, "sent-to");
+        stage.act(actions::ChooseEnvironment);
+        stage.wait(300);
+        keep(&mut stage, "environment");
+        stage.keys("escape");
+        stage.act(actions::CloseTab);
+        stage.act(actions::SendRequest);
+        stage.wait(900);
+        keep(&mut stage, "response");
+        stage.act(actions::ShowMockServer);
+        stage.wait(300);
         stage.act(actions::ToggleMockServer);
         stage.wait(300);
         let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();

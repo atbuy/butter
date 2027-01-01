@@ -13,15 +13,19 @@ use std::time::Duration;
 use butter_core::collection::Collection;
 use butter_core::local::MockSettings;
 use butter_core::mock::server::{self, Exchange, Server, Settings};
-use butter_core::mock::{Choice, Mock};
-use gpui::{AppContext as _, Context, Entity, Subscription, Task};
+use butter_core::mock::{Choice, Detour, Mock};
+use gpui::{AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use tokio::task::JoinHandle;
 
 use crate::engine;
 use crate::session::{Session, SessionEvent};
+use crate::toast::{self, Toast};
 
 /// The most requests kept, the oldest forgotten first.
 const MOST: usize = 500;
+
+/// What the notification offers once it runs.
+const SEND_HERE: &str = "send-to-mock-server";
 
 /// Why it isn't running.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +36,12 @@ pub enum Problem {
         next: Option<u16>,
     },
     Other(String),
+}
+
+pub enum MockServerEvent {
+    /// Requests should go to it, but it can't run: [`MockServer::problem`]
+    /// says why.
+    CannotSend,
 }
 
 /// A request that came.
@@ -79,8 +89,12 @@ pub struct MockServer {
     /// The newest first.
     received: VecDeque<Received>,
     next_id: u64,
+    /// Whether Butter's own requests go to it, once it runs.
+    sending: bool,
     _subscription: Subscription,
 }
+
+impl EventEmitter<MockServerEvent> for MockServer {}
 
 impl MockServer {
     pub fn new(
@@ -105,6 +119,7 @@ impl MockServer {
             live: Arc::default(),
             received: VecDeque::new(),
             next_id: 0,
+            sending: false,
             _subscription: subscription,
         }
     }
@@ -185,11 +200,72 @@ impl MockServer {
         if self.is_on() {
             return;
         }
-        self.start_after(None, cx);
+        self.start_after(None, true, cx);
     }
 
-    /// Starts it once `earlier` has ended, so that its port is free.
-    fn start_after(&mut self, earlier: Option<JoinHandle<()>>, cx: &mut Context<Self>) {
+    /// Whether the collection's own requests are sent to it from Butter.
+    pub fn is_sent_to(&self) -> bool {
+        self.sending
+    }
+
+    /// Sends the collection's own requests to it from Butter, starting it if
+    /// need be, or to the real servers again.
+    pub fn send_here(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.sending == on {
+            return;
+        }
+        self.sending = on;
+        toast::close_offer(SEND_HERE, cx);
+        self.update_detour(cx);
+        if on {
+            self.start(cx);
+        }
+        cx.notify();
+    }
+
+    /// Tells the session where requests go. While the server starts they
+    /// already go there, and never to a real one meanwhile.
+    fn update_detour(&self, cx: &mut Context<Self>) {
+        let detour = self.sending.then(|| {
+            let port = match &self.state {
+                State::Running(running) => running.address.port(),
+                _ => self.session.read(cx).local().mock_server().port,
+            };
+            Detour::new(Arc::clone(&self.live), port)
+        });
+        self.session
+            .update(cx, |session, cx| session.set_detour(detour, cx));
+    }
+
+    /// Sends requests to the real servers again, as it doesn't run any more,
+    /// and says so.
+    fn send_back(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.sending {
+            return false;
+        }
+        self.send_here(false, cx);
+        let environment = self.session.read(cx).environment().map(str::to_owned);
+        let place = environment.unwrap_or_else(|| "the real API".to_owned());
+        toast::show(Toast::info(format!("Requests go to {place} again")), cx);
+        true
+    }
+
+    /// Says that it runs, and offers to send requests to it. At the bottom,
+    /// as its address is at the top.
+    fn say_started(cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let started = Toast::success("Mock server started")
+            .action("Send my requests here", move |_, cx| {
+                this.update(cx, |this, cx| this.send_here(true, cx)).ok();
+            })
+            .at_bottom()
+            .offering(SEND_HERE);
+        toast::show(started, cx);
+    }
+
+    /// Starts it once `earlier` has ended, so that its port is free, and says
+    /// so if it should.
+    fn start_after(&mut self, earlier: Option<JoinHandle<()>>, say: bool, cx: &mut Context<Self>) {
         self.problem = None;
         self.read(cx);
         let reading = std::mem::replace(&mut self.reading, Task::ready(()));
@@ -220,10 +296,19 @@ impl MockServer {
             .unwrap_or_else(|err| Err(Problem::Other(format!("The server didn’t start: {err}"))));
             this.update(cx, |this, cx| {
                 match bound {
-                    Ok(server) => this.run(server, settings, cx),
+                    Ok(server) => {
+                        this.run(server, settings, cx);
+                        this.update_detour(cx);
+                        if say && !this.sending {
+                            Self::say_started(cx);
+                        }
+                    }
                     Err(problem) => {
                         this.problem = Some(problem);
                         this.state = State::Stopped;
+                        if this.send_back(cx) {
+                            cx.emit(MockServerEvent::CannotSend);
+                        }
                     }
                 }
                 cx.notify();
@@ -231,6 +316,7 @@ impl MockServer {
             .ok();
         });
         self.state = State::Starting { _task: task };
+        self.update_detour(cx);
         cx.notify();
     }
 
@@ -278,6 +364,8 @@ impl MockServer {
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.state = State::Stopped;
+        toast::close_offer(SEND_HERE, cx);
+        self.send_back(cx);
         cx.notify();
     }
 
@@ -370,9 +458,9 @@ impl MockServer {
             State::Running(running) if running.settings.address() != address => {
                 running.server.abort();
                 let ended = std::mem::replace(&mut running.server, engine::spawn(async {}));
-                self.start_after(Some(ended), cx);
+                self.start_after(Some(ended), false, cx);
             }
-            State::Starting { .. } => self.start_after(None, cx),
+            State::Starting { .. } => self.start_after(None, false, cx),
             _ => {}
         }
         cx.notify();

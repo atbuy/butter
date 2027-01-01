@@ -13,6 +13,7 @@ use butter_core::cookies::{self, SetCookie};
 use butter_core::http::{
     CertificateInfo, ErrorKind, Exchange, Hop, ServerCertificate, format_duration, format_size,
 };
+use butter_core::mock::Answered;
 use butter_core::script::{Location, LogLevel, Phase, TestResult};
 use butter_core::sending::Report;
 use butter_core::specification::{self, Elsewhere};
@@ -40,7 +41,8 @@ mod elsewhere;
 pub use elsewhere::{OtherEnvironment, environments_menu};
 
 use crate::actions::{
-    ChooseEnvironment, CompareWithLast, FindInText, RESPONSE_TEXT, SaveAsExample, WORKSPACE,
+    ChooseEnvironment, CompareWithLast, FindInText, RESPONSE_TEXT, SaveAsExample, ShowMockServer,
+    WORKSPACE,
 };
 use crate::doc_view::{CODE_SIZE, DocView};
 use crate::engine::{Outcome, Sent, capitalized};
@@ -853,6 +855,11 @@ impl ResponsePanel {
                         div()
                             .text_color(colors.text_secondary)
                             .child(format_size(last.body.len())),
+                    )
+                    .children(
+                        shown.sent.report.mocked.as_ref().map(|answered| {
+                            answered_by(answered).text_color(colors.text_secondary)
+                        }),
                     );
             }
             Outcome::NotPrepared(_) => {
@@ -1595,6 +1602,22 @@ impl Default for ResponsePanel {
 /// The Tests tab with how many passed, of how many: green when all did,
 /// else red. After it, how many differences there are with other
 /// environments, and the colour to mark them with.
+/// What the mock server answered with, which leads to it.
+fn answered_by(answered: &Answered) -> ui::Button {
+    ui::button("answered-by")
+        .debug_selector(|| "answered-by".to_owned())
+        .ghost()
+        .icon_size(14.0)
+        .icon(Icon::empty().path("icons/server.svg"))
+        .label(crate::mock_view::in_words(answered))
+        .tooltip_with_action(
+            "Open the mock server",
+            &ShowMockServer,
+            Some(crate::actions::WORKSPACE),
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowMockServer), cx))
+}
+
 fn tests_tab(
     tab: Tab,
     (passed, total): (usize, usize),

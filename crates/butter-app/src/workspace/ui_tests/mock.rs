@@ -4,7 +4,7 @@ use std::net::TcpListener;
 
 use super::*;
 use crate::actions::{CloseTab, ShowMockServer};
-use crate::mock_server::Problem;
+use crate::mock_server::{MockServer, Problem};
 use crate::mock_view::MockView;
 
 fn port() -> u16 {
@@ -457,4 +457,198 @@ fn a_missing_request_is_added_with_its_answer(cx: &mut TestAppContext) {
         let name = file.unwrap().file_name();
         name.to_string_lossy().to_lowercase() == "refunds.butter"
     }));
+}
+
+/// The workspace with `health.butter` shown, its requests going to `real`,
+/// and the mock server to use `port`.
+fn with_real_server<'a>(
+    f: &Fixture,
+    real: u16,
+    port: u16,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Workspace>,
+    Entity<RequestView>,
+    &'a mut VisualTestContext,
+) {
+    with_spec(f);
+    let (w, cx) = open_with_server(f, real, cx);
+    cx.executor().allow_parking();
+    session(&w, cx).update(cx, |s, cx| {
+        let mut settings = s.local().mock_server().clone();
+        settings.port = port;
+        s.change_local(|local| local.set_mock_server(settings), cx)
+            .unwrap();
+    });
+    cx.simulate_keystrokes("end enter");
+    let view = shown(&w, cx).expect("the request isn't shown");
+    (w, view, cx)
+}
+
+fn server_of(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<MockServer> {
+    cx.read_entity(w, |w, cx| match &w.screen {
+        Screen::Collection(open) => open.editor.read(cx).mock_server().clone(),
+        _ => panic!("no collection open"),
+    })
+}
+
+fn is_mocked(w: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    session(w, cx).read_with(cx, |s, _| s.is_mocked())
+}
+
+fn toasts(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let shown = crate::toast::shown(cx);
+        shown.iter().map(|t| t.title().to_owned()).collect()
+    })
+}
+
+/// Sends the request of `view`, and says how its response begins.
+fn send(view: &Entity<RequestView>, cx: &mut VisualTestContext) -> String {
+    view.update(cx, RequestView::send);
+    wait_for_response(view, cx);
+    let response = cx.read_entity(view, |v, _| v.response().clone());
+    cx.read_entity(&response, |r, _| r.summary())
+}
+
+#[gpui::test]
+fn requests_go_to_it_when_asked_and_back_when_it_stops(cx: &mut TestAppContext) {
+    let real = serve(|_| Some(json_reply(r#"{"real":true}"#)));
+    let sent = |n: usize| assert_eq!(real.requests.lock().unwrap().len(), n);
+    let f = fixture(cx);
+    let (w, request, cx) = with_real_server(&f, real.port, port(), cx);
+    let server = server_of(&w, cx);
+    server.update(cx, MockServer::start);
+    wait_until(cx, |cx| server.read_with(cx, |s, _| s.is_running()));
+    send(&request, cx);
+    sent(1);
+    assert!(
+        cx.debug_bounds("answered-by").is_none(),
+        "starting it changes nothing for Butter"
+    );
+
+    // The notification offers it.
+    assert_eq!(toasts(cx), ["Mock server started"]);
+    click("toast-action", cx);
+    assert!(is_mocked(&w, cx));
+    assert!(cx.debug_bounds("environment-mock").is_some());
+    send(&request, cx);
+    sent(1);
+    wait_until(cx, |cx| {
+        server.read_with(cx, |s, _| s.received().len() == 1)
+    });
+    click("answered-by", cx);
+    let view = shown_mock(&w, cx).expect("what answered leads to the mock server");
+    assert_eq!(got(&view, cx), ["GET /health 200 API spec"]);
+
+    // The same switch is beside the address.
+    click("mock-send-here", cx);
+    assert!(!is_mocked(&w, cx));
+    assert!(cx.debug_bounds("environment-mock").is_none());
+    send(&request, cx);
+    sent(2);
+    click("mock-send-here", cx);
+    assert!(is_mocked(&w, cx));
+
+    click("mock-toggle", cx);
+    assert!(!is_mocked(&w, cx));
+    assert_eq!(toasts(cx), ["Requests go to local again"]);
+    send(&request, cx);
+    sent(3);
+
+    // The offer goes once it is taken another way, or the server stops.
+    cx.update(|_, cx| crate::toast::clear(cx));
+    start(&view, cx);
+    assert_eq!(toasts(cx), ["Mock server started"]);
+    click("mock-send-here", cx);
+    assert_eq!(toasts(cx), [""; 0]);
+    click("mock-send-here", cx);
+    click("mock-toggle", cx);
+    start(&view, cx);
+    click("mock-toggle", cx);
+    assert_eq!(toasts(cx), [""; 0]);
+}
+
+#[gpui::test]
+fn the_environment_menu_starts_it(cx: &mut TestAppContext) {
+    let real = serve(|_| Some(json_reply("{}")));
+    let f = fixture(cx);
+    let (w, request, cx) = with_real_server(&f, real.port, port(), cx);
+    let server = server_of(&w, cx);
+    // After "No environment", "local" and "Staging".
+    cx.simulate_keystrokes("ctrl-e");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down down down down enter");
+    wait_until(cx, |cx| server.read_with(cx, |s, _| s.is_running()));
+    assert!(is_mocked(&w, cx));
+    assert_eq!(toasts(cx), [""; 0], "nothing is left to offer");
+    send(&request, cx);
+    assert!(real.requests.lock().unwrap().is_empty());
+
+    // Another port doesn't send anything to the real server.
+    let other = port();
+    server
+        .update(cx, |s, cx| s.configure(|to| to.port = other, cx))
+        .unwrap();
+    assert!(is_mocked(&w, cx), "not while it starts again either");
+    wait_until(cx, |cx| server.read_with(cx, |s, _| s.is_running()));
+    send(&request, cx);
+    assert!(cx.debug_bounds("answered-by").is_some());
+    assert!(real.requests.lock().unwrap().is_empty());
+
+    cx.simulate_keystrokes("ctrl-e");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down down down down enter");
+    cx.run_until_parked();
+    assert!(!is_mocked(&w, cx));
+    assert!(server.read_with(cx, |s, _| s.is_running()), "it still runs");
+}
+
+#[gpui::test]
+fn it_says_why_requests_cant_go_to_it(cx: &mut TestAppContext) {
+    let real = serve(|_| Some(json_reply("{}")));
+    let f = fixture(cx);
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let (w, _request, cx) = with_real_server(&f, real.port, port, cx);
+    let server = server_of(&w, cx);
+    server.update(cx, |s, cx| s.send_here(true, cx));
+    wait_until(cx, |cx| cx.debug_bounds("mock-next-port").is_some());
+    assert!(!is_mocked(&w, cx));
+    assert_eq!(toasts(cx), ["Requests go to local again"]);
+    drop(taken);
+}
+
+#[gpui::test]
+fn made_up_values_are_forgotten_with_it(cx: &mut TestAppContext) {
+    use butter_core::mock::{Answered, Detour};
+    use butter_core::sending::Report;
+
+    let f = fixture(cx);
+    let (w, cx) = window(Some(f.root.clone()), cx);
+    let session = session(&w, cx);
+    let set = |value: &str, mocked: bool, cx: &mut VisualTestContext| {
+        let report = Report {
+            captured: vec![("token".to_owned(), value.to_owned())],
+            mocked: mocked.then_some(Answered::Specification),
+            ..Report::default()
+        };
+        session.update(cx, |s, cx| s.remember(&report, Some("local"), cx));
+    };
+    let token = |cx: &mut VisualTestContext| {
+        session.read_with(cx, |s, _| s.captured().get("token").cloned())
+    };
+    set("real", false, cx);
+    session.update(cx, |s, cx| {
+        s.set_detour(Some(Detour::new(Arc::default(), 4010)), cx);
+    });
+    assert_eq!(token(cx).as_deref(), Some("real"));
+    set("made up", true, cx);
+    assert_eq!(token(cx).as_deref(), Some("made up"));
+    session.update(cx, |s, cx| s.set_detour(None, cx));
+    assert_eq!(token(cx).as_deref(), Some("real"));
+    // It was still on its way.
+    set("late", true, cx);
+    assert_eq!(token(cx).as_deref(), Some("real"));
 }

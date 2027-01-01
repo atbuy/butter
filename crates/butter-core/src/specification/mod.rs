@@ -369,10 +369,17 @@ impl Specification {
             .or_else(|| (1..whole.len()).find_map(|start| best(&whole[start..])))
     }
 
-    /// The paths of the servers, such as `/v1`.
-    pub(crate) fn base_paths(&self) -> Vec<String> {
+    /// The addresses of the servers, which may be only a path.
+    pub(crate) fn servers(&self) -> Vec<String> {
         if self.is_swagger() {
-            return vec![self.root.text("basePath")];
+            let host = self.root.text("host");
+            if host.is_empty() {
+                return Vec::new();
+            }
+            let base = self.root.text("basePath");
+            return ["https", "http"]
+                .map(|scheme| format!("{scheme}://{host}{base}"))
+                .to_vec();
         }
         self.root
             .array("servers")
@@ -382,13 +389,24 @@ impl Specification {
                 for (name, variable) in server.get("variables").entries() {
                     url = url.replace(&format!("{{{name}}}"), &variable.text("default"));
                 }
-                match url.find("://") {
-                    Some(at) => {
-                        let rest = &url[at + 3..];
-                        rest.find('/').map_or_default(|at| rest[at..].to_owned())
-                    }
-                    None => url,
+                url
+            })
+            .collect()
+    }
+
+    /// The paths of the servers, such as `/v1`.
+    pub(crate) fn base_paths(&self) -> Vec<String> {
+        if self.is_swagger() {
+            return vec![self.root.text("basePath")];
+        }
+        self.servers()
+            .into_iter()
+            .map(|url| match url.find("://") {
+                Some(at) => {
+                    let rest = &url[at + 3..];
+                    rest.find('/').map_or_default(|at| rest[at..].to_owned())
                 }
+                None => url,
             })
             .collect()
     }

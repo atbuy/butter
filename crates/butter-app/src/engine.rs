@@ -26,6 +26,7 @@ use butter_core::history::{
 };
 use butter_core::http::{Client, Exchange, Options, SendError};
 use butter_core::local::LocalSettings;
+use butter_core::mock::Detour;
 use butter_core::model::Request;
 use butter_core::prepare::{Context, Reach};
 use butter_core::protect::Protection;
@@ -69,6 +70,8 @@ pub struct Job {
     pub python: PythonRun,
     /// Whether it is one of several sent at once.
     pub several: bool,
+    /// Takes the collection's own requests to its mock server.
+    pub detour: Option<Detour>,
 }
 
 /// Whether a send's or run's Python scripts run. They aren't sandboxed, so
@@ -329,8 +332,13 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
         })
     });
     moments.left.get_or_init(Instant::now);
+    let answering = client.detour().map(Detour::now);
     let result = client
-        .send(&ready.prepared.request, &ready.options(&Options::default()))
+        .send_written(
+            &ready.request.url,
+            &ready.prepared.request,
+            &ready.options(&Options::default()),
+        )
         .await;
     moments.back.get_or_init(Instant::now);
     let exchange = match result {
@@ -340,6 +348,7 @@ async fn send_prepared(prepared: Prepared, moments: &Moments) -> Sent {
             return sent;
         }
     };
+    sent.report.mocked = answering.and_then(|answering| answering.of(&exchange));
     let specs = match specs {
         Some(reading) => reading.await.ok(),
         None => None,
@@ -454,6 +463,8 @@ pub struct RunJob {
     /// The id the run's sends are kept under.
     pub run_id: String,
     pub python: PythonRun,
+    /// As [`Job::detour`].
+    pub detour: Option<Detour>,
 }
 
 /// What a run tells the UI as it goes.
@@ -541,7 +552,10 @@ fn run_on_this_thread(
         }
         _ => Box::new(MemoryStore::new()),
     };
-    let (client, problems) = job.local.configure(&collection.root, client(), open_store);
+    let (mut client, problems) = job.local.configure(&collection.root, client(), open_store);
+    if let Some(detour) = &job.detour {
+        client.use_detour(detour.clone());
+    }
     for problem in problems {
         tx.send_blocking(RunUpdate::Warning(capitalized(&problem)))
             .ok();
@@ -704,7 +718,7 @@ fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
         let ready = send.before(&scripts, memory, &mut report)?;
         Ok::<_, NotReady>((scripts, ready))
     });
-    let (scripts, ready) = match result {
+    let (scripts, mut ready) = match result {
         Ok(found) => found,
         Err(why) => {
             let message = match &why {
@@ -720,14 +734,20 @@ fn prepare_job(mut job: Job) -> Result<Box<Prepared>, Box<Sent>> {
         .environment
         .as_deref()
         .and_then(|name| job.collection.environment(name));
+    if let Some(detour) = &job.detour {
+        detour.pardon(&ready.request.url, &mut ready.prepared);
+    }
     let mut warnings = ready.prepared.warnings(&job.collection, environment);
     let needs_environment = ready
         .prepared
         .needs_environment(&job.collection, environment);
     warnings.extend(report.notes.iter().cloned());
-    let (client, problems) = job.local.configure(&job.collection.root, client(), || {
+    let (mut client, problems) = job.local.configure(&job.collection.root, client(), || {
         open_store(&job.collection, job.secrets.as_ref(), &job.protection)
     });
+    if let Some(detour) = &job.detour {
+        client.use_detour(detour.clone());
+    }
     warnings.extend(problems);
     let mut secrets = ready.prepared.secrets.clone();
     secrets.extend(client.proxies().secrets());
@@ -972,6 +992,7 @@ mod tests {
                 cancel: Arc::default(),
                 python: PythonRun::Undecided,
                 several: false,
+                detour: None,
             }
         }
 
@@ -1127,6 +1148,7 @@ mod tests {
             history: None,
             run_id: Store::new_run_id(),
             python: PythonRun::Undecided,
+            detour: None,
         };
         change(&mut job);
         let (_handle, updates) = run(job);

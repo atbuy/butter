@@ -12,6 +12,7 @@ use butter_core::collection::Collection;
 use butter_core::history::{Record, RunSummary, Store, Summary};
 use butter_core::http::ServerCertificate;
 use butter_core::local::LocalSettings;
+use butter_core::mock::Detour;
 use butter_core::model::{Method, Request};
 use butter_core::protect::Protection;
 use butter_core::python;
@@ -122,6 +123,11 @@ pub struct Session {
     memory: Memory,
     /// The runtime values in `memory` as text, for completion and hover.
     captured: BTreeMap<String, String>,
+    /// Takes the collection's own requests to its mock server.
+    detour: Option<Detour>,
+    /// What `memory` was before that, and what other servers set since:
+    /// nothing a made-up response gave.
+    real_memory: Option<Memory>,
     /// The collection's settings for this machine.
     local: LocalSettings,
     /// Why the settings for this machine couldn't be read, if they couldn't.
@@ -205,6 +211,8 @@ impl Session {
             environment,
             memory: Memory::new(),
             captured: BTreeMap::new(),
+            detour: None,
+            real_memory: None,
             response_formats: BTreeMap::new(),
             specs: None,
             looking: Task::ready(()),
@@ -728,6 +736,12 @@ impl Session {
     /// Keeps what the responses and scripts of a send with `environment`
     /// set, for the sends after.
     pub fn remember(&mut self, report: &Report, environment: Option<&str>, cx: &mut Context<Self>) {
+        match (&report.mocked, &mut self.real_memory) {
+            // It was on its way when that was turned off.
+            (Some(_), None) => return,
+            (None, Some(real)) => real.record(report, environment),
+            _ => {}
+        }
         let before = self.memory.clone();
         self.memory.record(report, environment);
         if self.memory != before {
@@ -740,6 +754,27 @@ impl Session {
     /// them, so its saved values count again.
     pub fn forget_environment_values(&mut self, environment: &str) {
         self.memory.forget_environment(environment);
+        if let Some(real) = &mut self.real_memory {
+            real.forget_environment(environment);
+        }
+    }
+
+    /// Whether the collection's own requests go to its mock server.
+    pub fn is_mocked(&self) -> bool {
+        self.detour.is_some()
+    }
+
+    /// Sends the collection's own requests to its mock server, or to the real
+    /// one again. The values its responses set are forgotten then.
+    pub fn set_detour(&mut self, detour: Option<Detour>, cx: &mut Context<Self>) {
+        if detour.is_some() {
+            self.real_memory.get_or_insert_with(|| self.memory.clone());
+        } else if let Some(real) = self.real_memory.take() {
+            self.memory = real;
+            self.captured = self.memory.runtime_text();
+        }
+        self.detour = detour;
+        cx.notify();
     }
 
     /// What sending `request`, at `path` in the collection, needs.
@@ -761,6 +796,7 @@ impl Session {
             cancel: Arc::default(),
             python: self.python_run(),
             several: false,
+            detour: self.detour.clone(),
         }
     }
 
@@ -787,6 +823,7 @@ impl Session {
             history: self.history.clone().filter(|_| self.recording),
             run_id: Store::new_run_id(),
             python: self.python_run(),
+            detour: self.detour.clone(),
         }
     }
 

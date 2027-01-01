@@ -10,7 +10,9 @@ use butter_core::example::by_hand;
 use butter_core::http::status_reason;
 use butter_core::local::MockSettings;
 use butter_core::mock::server::Exchange;
-use butter_core::mock::{Answer, Choice, Missing, Mock, Offer, Origin, Reason, Route, Unanswered};
+use butter_core::mock::{
+    Answer, Answered, Choice, Missing, Mock, Offer, Reason, Route, Unanswered,
+};
 use butter_core::model::{Method, Request};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -465,15 +467,17 @@ fn content_type(answer: &Answer) -> Option<&str> {
         .map(|(_, value)| value.as_str())
 }
 
-/// What answered, in a few words.
 fn source(exchange: &Exchange) -> String {
-    match &exchange.outcome {
-        Ok(answer) => match &answer.origin {
-            Origin::Example(name) => format!("Example, {name}"),
-            Origin::Specification => "API spec".to_owned(),
-        },
-        Err(Unanswered::NoMatch { .. }) => "No match".to_owned(),
-        Err(_) => "No answer".to_owned(),
+    in_words(&Answered::of(&exchange.outcome))
+}
+
+/// What answered, in a few words.
+pub fn in_words(answered: &Answered) -> String {
+    match answered {
+        Answered::Example(name) => format!("Example, {name}"),
+        Answered::Specification => "API spec".to_owned(),
+        Answered::NoMatch => "No match".to_owned(),
+        Answered::NoAnswer => "No answer".to_owned(),
     }
 }
 
@@ -604,6 +608,7 @@ impl MockView {
     fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let server = self.server.read(cx);
         let (url, running) = (server.url(cx), server.is_running());
+        let sent_to = server.is_sent_to();
         let delay = self.session.read(cx).local().mock_server().delay;
         let secondary = theme::colors(cx).text_secondary;
         h_flex()
@@ -640,6 +645,23 @@ impl MockView {
                             })),
                     ),
             )
+            .when(running, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "mock-send-here".to_owned())
+                        .flex_none()
+                        .child(
+                            ui::switch("mock-send-here")
+                                .small()
+                                .checked(sent_to)
+                                .label("Send my requests here")
+                                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                    let on = *on;
+                                    this.server.update(cx, |s, cx| s.send_here(on, cx));
+                                })),
+                        ),
+                )
+            })
             .child(div().flex_1())
             .when(delay > 0, |d| {
                 d.child(

@@ -36,6 +36,7 @@ use crate::bru::Document;
 use crate::capture;
 use crate::collection::{Collection, EnvironmentFile, Folder, Format};
 use crate::http::{Options, Response};
+use crate::mock::Answered;
 use crate::model::{Defaults, Environment, Request, Variable};
 use crate::prepare::{self, Context, PrepareError, Prepared, Reach};
 use crate::script::{
@@ -310,6 +311,10 @@ pub struct Report {
     /// of other environments. It says nothing of whether it passed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub elsewhere: Vec<Elsewhere>,
+    /// What answered, when the request went to the mock server. What its
+    /// scripts ask to save isn't then, as it comes from a made-up response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mocked: Option<Answered>,
     /// Things worth knowing, such as scripts that didn't run or a value
     /// that couldn't be saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -883,7 +888,7 @@ impl Send<'_> {
                 script::Scope::Collection => VarScope::Collection,
             };
             let mut saved = false;
-            if change.persist && !memory.trial {
+            if change.persist && !memory.trial && report.mocked.is_none() {
                 match self.save(scope, &change.name, change.value.as_deref()) {
                     Ok(()) => saved = true,
                     Err(why) => report.notes.push(why),

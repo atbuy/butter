@@ -1,10 +1,10 @@
 //! The environment requests are sent with, shown in the header. Opens from
-//! a click or from Ctrl+E.
+//! a click or from Ctrl+E. Also whether they go to the mock server instead.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, Context, DismissEvent, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    Anchor, Context, DismissEvent, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -13,22 +13,29 @@ use gpui_component::{Icon, Side, Sizable as _, h_flex};
 
 use crate::actions::{self, ChooseEnvironment, EditEnvironments};
 use crate::env_color;
+use crate::mock_server::MockServer;
 use crate::session::Session;
 use crate::theme;
 use crate::ui;
 
 pub struct EnvSwitcher {
     session: Entity<Session>,
+    mock_server: Entity<MockServer>,
     /// The open menu.
     menu: Option<(Entity<PopupMenu>, [Subscription; 2])>,
     _subscription: Subscription,
 }
 
 impl EnvSwitcher {
-    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Entity<Session>,
+        mock_server: Entity<MockServer>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscription = cx.observe(&session, |_, _, cx| cx.notify());
         Self {
             session,
+            mock_server,
             menu: None,
             _subscription: subscription,
         }
@@ -64,6 +71,8 @@ impl EnvSwitcher {
             .collect();
         let locks = self.session.clone();
         let target = self.session.clone();
+        let mock_server = self.mock_server.clone();
+        let mocked = mock_server.read(cx).is_sent_to();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let menu = menu
                 .accessibility_label("Environment")
@@ -103,6 +112,8 @@ impl EnvSwitcher {
                         target.update(cx, |s, cx| s.set_environment(name.as_deref(), cx));
                     }))
                 })
+                .separator()
+                .item(mock_item(mock_server, mocked))
                 .separator();
             unlocked
                 .into_iter()
@@ -145,6 +156,7 @@ impl Render for EnvSwitcher {
         let lock = chosen
             .as_deref()
             .and_then(|name| env_color::protection(session, name));
+        let mocked = session.is_mocked();
         let left = chosen
             .as_deref()
             .and_then(|name| session.minutes_left(name));
@@ -193,6 +205,20 @@ impl Render for EnvSwitcher {
                         lock.size(px(13.0)).text_color(color)
                     }))
                     .child(label)
+                    .when(mocked, |button| {
+                        let line = color.unwrap_or(colors.text_secondary);
+                        button.child(
+                            h_flex()
+                                .debug_selector(|| "environment-mock".to_owned())
+                                .ml(px(3.0))
+                                .pl(px(9.0))
+                                .gap(px(5.0))
+                                .border_l_1()
+                                .border_color(line.opacity(0.45))
+                                .child(Icon::empty().path("icons/server.svg").size(px(13.0)))
+                                .child("Mock"),
+                        )
+                    })
                     .dropdown_caret(true)
                     .tooltip_with_action(
                         "Environment",
@@ -214,4 +240,12 @@ impl Render for EnvSwitcher {
             }))
             .child(popover)
     }
+}
+
+/// Sends requests to the mock server, or no longer.
+fn mock_item(server: Entity<MockServer>, on: bool) -> PopupMenuItem {
+    PopupMenuItem::new("Send to mock server")
+        .icon(Icon::empty().path("icons/server.svg"))
+        .checked(on)
+        .on_click(move |_, _, cx| server.update(cx, |server, cx| server.send_here(!on, cx)))
 }

@@ -1,5 +1,6 @@
 //! Toasts: short messages at the top centre of the window, just below the
-//! header, about something that just happened.
+//! header, about something that just happened. One that would cover what it
+//! is about there goes to the bottom right.
 //!
 //! - Four kinds, each with a tinted icon: success, info, warning, error.
 //! - A title and an optional detail line, at most three lines of it shown.
@@ -42,6 +43,10 @@ const MOST: usize = 3;
 /// Below the header, with room to breathe.
 const TOP: f32 = 46.0 + 10.0;
 
+/// Above the status bar, and from the window's side.
+const BOTTOM: f32 = 28.0 + 14.0;
+const SIDE: f32 = 14.0;
+
 const WIDTH: f32 = 392.0;
 const GAP: f32 = 8.0;
 
@@ -68,6 +73,9 @@ pub struct Toast {
     title: SharedString,
     detail: Option<SharedString>,
     action: Option<(SharedString, Action)>,
+    at_bottom: bool,
+    /// See [`close_offer`].
+    offer: Option<&'static str>,
 }
 
 impl Toast {
@@ -77,6 +85,8 @@ impl Toast {
             title: title.into(),
             detail: None,
             action: None,
+            at_bottom: false,
+            offer: None,
         }
     }
 
@@ -129,6 +139,18 @@ impl Toast {
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((label.into(), Rc::new(run)));
+        self
+    }
+
+    /// At the bottom right, not over what is at the top.
+    pub fn at_bottom(mut self) -> Self {
+        self.at_bottom = true;
+        self
+    }
+
+    /// Names what it offers, to close it with [`close_offer`].
+    pub fn offering(mut self, offer: &'static str) -> Self {
+        self.offer = Some(offer);
         self
     }
 
@@ -195,6 +217,18 @@ fn one_line(detail: &str) -> String {
 pub fn show(toast: Toast, cx: &mut App) {
     let stack = stack(cx);
     stack.update(cx, |s, cx| s.push(toast, cx));
+}
+
+/// Closes the toasts that offer this, as there is nothing left to offer.
+pub fn close_offer(offer: &'static str, cx: &mut App) {
+    let stack = stack(cx);
+    stack.update(cx, |s, cx| {
+        let over = s.entries.iter().filter(|e| e.toast.offer == Some(offer));
+        let over: Vec<u64> = over.map(|e| e.id).collect();
+        for id in over {
+            s.close(id, cx);
+        }
+    });
 }
 
 /// The toasts, for the window to draw over everything else.
@@ -359,11 +393,17 @@ impl ToastStack {
         let Some(at) = self.entries.iter().position(|e| e.id == id) else {
             return;
         };
-        self.entries.remove(at);
+        let at_bottom = self.entries.remove(at).toast.at_bottom;
         if let Some(height) = self.heights.remove(&id) {
             self.generation += 1;
             let distance = f32::from(height) + GAP;
-            for entry in &self.entries[at..] {
+            // Those below move up; at the bottom, those above move down.
+            let (moving, distance) = if at_bottom {
+                (&self.entries[..at], -distance)
+            } else {
+                (&self.entries[at..], distance)
+            };
+            for entry in moving.iter().filter(|e| e.toast.at_bottom == at_bottom) {
                 self.shifts.insert(
                     entry.id,
                     Shift {
@@ -468,8 +508,10 @@ impl ToastStack {
                         .label(label)
                         .text_color(colors.accent_text)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            run(window, cx);
                             this.close(id, cx);
+                            // After this, as it may show or close toasts.
+                            let run = Rc::clone(&run);
+                            window.defer(cx, move |window, cx| run(window, cx));
                         })),
                 )
             })
@@ -490,6 +532,11 @@ impl ToastStack {
     /// one that left, up.
     fn animate(&self, entry: &Entry, card: gpui::Stateful<gpui::Div>) -> gpui::AnyElement {
         let id = entry.id;
+        let from = if entry.toast.at_bottom {
+            TRAVEL
+        } else {
+            -TRAVEL
+        };
         let card = if entry.closing {
             card.with_animation(
                 ("toast-out", id),
@@ -501,7 +548,7 @@ impl ToastStack {
             card.with_animation(
                 ("toast-in", id),
                 Animation::new(motion::DIALOG).with_easing(motion::ease_out),
-                |card, t| card.top(px(-TRAVEL * (1.0 - t))).opacity(t),
+                move |card, t| card.top(px(from * (1.0 - t))).opacity(t),
             )
             .into_any_element()
         };
@@ -519,33 +566,44 @@ impl ToastStack {
     }
 }
 
-impl Render for ToastStack {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ids: Vec<u64> = self.entries.iter().map(|e| e.id).collect();
-        let toasts: Vec<gpui::AnyElement> = self
-            .entries
-            .iter()
+impl ToastStack {
+    /// The toasts at the bottom, or the others, one below another.
+    fn render_column(&self, at_bottom: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let entries = || {
+            let entries = self.entries.iter();
+            entries.filter(move |e| e.toast.at_bottom == at_bottom)
+        };
+        let ids: Vec<u64> = entries().map(|e| e.id).collect();
+        let toasts: Vec<gpui::AnyElement> = entries()
             .map(|entry| self.render_toast(entry, cx))
             .collect();
         let this = cx.entity().downgrade();
+        v_flex()
+            .absolute()
+            .gap(px(GAP))
+            .children(toasts)
+            .on_children_prepainted(move |bounds, _, cx| {
+                this.update(cx, |s, _| {
+                    for (id, b) in ids.iter().zip(bounds) {
+                        s.heights.insert(*id, b.size.height);
+                    }
+                })
+                .ok();
+            })
+    }
+}
+
+impl Render for ToastStack {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let top = self.render_column(false, cx);
+        let bottom = self.render_column(true, cx);
         // Over everything, dialogs included; only the toasts take the pointer.
         deferred(
-            v_flex()
+            div()
                 .absolute()
-                .top(px(TOP))
-                .left_0()
-                .right_0()
-                .items_center()
-                .gap(px(GAP))
-                .children(toasts)
-                .on_children_prepainted(move |bounds, _, cx| {
-                    this.update(cx, |s, _| {
-                        for (id, b) in ids.iter().zip(bounds) {
-                            s.heights.insert(*id, b.size.height);
-                        }
-                    })
-                    .ok();
-                }),
+                .inset_0()
+                .child(top.top(px(TOP)).left_0().right_0().items_center())
+                .child(bottom.bottom(px(BOTTOM)).right(px(SIDE))),
         )
         .with_priority(gpui_base::POPUP_PRIORITY + 1)
     }

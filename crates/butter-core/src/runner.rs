@@ -31,6 +31,7 @@ use tokio::sync::{Semaphore, oneshot};
 
 use crate::collection::{Collection, Folder, RequestEntry};
 use crate::http::{Client, ErrorKind, Exchange, HttpRequest, Options, SendError};
+use crate::mock::{Answered, Detour};
 use crate::model::{Environment, Request};
 use crate::prepare::Reach;
 use crate::script::Limits;
@@ -731,7 +732,7 @@ impl Runner<'_> {
         };
 
         let scripts = send.scripts();
-        let ready = match send.before(&scripts, memory, &mut ran.report) {
+        let mut ready = match send.before(&scripts, memory, &mut ran.report) {
             Ok(ready) => ready,
             // A script stopped by the cancel flag fails; the run is over.
             Err(NotReady::Script(_)) if self.cancel.load(Ordering::Relaxed) => return None,
@@ -747,6 +748,9 @@ impl Runner<'_> {
                 return Some(Begun::Over(Box::new(ran)));
             }
         };
+        if let Some(detour) = self.client.detour() {
+            detour.pardon(&ready.request.url, &mut ready.prepared);
+        }
         let prepared = &ready.prepared;
         ran.warnings
             .extend(prepared.warnings(self.collection, self.environment));
@@ -764,7 +768,10 @@ impl Runner<'_> {
 
     /// Sends a prepared request. `None` when the run was cancelled
     /// meanwhile.
-    async fn transmit(&self, begun: &OnItsWay) -> Option<Result<Exchange, SendError>> {
+    async fn transmit(
+        &self,
+        begun: &OnItsWay,
+    ) -> Option<Result<(Exchange, Option<Answered>), SendError>> {
         if let Some(ask) = self.before_each
             && let Err(why) = ask(&begun.ran)
         {
@@ -774,8 +781,18 @@ impl Runner<'_> {
             return Some(Err(SendError::new(ErrorKind::NotAllowed, why)));
         }
         let options = begun.ready.options(self.options);
-        let sending = self.client.send(&begun.ready.prepared.request, &options);
-        unless_cancelled(sending, self.cancel).await
+        let Ready {
+            prepared, request, ..
+        } = &begun.ready;
+        let answering = self.client.detour().map(Detour::now);
+        let sending = self
+            .client
+            .send_written(&request.url, &prepared.request, &options);
+        let result = unless_cancelled(sending, self.cancel).await?;
+        Some(result.map(|exchange| {
+            let mocked = answering.and_then(|answering| answering.of(&exchange));
+            (exchange, mocked)
+        }))
     }
 
     /// Captures values from the response, and runs the scripts after it.
@@ -783,7 +800,7 @@ impl Runner<'_> {
         &self,
         place: Place<'_>,
         begun: OnItsWay,
-        exchange: Exchange,
+        (exchange, mocked): (Exchange, Option<Answered>),
         memory: &mut Memory,
     ) -> Ran {
         let OnItsWay {
@@ -791,6 +808,7 @@ impl Runner<'_> {
             scripts,
             ready,
         } = begun;
+        ran.report.mocked = mocked;
         let before = self.check_tests.then(|| memory.clone());
         let warnings = self.send(place).after(
             &scripts,

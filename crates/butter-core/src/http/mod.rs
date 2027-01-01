@@ -34,6 +34,8 @@ use rustls::pki_types::pem::PemObject;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::mock::Detour;
+
 /// The value of `User-Agent` when the request doesn't set one.
 pub fn user_agent() -> String {
     format!("butter/{}", crate::VERSION)
@@ -451,6 +453,7 @@ pub struct Client {
     trust: Arc<trust::Trust>,
     proxies: Arc<ProxyRules>,
     gate: Option<Gate>,
+    detour: Option<Detour>,
 }
 
 /// A request about to go out: the first, one a redirect leads to, or one
@@ -504,6 +507,7 @@ impl Client {
             trust: Arc::new(trust),
             proxies: Arc::default(),
             gate: None,
+            detour: None,
         }
     }
 
@@ -513,6 +517,7 @@ impl Client {
             trust: Arc::new(trust::Trust::default()),
             proxies: Arc::default(),
             gate: None,
+            detour: None,
         }
     }
 
@@ -568,6 +573,17 @@ impl Client {
         Arc::make_mut(&mut self.trust).skip(authority);
     }
 
+    /// Takes requests to the collection's own API to its mock server, those a
+    /// redirect leads to as well.
+    pub fn use_detour(&mut self, detour: Detour) {
+        self.detour = Some(detour);
+    }
+
+    /// See [`Client::use_detour`].
+    pub fn detour(&self) -> Option<&Detour> {
+        self.detour.as_ref()
+    }
+
     /// Has `check` say whether each request may go, before anything is sent
     /// or connected to: the first, every redirect and every answer to a
     /// login challenge. An error stops it there, as
@@ -577,6 +593,34 @@ impl Client {
         check: impl Fn(&Leaving<'_>) -> Result<(), String> + Send + Sync + 'static,
     ) {
         self.gate = Some(Gate(Arc::new(check)));
+    }
+
+    /// As [`Client::send`], for a request whose URL was `written` so, with
+    /// its variables: the detour needs to know.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::send`].
+    pub async fn send_written(
+        &self,
+        written: &str,
+        request: &HttpRequest,
+        options: &Options,
+    ) -> Result<Exchange, SendError> {
+        let instead = self
+            .detour
+            .as_ref()
+            .and_then(|detour| detour.of(written, &request.url));
+        match instead {
+            Some(url) => {
+                let request = HttpRequest {
+                    url,
+                    ..request.clone()
+                };
+                self.send(&request, options).await
+            }
+            None => self.send(request, options).await,
+        }
     }
 
     /// Sends a request, following redirects when asked.
@@ -660,6 +704,10 @@ impl Client {
                             .retain(|(n, _)| !n.eq_ignore_ascii_case("authorization"));
                         answers = 0;
                     }
+                    let detour = self.detour.as_ref();
+                    if let Some(url) = detour.and_then(|detour| detour.of_url(&next.url)) {
+                        next.url = url;
+                    }
                     next
                 });
             hops.push(hop);
@@ -691,7 +739,9 @@ impl Client {
         validate(request)?;
         let reuse = reuse
             .filter(|kept| Url::parse(&kept.url).is_ok_and(|from| from.origin() == url.origin()));
-        let proxy = self.proxies.for_url(&url);
+        let is_mock = self.detour.as_ref().is_some_and(|d| d.leads_to(&url));
+        // A proxy elsewhere can't reach this computer's mock server.
+        let proxy = self.proxies.for_url(&url).filter(|_| !is_mock);
         if let Some(Gate(check)) = &self.gate {
             check(&Leaving {
                 request,

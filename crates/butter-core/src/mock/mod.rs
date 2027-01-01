@@ -12,15 +12,17 @@
 //! [`server`] answers over HTTP; nothing else here uses the network.
 
 mod add;
+mod detour;
 mod path;
 pub mod server;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::collection::{Collection, Folder, RequestEntry, RequestFile};
 use crate::history::MASK;
@@ -29,6 +31,7 @@ use crate::secrets::MemoryStore;
 use crate::specification::{Operation, Specification, Specifications};
 use crate::vars::Variables;
 pub use add::Missing;
+pub use detour::{Answering, Detour};
 use path::{Alike, Pattern};
 
 /// Headers the server sets by itself, or that would be wrong for a body
@@ -52,6 +55,8 @@ const HIDDEN: &str = "hidden";
 pub struct Mock {
     routes: Vec<Route>,
     problems: Vec<String>,
+    /// The servers of the API: `https://api.shop.example`.
+    own: BTreeSet<String>,
 }
 
 /// A request of the collection, or an operation it has no request for.
@@ -175,6 +180,32 @@ impl Unanswered {
     }
 }
 
+/// What answered a request, in short.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Answered {
+    /// The saved example with this name.
+    Example(String),
+    Specification,
+    /// Nothing, as no request is like it.
+    NoMatch,
+    /// Nothing, as the request has no answer, or not the one asked for.
+    NoAnswer,
+}
+
+impl Answered {
+    pub fn of(outcome: &Result<Answer, Unanswered>) -> Self {
+        match outcome {
+            Ok(answer) => match &answer.origin {
+                Origin::Example(name) => Answered::Example(name.clone()),
+                Origin::Specification => Answered::Specification,
+            },
+            Err(Unanswered::NoMatch { .. }) => Answered::NoMatch,
+            Err(_) => Answered::NoAnswer,
+        }
+    }
+}
+
 /// One of a route's answers.
 #[derive(Clone, Copy)]
 enum Found<'a> {
@@ -212,7 +243,10 @@ impl Mock {
             mock.routes
                 .push(Route::of_request(entry, examples, own, operation));
         }
+        mock.own = bases.servers();
         for (_, specification) in specifications.all() {
+            mock.own
+                .extend(specification.servers().iter().filter_map(|s| server_of(s)));
             for operation in specification.operations() {
                 let key = (specification.file().to_path_buf(), operation.name());
                 if with_request.insert(key) {
@@ -232,8 +266,14 @@ impl Mock {
                 .iter()
                 .map(|operation| Route::of_operation(specification, operation))
                 .collect(),
-            problems: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// Whether `url` is on a server of the API: one the collection's requests
+    /// go to, with any environment, or one of its API description.
+    fn is_own(&self, url: &str) -> bool {
+        server_of(url).is_some_and(|server| self.own.contains(&server))
     }
 
     /// The examples of a request. Those that can't be read are a problem,
@@ -673,6 +713,10 @@ struct Bases<'a> {
     collection: &'a Collection,
     /// By the start of an address and the folder it is in.
     known: HashMap<(String, PathBuf), Vec<String>>,
+    /// The servers that variables lead to.
+    variable: BTreeSet<String>,
+    /// How many requests have a server written out.
+    written: BTreeMap<String, usize>,
 }
 
 impl<'a> Bases<'a> {
@@ -680,6 +724,8 @@ impl<'a> Bases<'a> {
         Self {
             collection,
             known: HashMap::new(),
+            variable: BTreeSet::new(),
+            written: BTreeMap::new(),
         }
     }
 
@@ -688,27 +734,55 @@ impl<'a> Bases<'a> {
         let (start, path) = path::parts(&entry.request.url)?;
         let bases = if start.contains("{{") {
             let dir = entry.path.parent().unwrap_or(Path::new("")).to_path_buf();
+            let (collection, servers) = (self.collection, &mut self.variable);
             self.known
                 .entry((start.to_owned(), dir))
-                .or_insert_with(|| Self::resolved(self.collection, folders, start))
+                .or_insert_with(|| {
+                    let addresses = Self::resolved(collection, folders, start);
+                    servers.extend(addresses.iter().filter_map(|a| server_of(a)));
+                    Self::paths(&addresses)
+                })
                 .clone()
         } else {
+            if let Some(server) = server_of(start) {
+                *self.written.entry(server).or_default() += 1;
+            }
             Vec::new()
         };
         Some(Pattern::new(path, bases))
     }
 
+    /// An address with each environment, and without one.
     fn resolved(collection: &Collection, folders: &[&Folder], start: &str) -> Vec<String> {
         // Secrets aren't looked up: a path has no use for them.
         let secrets = MemoryStore::new();
         let request = Request::default();
         let environments = collection.environments.iter().map(Some);
+        environments
+            .chain([None])
+            .map(|environment| {
+                Variables::for_request(collection, folders, &request, environment, &secrets)
+                    .resolve(start)
+                    .text
+            })
+            .collect()
+    }
+
+    /// The servers of the collection's own API: those of its variables, or
+    /// else the one most requests have.
+    fn servers(self) -> BTreeSet<String> {
+        if !self.known.is_empty() {
+            return self.variable;
+        }
+        let most = self.written.into_iter().max_by_key(|(_, count)| *count);
+        most.map(|(server, _)| server).into_iter().collect()
+    }
+
+    /// The paths of `addresses`, each once.
+    fn paths(addresses: &[String]) -> Vec<String> {
         let mut bases: Vec<String> = Vec::new();
-        for environment in environments.chain([None]) {
-            let variables =
-                Variables::for_request(collection, folders, &request, environment, &secrets);
-            let address = variables.resolve(start).text;
-            let base = path::parts(&address).map_or("", |(_, path)| path);
+        for address in addresses {
+            let base = path::parts(address).map_or("", |(_, path)| path);
             let base = base.split(['?', '#']).next().unwrap_or_default();
             if !base.trim_matches('/').is_empty() && !bases.iter().any(|b| b == base) {
                 bases.push(base.to_owned());
@@ -716,6 +790,12 @@ impl<'a> Bases<'a> {
         }
         bases
     }
+}
+
+/// The server of an address: `https://api.shop.example`.
+fn server_of(address: &str) -> Option<String> {
+    let url = Url::parse(address.trim()).ok()?;
+    url.has_host().then(|| url.origin().ascii_serialization())
 }
 
 fn bases_of(specification: &Specification) -> Vec<String> {

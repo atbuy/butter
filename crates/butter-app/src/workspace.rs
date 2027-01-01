@@ -46,7 +46,7 @@ use crate::flight::Target;
 use crate::history_list::{HistoryList, HistoryListEvent};
 use crate::import_from::{ImportFrom, ImportFromEvent};
 use crate::layout::Layout;
-use crate::mock_server::MockServer;
+use crate::mock_server::{MockServer, MockServerEvent};
 use crate::palette::Palette;
 use crate::paths::display_path;
 use crate::recent::Recent;
@@ -111,7 +111,7 @@ struct Open {
     /// Reports changes to the collection's files; `None` if watching failed.
     _watcher: Option<notify::RecommendedWatcher>,
     _reloads: Task<()>,
-    _subscriptions: [Subscription; 9],
+    _subscriptions: [Subscription; 10],
     /// Counts reloads, so a slow one that finishes after a newer one is
     /// ignored.
     reload_generation: u64,
@@ -368,7 +368,6 @@ impl Workspace {
                     session
                 });
                 let history = cx.new(|cx| HistoryList::new(session.clone(), window, cx));
-                let environments = cx.new(|cx| EnvSwitcher::new(session.clone(), cx));
                 let collections = cx.new(|cx| {
                     let recent = self.recent.collections().to_vec();
                     CollectionSwitcher::new(session.clone(), recent, cx)
@@ -378,6 +377,8 @@ impl Workspace {
                 let editor =
                     cx.new(|cx| Editor::new(Arc::clone(&collection), session.clone(), mode, cx));
                 let mock_server = editor.read(cx).mock_server().clone();
+                let environments =
+                    cx.new(|cx| EnvSwitcher::new(session.clone(), mock_server.clone(), cx));
                 let subscriptions = [
                     cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
                     cx.subscribe_in(&editor, window, Self::on_editor_event),
@@ -394,6 +395,11 @@ impl Workspace {
                     }),
                     cx.observe(&mock_server, |this, server, cx| {
                         this.on_mock_server_changed(&server, cx);
+                    }),
+                    cx.subscribe_in(&mock_server, window, |this, _, event, window, cx| {
+                        let MockServerEvent::CannotSend = event;
+                        // It says why, and offers another port.
+                        this.with_editor(cx, |editor, cx| editor.open_mock(window, cx));
                     }),
                     // An API spec outside the collection isn't watched.
                     cx.observe_window_activation(window, |this, window, cx| {
